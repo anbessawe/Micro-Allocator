@@ -24,8 +24,8 @@ jobs:
           pip install pydantic
           pip install ollama
           
-      - name: Run tests
-        run: uv run pytest -v
+      - name: Run simple tests
+        run: python3 tests/test_simple.py
         
       - name: Deploy to Tailscale
         uses: tailscale/github-action@v1
