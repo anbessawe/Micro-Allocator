@@ -1,0 +1,40 @@
+---
+name: tailscale-deploy
+description: Step-by-step recipe for GitHub Actions pytest CI gating, tailscale/github-action SSH deploy to meeks@100.70.66.15, host.docker.internal:11434 Ollama routing, persistent ./data mounts, and Tailscale-only Streamlit binding.
+---
+
+# Tailscale Deploy Skill
+
+This skill provides a step-by-step recipe for deploying the micro-allocator application via Tailscale SSH access.
+
+## GitHub Actions CI Pipeline
+
+1. Run `pytest` tests on every push to main branch
+2. Only allow deployment if all tests pass
+3. Set up environment variables for deployment
+
+## SSH Deployment Process
+
+1. Deploy to `meeks@100.70.66.15` via Tailscale SSH
+2. Execute deployment command:
+   ```
+   wsl -d Ubuntu -- sh -c 'cd ~/micro-allocator && git fetch origin && git reset --hard origin/main && IMAGE_TAG=$(git rev-parse --short HEAD) docker compose -f docker-compose.prod.yml up --build -d'
+   ```
+
+## Ollama Configuration
+
+1. Route Ollama requests to `host.docker.internal:11434`
+2. Ensure proper network configuration for container access
+3. Validate Ollama availability during deployment
+
+## Data Persistence
+
+1. Mount `./data` directory as persistent storage
+2. Ensure all data is preserved across deployments
+3. Validate data integrity after deployment
+
+## Streamlit Binding
+
+1. Bind Streamlit application to Tailscale-only address
+2. Use `100.70.66.15:8501` for accessible endpoint
+3. Ensure secure Tailscale network access only

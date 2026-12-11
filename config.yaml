@@ -1,0 +1,25 @@
+version: "v1.0"
+monthly_deposit: "100.00"
+expected_annual_return: "0.10"
+splits:
+  core: "0.65"
+  radar: "0.20"
+  shield: "0.15"
+core_weights:
+  VOO: "0.75"
+  QQQ: "0.25"
+shield_ticker: "SGOV"
+sma_days: 200
+tax_rate: "0.27"
+tax_sgov_batch: "25.00"
+wash_days: 31
+min_order: "10.00"
+watchlist:
+  - SOFI
+  - RKLB
+  - ASTS
+  - TOST
+  - IOT
+  - CFLT
+ollama_model: "qwen3-coder:30b"
+ollama_timeout: 10.0

@@ -1,0 +1,43 @@
+name: Deploy micro-allocator
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  test-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: "3.12"
+          
+      - name: Install dependencies
+        run: |
+          pip install pytest
+          pip install streamlit
+          pip install pydantic
+          pip install ollama
+          
+      - name: Run tests
+        run: uv run pytest -v
+        
+      - name: Deploy to Tailscale
+        uses: tailscale/github-action@v1
+        with:
+          ssh-key: ${{ secrets.SSH_KEY }}
+          host: meeks@100.70.66.15
+          command: |
+            cd ~/micro-allocator && 
+            git fetch origin && 
+            git reset --hard origin/main && 
+            IMAGE_TAG=$(git rev-parse --short HEAD) docker compose -f docker-compose.prod.yml up --build -d
+            
+      - name: Smoke test
+        run: |
+          curl -f http://100.70.66.15:8501/_stcore/health

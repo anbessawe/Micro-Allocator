@@ -1,0 +1,37 @@
+version: "3.8"
+services:
+  micro-allocator:
+    build: .
+    image: micro-allocator:${IMAGE_TAG:-latest}
+    volumes:
+      - ./data:/app/data
+      - ./exports:/app/exports
+      - ./fixtures:/app/fixtures
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "100.70.66.15:8501:8501"
+    environment:
+      - ALPACA_PAPER=true
+      - OLLAMA_HOST=http://host.docker.internal:11434
+    command: >
+      streamlit run ui/app.py --server.port=8501 --server.address=100.70.66.15
+
+  # Schedule the runner to run daily at 09:35 America/New_York
+  scheduler:
+    build: .
+    image: micro-allocator:${IMAGE_TAG:-latest}
+    volumes:
+      - ./data:/app/data
+      - ./exports:/app/exports
+      - ./fixtures:/app/fixtures
+    environment:
+      - ALPACA_PAPER=true
+      - OLLAMA_HOST=http://host.docker.internal:11434
+    command: >
+      bash -c "
+        # Install cron and set up the daily job at 09:35 America/New_York
+        apt-get update && apt-get install -y cron
+        echo '0 9 * * * cd /app && python runner.py' | crontab -
+        cron -f
+      "

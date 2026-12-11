@@ -1,0 +1,5 @@
+- **Accuracy Over Brevity:** Never sacrifice correctness, edge-case handling, or input validation to save lines. Keep files focused on a single responsibility. Every public function MUST have complete type hints and explicit error handling.
+- **Architectural Air-Gap (Enforced by AST Test):** `core/` MUST be 100% deterministic Python and MUST NEVER import `ai`, `ollama`, `httpx`, `requests`, or `edgar`.
+- **Financial & Tax Precision:** ALL currency, share counts, prices, and tax math MUST use `decimal.Decimal` (`ROUND_HALF_UP`) and be stored as `TEXT` in SQLite. NEVER use `float` for money.
+- **Paper vs. Live Isolation:** Paper mode (`ALPACA_PAPER=true`) MUST use `data/paper_ledger.db` and enforce `virtual_cap`; Live mode (`ALPACA_PAPER=false`) MUST use `data/live_ledger.db`.
+- **AI Fail-Safe Contract:** All Ollama calls MUST use Pydantic `model_json_schema()`, `temperature=0.0`, and default to `VETO` on any timeout, connection error, or schema validation failure.
