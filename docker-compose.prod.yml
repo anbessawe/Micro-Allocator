@@ -14,7 +14,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "100.70.66.15:8501:8501"
+      - "8501:8501"
     environment:
       - ALPACA_PAPER=${ALPACA_PAPER:-true}
       - OLLAMA_HOST=http://host.docker.internal:11434
