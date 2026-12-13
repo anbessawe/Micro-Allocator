@@ -8,6 +8,10 @@ on:
     branches:
       - main
 
+concurrency:
+  group: micro-allocator-deploy
+  cancel-in-progress: false
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -37,37 +41,74 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
-      - name: Check deploy secret
+      - name: Check deploy secrets
         id: check
         env:
-          TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+          TS_CLIENT_ID: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID }}
         run: |
-          if [ -n "$TS_AUTHKEY" ]; then
+          if [ -n "$TS_CLIENT_ID" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "TAILSCALE_AUTHKEY not set; skipping deploy."
+            echo "Deploy secrets not configured; skipping deploy."
           fi
 
       - name: Checkout
         if: steps.check.outputs.enabled == 'true'
         uses: actions/checkout@v4
 
-      - name: Connect to Tailscale
+      - name: Connect to tailnet
         if: steps.check.outputs.enabled == 'true'
-        uses: tailscale/github-action@v2
+        uses: tailscale/github-action@v4
         with:
-          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+          oauth-client-id: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TAILSCALE_OAUTH_CLIENT_SECRET }}
+          tags: tag:ci
 
-      - name: Deploy over SSH
+      - name: Deploy to meeks-server
         if: steps.check.outputs.enabled == 'true'
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.DEPLOY_HOST }}
-          username: ${{ secrets.DEPLOY_USER }}
-          key: ${{ secrets.DEPLOY_SSH_KEY }}
-          script: |
-            cd ~/micro-allocator
-            git fetch origin
-            git reset --hard origin/main
-            IMAGE_TAG=$(git rev-parse --short HEAD) docker compose -f docker-compose.prod.yml up --build -d
+        shell: bash
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          ALPACA_PAPER: ${{ secrets.ALPACA_PAPER || 'true' }}
+          ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
+          ALERT_EMAIL_FROM: ${{ secrets.ALERT_EMAIL_FROM }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          OLLAMA_HOST: ${{ secrets.OLLAMA_HOST || 'http://host.docker.internal:11434' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+          printf '%s\n' "$SSH_KEY" > "$HOME/.ssh/id_ci"
+          chmod 600 "$HOME/.ssh/id_ci"
+          printf '%s\n' "$DEPLOY_HOST_KEY" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+
+          SHA="$(git rev-parse --short HEAD)"
+          ENV_B64=$(printf 'ALPACA_API_KEY=%s\nALPACA_SECRET_KEY=%s\nALPACA_PAPER=%s\nALERT_EMAIL_TO=%s\nALERT_EMAIL_FROM=%s\nGMAIL_APP_PASSWORD=%s\nOLLAMA_HOST=%s\n' \
+            "$ALPACA_API_KEY" "$ALPACA_SECRET_KEY" "$ALPACA_PAPER" "$ALERT_EMAIL_TO" \
+            "$ALERT_EMAIL_FROM" "$GMAIL_APP_PASSWORD" "$OLLAMA_HOST" | base64 -w0)
+
+          SCRIPT=$(cat <<EOF
+          set -e
+          if [ ! -d "\$HOME/micro-allocator" ]; then
+            git clone https://github.com/anbessawe/Micro-Allocator.git "\$HOME/micro-allocator"
+          fi
+          cd "\$HOME/micro-allocator"
+          git fetch origin
+          git reset --hard origin/main
+          echo "$ENV_B64" | base64 -d > .env
+          chmod 600 .env
+          IMAGE_TAG=$SHA docker compose -f docker-compose.prod.yml up --build -d
+          EOF
+          )
+          SCRIPT_B64=$(printf '%s' "$SCRIPT" | base64 -w0)
+
+          echo "Deploying ${SHA} to ${DEPLOY_USER}@${DEPLOY_HOST}"
+          ssh -i "$HOME/.ssh/id_ci" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=30 \
+            "${DEPLOY_USER}@${DEPLOY_HOST}" \
+            "wsl -d Ubuntu -- sh -c \"echo $SCRIPT_B64 | base64 -d | bash\""
