@@ -17,25 +17,27 @@ classifiers = [
 ]
 dependencies = [
     "alpaca-py>=0.45.0",
-    "edgartools",
     "ollama",
     "pydantic>=2.0",
     "pyyaml",
     "streamlit",
-    "pytest",
-    "hypothesis",
 ]
 
 [project.optional-dependencies]
 dev = [
+    "pytest",
+    "hypothesis",
     "black",
     "flake8",
     "isort",
 ]
 
 [project.scripts]
-micro-allocator = "micro_allocator.cli:main"
+micro-allocator = "runner:main"
+
+[tool.setuptools]
+py-modules = ["runner"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["micro_allocator*"]
+include = ["core*", "ai*", "engines*", "ops*", "ui*"]

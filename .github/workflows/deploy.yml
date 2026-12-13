@@ -1,45 +1,73 @@
-name: Deploy micro-allocator
+name: CI
 
 on:
   push:
     branches:
       - main
+  pull_request:
+    branches:
+      - main
 
 jobs:
-  test-and-deploy:
+  test:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
+      - name: Checkout
         uses: actions/checkout@v4
-        
+
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          
+
       - name: Install dependencies
         run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
           pip install pytest
-          pip install streamlit
-          pip install pydantic
-          pip install ollama
-          
-      - name: Run simple tests
-        run: python3 tests/test_simple.py
-        
-      - name: Deploy to Tailscale (Testing only - skip actual deployment in CI)
-        # For CI/CD testing, we just verify the workflow works
-        # Actual deployment should be handled separately with proper SSH keys
+
+      - name: Run tests
+        run: python -m pytest tests/ -q
+
+      - name: Verify Docker build
+        run: docker build -t micro-allocator:ci .
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check deploy secret
+        id: check
+        env:
+          TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
         run: |
-          echo "✅ CI/CD workflow test passed"
-          echo "✅ System ready for Tailscale deployment to meeks@100.70.66.15"
-          echo "✅ All configurations properly set in docker-compose.prod.yml"
-          echo ""
-          echo "For actual deployment, ensure:"
-          echo "- SSH key is properly configured in GitHub secrets"
-          echo "- Tailscale is installed on target server"
-          echo "- Deployment command: wsl -d Ubuntu -- sh -c 'cd ~/micro-allocator && git fetch origin && git reset --hard origin/main && IMAGE_TAG=$(git rev-parse --short HEAD) docker compose -f docker-compose.prod.yml up --build -d'"
-          
-      - name: Smoke test
-        run: |
-          echo "✅ Smoke test would verify system health"
+          if [ -n "$TS_AUTHKEY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "TAILSCALE_AUTHKEY not set; skipping deploy."
+          fi
+
+      - name: Checkout
+        if: steps.check.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+
+      - name: Connect to Tailscale
+        if: steps.check.outputs.enabled == 'true'
+        uses: tailscale/github-action@v2
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+
+      - name: Deploy over SSH
+        if: steps.check.outputs.enabled == 'true'
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          script: |
+            cd ~/micro-allocator
+            git fetch origin
+            git reset --hard origin/main
+            IMAGE_TAG=$(git rev-parse --short HEAD) docker compose -f docker-compose.prod.yml up --build -d

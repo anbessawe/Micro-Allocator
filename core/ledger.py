@@ -2,436 +2,509 @@
 Financial ledger calculations and transaction recording for the micro-allocator.
 
 This module provides all financial ledger operations with strict decimal
-handling and complete validation/error checking.
+handling and complete validation/error checking. All multi-row mutations run
+inside an atomic transaction so idempotency and balances stay consistent.
 """
 
-import os
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Dict, Tuple, Optional, Any
+from typing import Dict, Tuple
 
 from core.db import VaultDB
+
+
+CENT = Decimal("0.01")
+TAX_RATE = Decimal("0.27")
+WASH_SALE_DAYS = 31
+
+
+def money(value: Decimal) -> Decimal:
+    """Quantize a decimal to cents using ROUND_HALF_UP (banker-safe money math)."""
+    return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _as_decimal(value: object) -> Decimal:
+    """Coerce a value to Decimal without ever passing through float arithmetic."""
+    if isinstance(value, Decimal):
+        return value
+    return Decimal(str(value))
+
+
+def _sum_ledger(db: VaultDB, kind: str, column: str) -> Decimal:
+    """
+    Sum a money column for a ledger kind in Python.
+
+    SQLite's SUM() over TEXT columns coerces to REAL (float); we never rely on
+    it for money. Columns here are internal constants, not user input.
+    """
+    assert column in {"usd", "pnl", "shares"}, "invalid ledger column"
+    conn = db._get_connection()
+    cursor = conn.execute(f"SELECT {column} FROM ledger WHERE kind = ?", (kind,))
+    total = Decimal("0.00")
+    for (value,) in cursor.fetchall():
+        if value is None or value == "":
+            continue
+        total += _as_decimal(value)
+    return total
+
+
+def _tax_buckets(db: VaultDB) -> Dict[str, Decimal]:
+    """
+    Compute the tax-related buckets that do not require market prices.
+
+    Returns principal, net_taxable, tax_escrow and safe_to_pocket.
+    """
+    principal = _sum_ledger(db, "DEPOSIT", "usd")
+    sell_pnl = _sum_ledger(db, "SELL", "pnl")
+    dividend_usd = _sum_ledger(db, "DIVIDEND", "usd")
+    payout_usd = _sum_ledger(db, "PAYOUT", "usd")
+
+    net_taxable = sell_pnl + dividend_usd
+
+    tax_escrow = max(Decimal("0.00"), money(net_taxable * TAX_RATE))
+
+    safe_to_pocket = max(
+        Decimal("0.00"), money(net_taxable - tax_escrow - payout_usd)
+    )
+
+    return {
+        "principal": money(principal),
+        "net_taxable": money(net_taxable),
+        "tax_escrow": tax_escrow,
+        "safe_to_pocket": safe_to_pocket,
+    }
 
 
 def get_buckets(db: VaultDB, prices: Dict[str, Decimal]) -> Dict[str, Decimal]:
     """
     Calculate financial buckets for tax and allocation purposes.
-    
+
     Args:
         db: VaultDB instance for database access
-        prices: Dictionary mapping tickers to current prices
-        
+        prices: Mapping of ticker to current price. Values may be Decimal or a
+                decimal-string-compatible type; floats are coerced via str().
+
     Returns:
-        Dictionary containing all financial buckets with Decimal values
+        Dictionary containing all financial buckets with Decimal values.
     """
-    # Calculate principal (sum of DEPOSIT usd)
+    buckets = _tax_buckets(db)
+
+    # Unrealized gains: sum(current_value - total_basis) across open positions.
     conn = db._get_connection()
-    cursor = conn.execute("""
-        SELECT SUM(usd) FROM ledger WHERE kind = 'DEPOSIT'
-    """)
-    principal_result = cursor.fetchone()
-    principal = Decimal("0.00") if principal_result[0] is None else Decimal(principal_result[0])
-    
-    # Calculate net_taxable (sum of SELL pnl + DIVIDEND usd)
-    cursor = conn.execute("""
-        SELECT SUM(pnl) FROM ledger WHERE kind = 'SELL'
-    """)
-    sell_pnl_result = cursor.fetchone()
-    sell_pnl = Decimal("0.00") if sell_pnl_result[0] is None else Decimal(sell_pnl_result[0])
-    
-    cursor = conn.execute("""
-        SELECT SUM(usd) FROM ledger WHERE kind = 'DIVIDEND'
-    """)
-    dividend_usd_result = cursor.fetchone()
-    dividend_usd = Decimal("0.00") if dividend_usd_result[0] is None else Decimal(dividend_usd_result[0])
-    
-    net_taxable = sell_pnl + dividend_usd
-    
-    # Calculate tax_escrow (max(0, net_taxable * 0.27))
-    tax_escrow = max(Decimal("0.00"), net_taxable * Decimal("0.27"))
-    tax_escrow = tax_escrow.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    
-    # Calculate unrealized gains (sum of (price * shares - basis) across open positions)
+    cursor = conn.execute("SELECT ticker, shares, basis FROM positions")
+
     unrealized = Decimal("0.00")
-    
-    cursor = conn.execute("""
-        SELECT ticker, engine, shares, basis FROM positions
-    """)
-    
-    for row in cursor.fetchall():
-        ticker = row[0]
-        engine = row[1]
-        shares = Decimal(row[2]) if row[2] else Decimal("0.00")
-        basis = Decimal(row[3]) if row[3] else Decimal("0.00")
-        
-        # Calculate current value using price or basis/share ratio if price not available
-        current_price = prices.get(ticker, basis / shares if shares != Decimal("0.00") else Decimal("0.00"))
+    for ticker, shares_raw, basis_raw in cursor.fetchall():
+        shares = _as_decimal(shares_raw) if shares_raw else Decimal("0.00")
+        basis = _as_decimal(basis_raw) if basis_raw else Decimal("0.00")
+
+        if ticker in prices:
+            current_price = _as_decimal(prices[ticker])
+        elif shares != Decimal("0.00"):
+            current_price = basis / shares
+        else:
+            current_price = Decimal("0.00")
+
         current_value = current_price * shares
         unrealized += current_value - basis
-    
-    # Calculate safe_to_pocket (max(0, net_taxable - tax_escrow - sum(PAYOUT usd)))
-    cursor = conn.execute("""
-        SELECT SUM(usd) FROM ledger WHERE kind = 'PAYOUT'
-    """)
-    payout_usd_result = cursor.fetchone()
-    payout_usd = Decimal("0.00") if payout_usd_result[0] is None else Decimal(payout_usd_result[0])
-    
-    safe_to_pocket = max(Decimal("0.00"), net_taxable - tax_escrow - payout_usd)
-    
-    return {
-        "principal": principal,
-        "net_taxable": net_taxable,
-        "tax_escrow": tax_escrow,
-        "unrealized": unrealized,
-        "safe_to_pocket": safe_to_pocket
-    }
+
+    buckets["unrealized"] = money(unrealized)
+    return buckets
 
 
-def record_deposit(db: VaultDB, amount: Decimal, voo_price: Decimal, ts: str, ref_id: str) -> bool:
+def record_deposit(
+    db: VaultDB, amount: Decimal, voo_price: Decimal, ts: str, ref_id: str
+) -> bool:
     """
-    Record a deposit transaction and split it according to allocation strategy.
-    
-    Args:
-        db: VaultDB instance for database access
-        amount: The deposit amount as Decimal
-        voo_price: The VOO price at time of deposit as Decimal
-        ts: Timestamp string for the transaction
-        ref_id: Unique reference ID for the transaction
-        
+    Record a deposit and split it across core/radar/shield engines atomically.
+
+    The full deposit is persisted (divided 65% / 20% / 15% with the rounding
+    residual assigned to core) so every engine receives its cash. A SHADOW_VOO
+    row is written to track the "blind VOO" benchmark.
+
     Returns:
-        True if successful, False otherwise
-        
+        True if recorded, False if the reference was already applied.
+
     Raises:
-        ValueError: If amount or voo_price is not positive
+        ValueError: If amount or voo_price is not positive.
     """
-    # Validate inputs
+    amount = _as_decimal(amount)
+    voo_price = _as_decimal(voo_price)
+
     if amount <= Decimal("0.00"):
         raise ValueError("Deposit amount must be positive")
     if voo_price <= Decimal("0.00"):
         raise ValueError("VOO price must be positive")
-    
-    # Check for duplicate reference ID
+
+    radar_amount = money(amount * Decimal("0.20"))
+    shield_amount = money(amount * Decimal("0.15"))
+    core_amount = money(amount - radar_amount - shield_amount)
+
     if db.has_ref(ref_id):
         return False
-    
-    # Calculate splits (65% / 20% / 15%)
-    core_amount = amount * Decimal("0.65")
-    radar_amount = amount * Decimal("0.20")
-    shield_amount = amount * Decimal("0.15")
-    
-    # Ensure exact sum by adjusting core if needed (rounding correction)
-    total = core_amount + radar_amount + shield_amount
-    difference = amount - total
-    
-    if difference != Decimal("0.00"):
-        # Add the difference to core
-        core_amount += difference
-    
-    # Record the deposit for core engine (as DEPOSIT)
-    conn = db._get_connection()
-    conn.execute("""
-        INSERT INTO ledger (ts, kind, ticker, engine, usd, shares, pnl, ref_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (ts, "DEPOSIT", "", "core", str(core_amount), "0.00", "0.00", ref_id))
-    
-    # Record the VOO shadow position (SHADOW_VOO)
-    shares = core_amount / voo_price if voo_price != Decimal("0.00") else Decimal("0.00")
-    conn.execute("""
-        INSERT INTO ledger (ts, kind, ticker, engine, usd, shares, pnl, ref_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (ts, "SHADOW_VOO", "VOO", "core", str(core_amount), str(shares), "0.00", ref_id))
-    
-    # Increment virtual_cap
-    current_virtual_cap = Decimal(db.get_state("virtual_cap"))
-    new_virtual_cap = current_virtual_cap + amount
-    db.set_state("virtual_cap", str(new_virtual_cap))
-    
-    conn.commit()
+
+    try:
+        with db.transaction() as conn:
+            db.register_ref(conn, ref_id, ts)
+
+            for engine, engine_amount in (
+                ("core", core_amount),
+                ("radar", radar_amount),
+                ("shield", shield_amount),
+            ):
+                conn.execute(
+                    """
+                    INSERT INTO ledger (ts, kind, ticker, engine, usd, shares, pnl, ref_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        ts,
+                        "DEPOSIT",
+                        "",
+                        engine,
+                        str(engine_amount),
+                        "0.00",
+                        "0.00",
+                        f"{ref_id}:{engine}",
+                    ),
+                )
+
+            shadow_shares = core_amount / voo_price
+            conn.execute(
+                """
+                INSERT INTO ledger (ts, kind, ticker, engine, usd, shares, pnl, ref_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ts,
+                    "SHADOW_VOO",
+                    "VOO",
+                    "core",
+                    str(core_amount),
+                    str(shadow_shares),
+                    "0.00",
+                    f"{ref_id}:shadow",
+                ),
+            )
+
+            current_virtual_cap = _as_decimal(db.get_state("virtual_cap") or "0.00")
+            db.set_state("virtual_cap", str(money(current_virtual_cap + amount)))
+    except Exception as exc:
+        # A concurrent writer may have registered the same reference first.
+        if "UNIQUE" in str(exc).upper():
+            return False
+        raise
+
     return True
 
 
-def can_buy(db: VaultDB, ticker: str, engine: str, usd: Decimal, settled_cash: Decimal, today: date) -> Tuple[bool, str]:
+def can_buy(
+    db: VaultDB,
+    ticker: str,
+    engine: str,
+    usd: Decimal,
+    settled_cash: Decimal,
+    today: date,
+) -> Tuple[bool, str]:
     """
-    Check if a buy transaction can be executed.
-    
-    Args:
-        db: VaultDB instance for database access
-        ticker: The stock ticker to buy
-        engine: The engine name (e.g., "core", "radar")
-        usd: The amount in USD to spend as Decimal
-        settled_cash: Available cash as Decimal
-        today: The current date
-        
-    Returns:
-        Tuple of (can_buy: bool, reason: str) indicating if buy is allowed and why
+    Check whether a buy transaction may execute.
+
+    Enforces the system pause flag, the 31-day IRS wash-sale lockout and cash
+    availability for both the engine and the settlement account.
     """
-    # Check if system is paused
-    paused = db.get_state("paused").lower() == "true"
-    if paused:
+    usd = _as_decimal(usd)
+    settled_cash = _as_decimal(settled_cash)
+
+    if usd <= Decimal("0.00"):
+        return False, "Buy amount must be positive"
+
+    if db.get_state("paused").lower() == "true":
         return False, "System is currently paused"
-    
-    # Check wash sale lockout
+
     conn = db._get_connection()
-    cursor = conn.execute("""
-        SELECT unlock_date FROM wash_locks WHERE ticker = ?
-    """, (ticker,))
-    
+    cursor = conn.execute(
+        "SELECT unlock_date FROM wash_locks WHERE ticker = ?", (ticker,)
+    )
     lock_result = cursor.fetchone()
     if lock_result is not None:
-        # Parse the unlock date (this is a simple check for demonstration)
-        # In real implementation, this would compare dates properly
-        unlock_date_str = lock_result[0]
-        # For simplicity in this implementation, we'll just check if there's an unlock date
-        # In a real system, this would properly parse and compare dates
-        
-    # Check if enough cash available for the engine
+        try:
+            unlock_date = date.fromisoformat(lock_result[0])
+        except (TypeError, ValueError):
+            unlock_date = None
+        if unlock_date is not None and today < unlock_date:
+            return (
+                False,
+                f"Wash-sale lockout for {ticker} active until {unlock_date.isoformat()}",
+            )
+
     engine_cash = db.get_engine_cash(engine)
     if engine_cash < usd:
-        return False, f"Insufficient cash in engine {engine}: available {engine_cash}, needed {usd}"
-    
-    # Check if enough settled cash
+        return (
+            False,
+            f"Insufficient cash in engine {engine}: available {engine_cash}, needed {usd}",
+        )
+
     if settled_cash < usd:
-        return False, f"Insufficient settled cash: available {settled_cash}, needed {usd}"
-    
+        return (
+            False,
+            f"Insufficient settled cash: available {settled_cash}, needed {usd}",
+        )
+
     return True, "OK"
 
 
-def record_buy(db: VaultDB, ticker: str, engine: str, usd: Decimal, shares: Decimal, 
-              price: Decimal, ts: str, ref_id: str) -> bool:
+def record_buy(
+    db: VaultDB,
+    ticker: str,
+    engine: str,
+    usd: Decimal,
+    shares: Decimal,
+    price: Decimal,
+    ts: str,
+    ref_id: str,
+) -> bool:
     """
-    Record a buy transaction.
-    
-    Args:
-        db: VaultDB instance for database access
-        ticker: The stock ticker to buy
-        engine: The engine name (e.g., "core", "radar")
-        usd: The amount in USD spent as Decimal
-        shares: The number of shares bought as Decimal
-        price: The price per share as Decimal
-        ts: Timestamp string for the transaction
-        ref_id: Unique reference ID for the transaction
-        
-    Returns:
-        True if successful, False otherwise
+    Record a buy transaction and update the position's total cost basis.
+
+    ``basis`` is stored as total cost (not per-share) and is increased by the
+    USD amount spent. Returns False if the reference was already applied.
     """
-    # Check for duplicate reference ID
+    usd = _as_decimal(usd)
+    shares = _as_decimal(shares)
+    price = _as_decimal(price)
+
+    if usd <= Decimal("0.00") or shares <= Decimal("0.00") or price <= Decimal("0.00"):
+        raise ValueError("Buy amount, shares and price must be positive")
+
     if db.has_ref(ref_id):
         return False
-    
-    # Record the buy transaction in ledger
-    conn = db._get_connection()
-    conn.execute("""
-        INSERT INTO ledger (ts, kind, ticker, engine, usd, shares, pnl, ref_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (ts, "BUY", ticker, engine, str(usd), str(shares), "0.00", ref_id))
-    
-    # Update or create position in positions table
-    cursor = conn.execute("""
-        SELECT shares, basis FROM positions WHERE ticker = ? AND engine = ?
-    """, (ticker, engine))
-    
-    existing_position = cursor.fetchone()
-    
-    if existing_position is None:
-        # Create new position
-        basis = usd
-        new_shares = shares
-    else:
-        # Update existing position (weighted average cost basis)
-        old_shares = Decimal(existing_position[0]) if existing_position[0] else Decimal("0.00")
-        old_basis = Decimal(existing_position[1]) if existing_position[1] else Decimal("0.00")
-        
-        # Calculate new weighted average basis
-        total_shares = old_shares + shares
-        total_cost = (old_basis * old_shares) + (price * shares)
-        new_basis = total_cost / total_shares if total_shares != Decimal("0.00") else Decimal("0.00")
-        
-        basis = new_basis
-        new_shares = total_shares
-    
-    # Update positions table
-    conn.execute("""
-        INSERT OR REPLACE INTO positions (ticker, engine, shares, basis, stop_price)
-        VALUES (?, ?, ?, ?, ?)
-    """, (ticker, engine, str(new_shares), str(basis), "0.00"))
-    
-    conn.commit()
+
+    try:
+        with db.transaction() as conn:
+            db.register_ref(conn, ref_id, ts)
+
+            conn.execute(
+                """
+                INSERT INTO ledger (ts, kind, ticker, engine, usd, shares, pnl, ref_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (ts, "BUY", ticker, engine, str(usd), str(shares), "0.00", ref_id),
+            )
+
+            cursor = conn.execute(
+                "SELECT shares, basis FROM positions WHERE ticker = ? AND engine = ?",
+                (ticker, engine),
+            )
+            existing_position = cursor.fetchone()
+
+            if existing_position is None:
+                new_shares = shares
+                new_basis = usd
+            else:
+                old_shares = (
+                    _as_decimal(existing_position[0])
+                    if existing_position[0]
+                    else Decimal("0.00")
+                )
+                old_basis = (
+                    _as_decimal(existing_position[1])
+                    if existing_position[1]
+                    else Decimal("0.00")
+                )
+                new_shares = old_shares + shares
+                new_basis = old_basis + usd
+
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO positions (ticker, engine, shares, basis, stop_price)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (ticker, engine, str(new_shares), str(money(new_basis)), "0.00"),
+            )
+    except Exception as exc:
+        if "UNIQUE" in str(exc).upper():
+            return False
+        raise
+
     return True
 
 
-def record_sell(db: VaultDB, ticker: str, engine: str, usd: Decimal, shares: Decimal,
-               price: Decimal, ts: str, ref_id: str) -> bool:
+def record_sell(
+    db: VaultDB,
+    ticker: str,
+    engine: str,
+    usd: Decimal,
+    shares: Decimal,
+    price: Decimal,
+    ts: str,
+    ref_id: str,
+) -> bool:
     """
-    Record a sell transaction and handle wash sale lockout if applicable.
-    
-    Args:
-        db: VaultDB instance for database access
-        ticker: The stock ticker to sell
-        engine: The engine name (e.g., "core", "radar")
-        usd: The amount in USD received as Decimal
-        shares: The number of shares sold as Decimal
-        price: The price per share as Decimal
-        ts: Timestamp string for the transaction
-        ref_id: Unique reference ID for the transaction
-        
-    Returns:
-        True if successful, False otherwise
+    Record a sell transaction, realize PnL, and apply wash-sale lockout on loss.
+
+    The wash-sale unlock date is derived from the sale timestamp ``ts`` (not
+    wall-clock time) so behavior is deterministic and replayable. Returns False
+    if the reference was already applied.
+
+    Raises:
+        ValueError: If there is no open position or inputs are invalid.
     """
-    # Check for duplicate reference ID
+    usd = _as_decimal(usd)
+    shares = _as_decimal(shares)
+    price = _as_decimal(price)
+
+    if usd < Decimal("0.00") or shares <= Decimal("0.00") or price <= Decimal("0.00"):
+        raise ValueError("Sell shares and price must be positive")
+
     if db.has_ref(ref_id):
         return False
-    
-    # Calculate cost basis and PnL for the sale
-    conn = db._get_connection()
-    
-    # Get the existing position to calculate cost basis
-    cursor = conn.execute("""
-        SELECT shares, basis FROM positions WHERE ticker = ? AND engine = ?
-    """, (ticker, engine))
-    
-    position_result = cursor.fetchone()
-    if position_result is None:
-        # No existing position - this should not happen in a valid system
-        raise ValueError(f"No existing position for {ticker} in engine {engine}")
-    
-    old_shares = Decimal(position_result[0]) if position_result[0] else Decimal("0.00")
-    old_basis = Decimal(position_result[1]) if position_result[1] else Decimal("0.00")
-    
-    # Calculate PnL (realized gain/loss)
-    cost_basis = old_basis * (shares / old_shares) if old_shares != Decimal("0.00") else Decimal("0.00")
-    realized_value = price * shares
-    pnl = realized_value - cost_basis
-    
-    # Record the sell transaction in ledger
-    conn.execute("""
-        INSERT INTO ledger (ts, kind, ticker, engine, usd, shares, pnl, ref_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (ts, "SELL", ticker, engine, str(usd), str(shares), str(pnl), ref_id))
-    
-    # Handle wash sale lockout if there was a loss (pnl < 0)
-    if pnl < Decimal("0.00"):
-        # Add a 31-day wash lock for this ticker
-        from datetime import datetime, timedelta
-        
-        # For simplicity in this implementation, we'll use the current date + 31 days
-        # In a real system, you would properly calculate and store the unlock date
-        
-        # Calculate unlock date (31 days from now)
-        unlock_date = datetime.now().date() + timedelta(days=31)
-        
-        # Store the wash lock
-        conn.execute("""
-            INSERT OR REPLACE INTO wash_locks (ticker, unlock_date)
-            VALUES (?, ?)
-        """, (ticker, unlock_date.isoformat()))
-    
-    # Update or remove position in positions table
-    remaining_shares = old_shares - shares
-    if remaining_shares <= Decimal("0.00"):
-        # Remove the position entirely
-        conn.execute("DELETE FROM positions WHERE ticker = ? AND engine = ?", (ticker, engine))
-    else:
-        # Update position with remaining shares and adjusted basis
-        new_basis = old_basis * (remaining_shares / old_shares) if old_shares != Decimal("0.00") else Decimal("0.00")
-        conn.execute("""
-            UPDATE positions 
-            SET shares = ?, basis = ?
-            WHERE ticker = ? AND engine = ?
-        """, (str(remaining_shares), str(new_basis), ticker, engine))
-    
-    conn.commit()
+
+    try:
+        with db.transaction() as conn:
+            cursor = conn.execute(
+                "SELECT shares, basis FROM positions WHERE ticker = ? AND engine = ?",
+                (ticker, engine),
+            )
+            position_result = cursor.fetchone()
+            if position_result is None:
+                raise ValueError(f"No existing position for {ticker} in engine {engine}")
+
+            old_shares = (
+                _as_decimal(position_result[0])
+                if position_result[0]
+                else Decimal("0.00")
+            )
+            old_basis = (
+                _as_decimal(position_result[1])
+                if position_result[1]
+                else Decimal("0.00")
+            )
+
+            if old_shares <= Decimal("0.00"):
+                raise ValueError(f"Position for {ticker} in {engine} has no shares")
+            if shares > old_shares:
+                raise ValueError(
+                    f"Cannot sell {shares} shares of {ticker}; only {old_shares} held"
+                )
+
+            db.register_ref(conn, ref_id, ts)
+
+            sold_ratio = shares / old_shares
+            cost_basis = old_basis * sold_ratio
+            pnl = money(usd - cost_basis)
+
+            conn.execute(
+                """
+                INSERT INTO ledger (ts, kind, ticker, engine, usd, shares, pnl, ref_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (ts, "SELL", ticker, engine, str(usd), str(shares), str(pnl), ref_id),
+            )
+
+            if pnl < Decimal("0.00"):
+                sale_day = _parse_date(ts)
+                unlock_date = sale_day + timedelta(days=WASH_SALE_DAYS)
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO wash_locks (ticker, unlock_date)
+                    VALUES (?, ?)
+                    """,
+                    (ticker, unlock_date.isoformat()),
+                )
+
+            remaining_shares = old_shares - shares
+            if remaining_shares <= Decimal("0.00"):
+                conn.execute(
+                    "DELETE FROM positions WHERE ticker = ? AND engine = ?",
+                    (ticker, engine),
+                )
+            else:
+                remaining_basis = money(old_basis - cost_basis)
+                conn.execute(
+                    """
+                    UPDATE positions SET shares = ?, basis = ?
+                    WHERE ticker = ? AND engine = ?
+                    """,
+                    (str(remaining_shares), str(remaining_basis), ticker, engine),
+                )
+    except Exception as exc:
+        if "UNIQUE" in str(exc).upper():
+            return False
+        raise
+
     return True
 
 
-def record_dividend(db: VaultDB, ticker: str, engine: str, usd: Decimal, ts: str, ref_id: str) -> bool:
-    """
-    Record a dividend transaction.
-    
-    Args:
-        db: VaultDB instance for database access
-        ticker: The stock ticker for dividend as Decimal
-        engine: The engine name (e.g., "core", "radar")
-        usd: The amount in USD received as Decimal
-        ts: Timestamp string for the transaction
-        ref_id: Unique reference ID for the transaction
-        
-    Returns:
-        True if successful, False otherwise
-    """
-    # Check for duplicate reference ID
+def record_dividend(
+    db: VaultDB, ticker: str, engine: str, usd: Decimal, ts: str, ref_id: str
+) -> bool:
+    """Record a dividend cash inflow. Returns False if already applied."""
+    usd = _as_decimal(usd)
+    if usd <= Decimal("0.00"):
+        raise ValueError("Dividend amount must be positive")
+
     if db.has_ref(ref_id):
         return False
-    
-    # Record the dividend transaction in ledger
-    conn = db._get_connection()
-    conn.execute("""
-        INSERT INTO ledger (ts, kind, ticker, engine, usd, shares, pnl, ref_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (ts, "DIVIDEND", ticker, engine, str(usd), "0.00", "0.00", ref_id))
-    
-    conn.commit()
+
+    try:
+        with db.transaction() as conn:
+            db.register_ref(conn, ref_id, ts)
+            conn.execute(
+                """
+                INSERT INTO ledger (ts, kind, ticker, engine, usd, shares, pnl, ref_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (ts, "DIVIDEND", ticker, engine, str(usd), "0.00", "0.00", ref_id),
+            )
+    except Exception as exc:
+        if "UNIQUE" in str(exc).upper():
+            return False
+        raise
+
     return True
 
 
 def record_payout(db: VaultDB, amount: Decimal, ts: str, ref_id: str) -> bool:
     """
-    Record a payout transaction.
-    
-    Args:
-        db: VaultDB instance for database access
-        amount: The payout amount as Decimal
-        ts: Timestamp string for the transaction
-        ref_id: Unique reference ID for the transaction
-        
-    Returns:
-        True if successful, False otherwise
-        
+    Record a payout (capital withdrawal) from safe-to-pocket cash.
+
     Raises:
-        ValueError: If amount exceeds safe_to_pocket
+        ValueError: If amount is not positive or exceeds safe_to_pocket.
     """
-    # Check for duplicate reference ID
+    amount = _as_decimal(amount)
+    if amount <= Decimal("0.00"):
+        raise ValueError("Payout amount must be positive")
+
     if db.has_ref(ref_id):
         return False
-    
-    # Get current safe_to_pocket value
-    conn = db._get_connection()
-    cursor = conn.execute("""
-        SELECT SUM(usd) FROM ledger WHERE kind = 'DIVIDEND'
-    """)
-    dividend_usd_result = cursor.fetchone()
-    dividend_usd = Decimal("0.00") if dividend_usd_result[0] is None else Decimal(dividend_usd_result[0])
-    
-    cursor = conn.execute("""
-        SELECT SUM(pnl) FROM ledger WHERE kind = 'SELL'
-    """)
-    sell_pnl_result = cursor.fetchone()
-    sell_pnl = Decimal("0.00") if sell_pnl_result[0] is None else Decimal(sell_pnl_result[0])
-    
-    cursor = conn.execute("""
-        SELECT SUM(usd) FROM ledger WHERE kind = 'PAYOUT'
-    """)
-    payout_usd_result = cursor.fetchone()
-    payout_usd = Decimal("0.00") if payout_usd_result[0] is None else Decimal(payout_usd_result[0])
-    
-    # Calculate net_taxable
-    net_taxable = sell_pnl + dividend_usd
-    
-    # Calculate tax_escrow (max(0, net_taxable * 0.27))
-    tax_escrow = max(Decimal("0.00"), net_taxable * Decimal("0.27"))
-    tax_escrow = tax_escrow.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    
-    # Calculate safe_to_pocket (max(0, net_taxable - tax_escrow - sum(PAYOUT usd)))
-    safe_to_pocket = max(Decimal("0.00"), net_taxable - tax_escrow - payout_usd)
-    
-    # Check if the payout amount exceeds safe_to_pocket
+
+    safe_to_pocket = _tax_buckets(db)["safe_to_pocket"]
     if amount > safe_to_pocket:
-        raise ValueError(f"Payout amount ({amount}) exceeds safe_to_pocket ({safe_to_pocket})")
-    
-    # Record the payout transaction in ledger
-    conn.execute("""
-        INSERT INTO ledger (ts, kind, ticker, engine, usd, shares, pnl, ref_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (ts, "PAYOUT", "", "core", str(amount), "0.00", "0.00", ref_id))
-    
-    conn.commit()
+        raise ValueError(
+            f"Payout amount ({amount}) exceeds safe_to_pocket ({safe_to_pocket})"
+        )
+
+    try:
+        with db.transaction() as conn:
+            db.register_ref(conn, ref_id, ts)
+            conn.execute(
+                """
+                INSERT INTO ledger (ts, kind, ticker, engine, usd, shares, pnl, ref_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (ts, "PAYOUT", "", "core", str(money(amount)), "0.00", "0.00", ref_id),
+            )
+    except Exception as exc:
+        if "UNIQUE" in str(exc).upper():
+            return False
+        raise
+
     return True
+
+
+def _parse_date(ts: str) -> date:
+    """Parse an ISO timestamp or date string, returning a date."""
+    try:
+        return datetime.fromisoformat(ts).date()
+    except ValueError:
+        return date.fromisoformat(ts[:10])

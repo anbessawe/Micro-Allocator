@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Runtime data
+data/*.db
+data/*.db-*
+exports/
+fixtures/
+
+# Tooling / OS
+.DS_Store
+.streamlit/
+.pytest_cache/
+.mypy_cache/

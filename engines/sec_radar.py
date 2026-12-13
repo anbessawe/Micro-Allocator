@@ -1,84 +1,110 @@
 """
 Security radar engine for the micro-allocator.
 
-This module handles screening of securities based on financial metrics
-and executes trades when criteria are met.
+Screens watchlist securities against deterministic fundamentals criteria and
+executes fractional buys only when real fundamentals are supplied (via config
+or a fixtures file). Missing fundamentals cause a ticker to be skipped rather
+than fabricated, keeping the engine fail-safe.
 """
 
-from decimal import Decimal
-from typing import List, Dict, Any
+from decimal import Decimal, ROUND_HALF_UP
+from typing import List, Dict, Any, Callable
 from datetime import date
 
-# Note: edgartools is not available in PyPI, so we'll simulate the functionality
-# In a real implementation, this would use edgartools or similar financial data libraries
+from core.db import VaultDB
+
+
+VetoFn = Callable[[str, str], Any]
+CENT = Decimal("0.01")
+
+
+def _dec(value: Any) -> Decimal:
+    return Decimal(str(value))
+
+
+def _fundamentals_for(cfg: Dict[str, Any], ticker: str) -> Dict[str, Decimal] | None:
+    fundamentals = cfg.get("fundamentals", {}) or {}
+    raw = fundamentals.get(ticker)
+    if not raw:
+        return None
+    try:
+        return {
+            "ocf": _dec(raw["ocf"]),
+            "capex": _dec(raw["capex"]),
+            "rev_yoy": _dec(raw["rev_yoy"]),
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def run_radar(
-    db, 
-    broker, 
-    gate_fn,  # This will be the risk gate function from ai/gate.py
-    today: date, 
-    cfg: Dict[str, Any]
+    db: VaultDB,
+    broker: Any,
+    gate_fn: VetoFn,
+    today: date,
+    cfg: Dict[str, Any],
 ) -> List[str]:
     """
-    Run the security radar engine for screening and trading.
-    
-    Args:
-        db: VaultDB instance for database access
-        broker: Broker instance (Alpaca or Replay)
-        gate_fn: Function to call for risk gate evaluation
-        today: Current date for timestamping
-        cfg: Configuration dictionary with watchlist and other settings
-        
-    Returns:
-        List of executed order IDs
+    Run the security radar engine.
+
+    Returns the list of order IDs successfully submitted.
     """
-    orders = []
-    
-    # Get the watchlist from config
+    orders: List[str] = []
+    min_order = _dec(cfg.get("min_order", "10.00"))
     watchlist = cfg.get("watchlist", [])
-    
+
+    approved: List[tuple[str, str]] = []
     for ticker in watchlist:
-        # In a real implementation, we would use edgartools to get:
-        # - Operating Cash Flow (OCF)
-        # - Capital Expenditures (CapEx)  
-        # - Revenue YoY growth
-        
-        # For demonstration, we'll simulate financial data
-        ocf = Decimal("1000000.00")  # Mock OCF in dollars
-        capex = Decimal("250000.00")  # Mock CapEx in dollars
-        rev_yoy = Decimal("0.45")  # Mock 45% YoY revenue growth
-        
-        # Calculate FCF (Free Cash Flow = OCF - CapEx)
+        metrics = _fundamentals_for(cfg, ticker)
+        if metrics is None:
+            # No real data available: fail-safe skip, never fabricate metrics.
+            continue
+
+        ocf = metrics["ocf"]
+        capex = metrics["capex"]
+        rev_yoy = metrics["rev_yoy"]
         fcf = ocf - capex
-        
-        # Apply deterministic screen criteria:
-        # Pass ONLY if fcf > 0 OR rev_yoy >= 35%
-        if fcf > Decimal("0.00") or rev_yoy >= Decimal("0.35"):
-            # Create a structured metric summary for risk gate
-            summary = f"""
-            Security: {ticker}
-            Financial Metrics:
-            - Operating Cash Flow (OCF): ${ocf:,.2f}
-            - Capital Expenditures (CapEx): ${capex:,.2f}
-            - Free Cash Flow (FCF): ${fcf:,.2f}
-            - Revenue YoY Growth: {rev_yoy:.2%}
-            """
-            
-            # Pass to risk gate for approval
-            verdict = gate_fn("SEC_10Q", summary)
-            
-            # If approved and sufficient cash, buy fractional shares
-            # This is simplified - in reality we'd check actual radar engine cash
-            radar_cash = Decimal("20.00")  # Mock radar cash for demonstration
-            
-            if verdict.decision == "APPROVE" and radar_cash >= Decimal("20.00"):
-                # Calculate fractional shares to buy (mock)
-                share_price = broker.price(ticker)  # This would get actual price
-                shares_to_buy = radar_cash / share_price if share_price > Decimal("0.00") else Decimal("0.00")
-                
-                # Create order ID
-                client_order_id = f"e2_{today.isoformat()}_{ticker}"
-                orders.append(client_order_id)
-    
+
+        if not (fcf > Decimal("0.00") or rev_yoy >= Decimal("0.35")):
+            continue
+
+        summary = f"""
+        Security: {ticker}
+        Financial Metrics:
+        - Operating Cash Flow (OCF): ${ocf:,.2f}
+        - Capital Expenditures (CapEx): ${capex:,.2f}
+        - Free Cash Flow (FCF): ${fcf:,.2f}
+        - Revenue YoY Growth: {rev_yoy:.2%}
+        """
+        verdict = gate_fn("SEC_10Q", summary)
+        if getattr(verdict, "decision", None) == "APPROVE":
+            approved.append((ticker, summary))
+
+    radar_cash = db.get_engine_cash("radar")
+    if not approved or radar_cash < min_order:
+        return orders
+
+    per_ticker = (radar_cash / Decimal(len(approved))).quantize(
+        CENT, rounding=ROUND_HALF_UP
+    )
+    if per_ticker < min_order:
+        return orders
+
+    for ticker, _summary in approved:
+        amount = min(per_ticker, db.get_engine_cash("radar"))
+        if amount < min_order:
+            continue
+        try:
+            result = broker.buy_notional(
+                db,
+                ticker,
+                amount,
+                "radar",
+                f"e2_{today.isoformat()}_{ticker}",
+                today,
+            )
+            orders.append(result["order_id"])
+        except ValueError as exc:
+            print(f"Skipping radar buy {ticker}: {exc}")
+
     return orders

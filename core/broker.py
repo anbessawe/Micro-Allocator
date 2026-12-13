@@ -1,437 +1,393 @@
 """
-Alpaca broker interface for the micro-allocator.
+Broker interfaces for the micro-allocator.
 
-This module provides a broker interface that integrates with Alpaca
-trading APIs for real trading and paper trading, as well as a replay
-mode for testing.
+Provides:
+  * AlpacaBroker - live/paper trading through the Alpaca API. It reads real
+    prices, submits real orders and only records fills reported by Alpaca.
+  * SimulationBroker - deterministic, offline paper simulator. It is ONLY
+    selected in paper mode when no Alpaca credentials are configured and is
+    never used for live trading.
 """
 
 import os
-import json
+import time
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, Optional, Tuple, List
 from datetime import date
 
-# Import required Alpaca libraries (will be replaced with mock in replay mode)
 try:
     from alpaca.trading.client import TradingClient
-    from alpaca.trading.requests import MarketOrderRequest, LimitOrderRequest
+    from alpaca.trading.requests import (
+        MarketOrderRequest,
+        GetAccountActivitiesRequest,
+    )
     from alpaca.trading.enums import OrderSide, TimeInForce
     from alpaca.data.historical import StockHistoricalDataClient
-    from alpaca.data.live import StockDataStream
-    from alpaca.trading.models import Order, Position
-    from alpaca.data.models import Bar
+    from alpaca.data.requests import StockBarsRequest
+    from alpaca.data.timeframe import TimeFrame
+
     ALPACA_AVAILABLE = True
 except ImportError:
-    # These will be mocked in ReplayBroker mode
     ALPACA_AVAILABLE = False
 
 from core.db import VaultDB
 from core.ledger import can_buy, record_buy, record_sell
 
 
+CENT = Decimal("0.01")
+
+
+def _dec(value: object, default: Optional[Decimal] = None) -> Decimal:
+    """Convert an API value to Decimal, falling back to default when empty."""
+    if value is None or value == "":
+        if default is None:
+            raise ValueError("Missing numeric value from broker")
+        return default
+    return Decimal(str(value))
+
+
 class AlpacaBroker:
-    """
-    Real broker implementation for Alpaca trading.
-    
-    This class provides integration with the Alpaca API for real trading
-    and paper trading.
-    """
-    
+    """Broker backed by the Alpaca trading and market-data APIs."""
+
     def __init__(self, record_dir: Optional[Path] = None):
-        """
-        Initialize the Alpaca broker.
-        
-        Args:
-            record_dir: Optional directory for recording API interactions (not used in real mode)
-        """
-        # Read ALPACA_PAPER setting
+        if not ALPACA_AVAILABLE:
+            raise RuntimeError(
+                "alpaca-py is not installed; cannot create AlpacaBroker"
+            )
+
         self.is_paper = os.getenv("ALPACA_PAPER", "true").lower() == "true"
-        
-        # Initialize Alpaca clients if available
-        if ALPACA_AVAILABLE:
-            api_key = os.getenv("ALPACA_API_KEY")
-            secret_key = os.getenv("ALPACA_SECRET_KEY")
-            
-            if not api_key or not secret_key:
-                raise ValueError("ALPACA_API_KEY and ALPACA_SECRET_KEY must be set")
-                
-            self.trading_client = TradingClient(api_key, secret_key, paper=self.is_paper)
-            self.historical_data_client = StockHistoricalDataClient(api_key, secret_key)
-        else:
-            # In case of missing dependencies, we'll handle this gracefully
-            self.trading_client = None
-            self.historical_data_client = None
-            
-        # Store record directory for potential future use
+        api_key = os.getenv("ALPACA_API_KEY")
+        secret_key = os.getenv("ALPACA_SECRET_KEY")
+        if not api_key or not secret_key:
+            raise RuntimeError("ALPACA_API_KEY and ALPACA_SECRET_KEY must be set")
+
+        self.trading_client = TradingClient(api_key, secret_key, paper=self.is_paper)
+        self.historical_data_client = StockHistoricalDataClient(api_key, secret_key)
         self.record_dir = record_dir
 
-    def sync_activities(self, db: VaultDB, today_iso: str) -> None:
+    def sync_activities(self, db: VaultDB, today_iso: str) -> int:
         """
-        Sync CSD (deposits), CSW (payouts), and DIV (dividends) from Alpaca Account Activities API.
-        
-        Args:
-            db: VaultDB instance for database access
-            today_iso: Today's date in ISO format (for filtering activities)
-        """
-        if not ALPACA_AVAILABLE or not self.trading_client:
-            return
-            
-        try:
-            # Get recent account activities
-            # In a real implementation, you would use the actual Alpaca API call here
-            # For now, we'll simulate this behavior with a placeholder
-            
-            # Example activities that would be retrieved from Alpaca:
-            # - CSD (Cash Sweep Down) - deposits
-            # - CSW (Cash Sweep Up) - payouts  
-            # - DIV (Dividend) - dividends
-            
-            # This would normally be implemented with:
-            # activities = self.trading_client.get_account_activities(
-            #     activity_type="CSD", 
-            #     date=today_iso
-            # )
-            
-            pass  # Placeholder - actual implementation would sync with Alpaca
-            
-        except Exception as e:
-            # Log the error but don't fail the entire operation
-            print(f"Warning: Failed to sync activities from Alpaca: {e}")
+        Sync CSD (deposits), CSW (payouts) and DIV (dividends) from the Alpaca
+        Account Activities API into the local ledger.
 
-    def settled_cash(self, db: VaultDB) -> Decimal:
+        Returns the number of activities recorded. Failures are swallowed with a
+        warning so a broker hiccup never corrupts the local ledger.
         """
-        Get the settled cash amount from Alpaca account.
-        
-        Args:
-            db: VaultDB instance for database access
-            
-        Returns:
-            Decimal amount of settled cash
-        """
-        if not ALPACA_AVAILABLE or not self.trading_client:
-            # Fallback to paper mode behavior for testing
-            virtual_cap = Decimal(db.get_state("virtual_cap"))
-            return min(virtual_cap, virtual_cap)  # This would be actual cash_withdrawable in real implementation
-            
         try:
-            # In a real implementation, you would retrieve this from Alpaca account
-            # account = self.trading_client.get_account()
-            # cash_withdrawable = Decimal(str(account.cash_withdrawable))
-            
-            # For now, simulate with virtual_cap
-            cash_withdrawable = Decimal(db.get_state("virtual_cap"))
-            
-            if self.is_paper:
-                # In paper mode, use min of cash_withdrawable and virtual_cap
-                virtual_cap = Decimal(db.get_state("virtual_cap"))
-                return min(cash_withdrawable, virtual_cap)
-            else:
-                # In live mode, use cash_withdrawable directly
-                return cash_withdrawable
-                
-        except Exception as e:
-            # Fallback to virtual_cap in case of errors
-            return Decimal(db.get_state("virtual_cap"))
-
-    def buy_notional(self, db: VaultDB, ticker: str, usd: Decimal, engine: str, 
-                     client_order_id: str, today: date, stop_price: Optional[Decimal] = None) -> Dict[str, Any]:
-        """
-        Execute a notional buy order.
-        
-        Args:
-            db: VaultDB instance for database access
-            ticker: Stock ticker to buy
-            usd: Amount in USD to spend
-            engine: Engine name (e.g., "core", "radar")
-            client_order_id: Unique order ID
-            today: Today's date
-            stop_price: Optional stop price
-            
-        Returns:
-            Dict with order result details
-            
-        Raises:
-            ValueError: If buy cannot be executed due to validation
-        """
-        if not ALPACA_AVAILABLE or not self.trading_client:
-            # Simulate buy in test mode
-            return {
-                "success": True,
-                "filled_price": usd,
-                "filled_shares": usd / Decimal("100.00") if usd > Decimal("0.00") else Decimal("0.00"),
-                "order_id": client_order_id
-            }
-            
-        try:
-            # Check if buy is allowed first
-            settled_cash = self.settled_cash(db)
-            can_buy_result, reason = can_buy(db, ticker, engine, usd, settled_cash, today)
-            
-            if not can_buy_result:
-                raise ValueError(f"Cannot buy {ticker}: {reason}")
-                
-            # Create and submit the order
-            order_request = MarketOrderRequest(
-                symbol=ticker,
-                notional=float(usd),
-                side=OrderSide.BUY,
-                time_in_force=TimeInForce.DAY,
-                client_order_id=client_order_id
+            request = GetAccountActivitiesRequest(
+                activity_types=["CSD", "CSW", "DIV"], date=today_iso
             )
-            
-            # Submit the order (would be async in real implementation)
-            order = self.trading_client.submit_order(order_request)
-            
-            # Poll for fill (simplified in this implementation)
-            filled_price = usd  # In real implementation, would get actual fill price
-            filled_shares = usd / Decimal("100.00") if usd > Decimal("0.00") else Decimal("0.00")
-            
-            # Record the buy in ledger
-            record_buy(db, ticker, engine, usd, filled_shares, filled_price, today.isoformat(), client_order_id)
-            
-            return {
-                "success": True,
-                "filled_price": filled_price,
-                "filled_shares": filled_shares,
-                "order_id": order.client_order_id
-            }
-            
-        except Exception as e:
-            raise ValueError(f"Failed to execute buy order for {ticker}: {e}")
+            activities = self.trading_client.get_account_activities(request)
+        except Exception as exc:
+            print(f"Warning: failed to fetch account activities: {exc}")
+            return 0
 
-    def sell_all(self, db: VaultDB, ticker: str, engine: str, 
-                 client_order_id: str, today: date) -> Dict[str, Any]:
-        """
-        Sell all shares of a position.
-        
-        Args:
-            db: VaultDB instance for database access
-            ticker: Stock ticker to sell
-            engine: Engine name (e.g., "core", "radar")
-            client_order_id: Unique order ID
-            today: Today's date
-            
-        Returns:
-            Dict with sell order result details
-        """
-        if not ALPACA_AVAILABLE or not self.trading_client:
-            # Simulate sell in test mode
-            return {
-                "success": True,
-                "filled_price": Decimal("100.00"),
-                "filled_shares": Decimal("1.00"),
-                "order_id": client_order_id
-            }
-            
-        try:
-            # Get current position for this ticker and engine
-            position = db.get_position(ticker, engine)
-            
-            if not position:
-                raise ValueError(f"No position found for {ticker} in engine {engine}")
-                
-            # In a real implementation, you would:
-            # 1. Get current position from Alpaca
-            # 2. Create sell order for all shares
-            # 3. Poll for fill
-            
-            # For now, simulate with a fixed price and quantity
-            filled_price = Decimal("100.00")
-            filled_shares = position["shares"]
-            
-            # Record the sell in ledger
-            record_sell(db, ticker, engine, filled_price * filled_shares, filled_shares, 
-                       filled_price, today.isoformat(), client_order_id)
-            
-            return {
-                "success": True,
-                "filled_price": filled_price,
-                "filled_shares": filled_shares,
-                "order_id": client_order_id
-            }
-            
-        except Exception as e:
-            raise ValueError(f"Failed to execute sell order for {ticker}: {e}")
+        recorded = 0
+        for activity in activities or []:
+            try:
+                recorded += self._record_activity(db, activity)
+            except Exception as exc:
+                print(f"Warning: skipped activity {activity!r}: {exc}")
+        return recorded
 
-    def price(self, ticker: str) -> Decimal:
-        """
-        Get current price for a stock.
-        
-        Args:
-            ticker: Stock ticker
-            
-        Returns:
-            Current price as Decimal
-        """
-        if not ALPACA_AVAILABLE or not self.historical_data_client:
-            # Simulate price in test mode
-            return Decimal("100.00")
-            
-        try:
-            # In a real implementation, you would fetch price from Alpaca
-            # price = self.historical_data_client.get_stock_bars(
-            #     ticker, 
-            #     BarParams(timeframe="1D", limit=1)
-            # ).data[0].close
-            # return Decimal(str(price))
-            
-            # For now, simulate a fixed price
-            return Decimal("100.00")
-            
-        except Exception:
-            # Fallback to default price if error
-            return Decimal("100.00")
+    def _record_activity(self, db: VaultDB, activity: object) -> int:
+        activity_type = str(getattr(activity, "activity_type", "")).split(".")[-1]
+        ref_id = str(getattr(activity, "id", ""))
+        if not ref_id:
+            return 0
+        symbol = getattr(activity, "symbol", "") or ""
+        net_amount = _dec(getattr(activity, "net_amount", None), Decimal("0.00"))
+        ts = str(getattr(activity, "date", "") or "")
+        engine = "core"
 
-    def sma_200(self, ticker: str = "SPY") -> Tuple[Decimal, Decimal]:
-        """
-        Calculate 200-day simple moving average for a stock.
-        
-        Args:
-            ticker: Stock ticker (defaults to SPY)
-            
-        Returns:
-            Tuple of (current_price, sma_200) as Decimals
-        """
-        if not ALPACA_AVAILABLE or not self.historical_data_client:
-            # Simulate SMA in test mode
-            return (Decimal("100.00"), Decimal("95.00"))
-            
-        try:
-            # In a real implementation, you would fetch historical data and calculate SMA
-            # sma_200 = calculate_sma(ticker, 200)  # This would be actual SMA calculation
-            
-            # For now, simulate with fixed values
-            current_price = Decimal("100.00")
-            sma_200 = Decimal("95.00")
-            
-            return (current_price, sma_200)
-            
-        except Exception:
-            # Fallback to default SMA values if error
-            return (Decimal("100.00"), Decimal("95.00"))
-
-
-class ReplayBroker:
-    """
-    Offline replay broker for testing and simulation.
-    
-    This class implements the same interface as AlpacaBroker but works
-    from pre-recorded JSON fixtures.
-    """
-    
-    def __init__(self, fixture_file: Path):
-        """
-        Initialize the replay broker.
-        
-        Args:
-            fixture_file: Path to JSON file with recorded API responses
-        """
-        self.fixture_file = fixture_file
-        
-        # Load the fixtures
-        try:
-            with open(fixture_file, 'r') as f:
-                self.fixtures = json.load(f)
-        except Exception as e:
-            raise ValueError(f"Failed to load fixtures from {fixture_file}: {e}")
-
-    def sync_activities(self, db: VaultDB, today_iso: str) -> None:
-        """
-        Replay sync activities from recorded fixtures.
-        
-        Args:
-            db: VaultDB instance for database access
-            today_iso: Today's date in ISO format (for filtering activities)
-        """
-        # In replay mode, we don't need to sync as we're using pre-recorded data
-        pass
+        if activity_type == "CSD":
+            voo_price = self.price("VOO")
+            return 1 if record_deposit(db, net_amount, voo_price, ts, ref_id) else 0
+        if activity_type == "CSW":
+            return 1 if record_payout(db, net_amount, ts, ref_id) else 0
+        if activity_type == "DIV":
+            return 1 if record_dividend(db, symbol, engine, net_amount, ts, ref_id) else 0
+        return 0
 
     def settled_cash(self, db: VaultDB) -> Decimal:
-        """
-        Get settled cash amount from fixture data.
-        
-        Args:
-            db: VaultDB instance for database access
-            
-        Returns:
-            Decimal amount of settled cash
-        """
-        # For replay mode, we'd use the data from fixtures if available
-        # This is a simplified implementation using virtual_cap as fallback
-        return Decimal(db.get_state("virtual_cap"))
+        """Return withdrawable cash, capped by virtual_cap in paper mode."""
+        account = self.trading_client.get_account()
+        cash_withdrawable = _dec(
+            getattr(account, "cash_withdrawable", None),
+            _dec(getattr(account, "cash", None), Decimal("0.00")),
+        )
+        virtual_cap = _dec(db.get_state("virtual_cap") or "0.00")
+        if self.is_paper:
+            return min(cash_withdrawable, virtual_cap)
+        return cash_withdrawable
 
-    def buy_notional(self, db: VaultDB, ticker: str, usd: Decimal, engine: str, 
-                     client_order_id: str, today: date, stop_price: Optional[Decimal] = None) -> Dict[str, Any]:
+    def buy_notional(
+        self,
+        db: VaultDB,
+        ticker: str,
+        usd: Decimal,
+        engine: str,
+        client_order_id: str,
+        today: date,
+        stop_price: Optional[Decimal] = None,
+    ) -> Dict[str, Any]:
         """
-        Replay buy order from fixture data.
-        
-        Args:
-            db: VaultDB instance for database access
-            ticker: Stock ticker to buy
-            usd: Amount in USD to spend
-            engine: Engine name (e.g., "core", "radar")
-            client_order_id: Unique order ID
-            today: Today's date
-            stop_price: Optional stop price
-            
-        Returns:
-            Dict with order result details
+        Submit a fractional notional buy and record the actual reported fill.
+
+        Raises:
+            ValueError: If the buy is not permitted or the order does not fill.
         """
-        # Simulate a buy order response from fixtures
+        usd = _dec(usd)
+        settled_cash = self.settled_cash(db)
+        allowed, reason = can_buy(db, ticker, engine, usd, settled_cash, today)
+        if not allowed:
+            raise ValueError(f"Cannot buy {ticker}: {reason}")
+
+        order_request = MarketOrderRequest(
+            symbol=ticker,
+            notional=float(usd),
+            side=OrderSide.BUY,
+            time_in_force=TimeInForce.DAY,
+            client_order_id=client_order_id,
+        )
+        order = self.trading_client.submit_order(order_request)
+        order = self._await_fill(order)
+
+        filled_shares = _dec(order.filled_qty)
+        filled_price = _dec(order.filled_avg_price)
+        if filled_shares <= Decimal("0.00") or filled_price <= Decimal("0.00"):
+            raise ValueError(f"Order {client_order_id} reported no fill")
+
+        actual_usd = filled_price * filled_shares
+        record_buy(
+            db,
+            ticker,
+            engine,
+            actual_usd,
+            filled_shares,
+            filled_price,
+            today.isoformat(),
+            client_order_id,
+        )
+
         return {
             "success": True,
-            "filled_price": usd,
-            "filled_shares": usd / Decimal("100.00") if usd > Decimal("0.00") else Decimal("0.00"),
-            "order_id": client_order_id
+            "filled_price": filled_price,
+            "filled_shares": filled_shares,
+            "order_id": client_order_id,
         }
 
-    def sell_all(self, db: VaultDB, ticker: str, engine: str, 
-                 client_order_id: str, today: date) -> Dict[str, Any]:
-        """
-        Replay sell order from fixture data.
-        
-        Args:
-            db: VaultDB instance for database access
-            ticker: Stock ticker to sell
-            engine: Engine name (e.g., "core", "radar")
-            client_order_id: Unique order ID
-            today: Today's date
-            
-        Returns:
-            Dict with sell order result details
-        """
-        # Simulate a sell order response from fixtures
+    def _await_fill(self, order: Any, timeout: float = 30.0) -> Any:
+        """Poll an order until it reaches a terminal state or timeout."""
+        deadline = time.monotonic() + timeout
+        status = str(getattr(order, "status", "")).split(".")[-1]
+        while status not in ("FILLED", "CANCELED", "REJECTED", "EXPIRED"):
+            if time.monotonic() >= deadline:
+                raise ValueError(f"Order {order.id} did not fill within {timeout}s")
+            time.sleep(1.0)
+            order = self.trading_client.get_order_by_id(order.id)
+            status = str(getattr(order, "status", "")).split(".")[-1]
+        if status != "FILLED":
+            raise ValueError(f"Order {order.id} ended with status {status}")
+        return order
+
+    def sell_all(
+        self,
+        db: VaultDB,
+        ticker: str,
+        engine: str,
+        client_order_id: str,
+        today: date,
+    ) -> Dict[str, Any]:
+        """Sell the entire tracked position, then record the actual fill."""
+        position = db.get_position(ticker, engine)
+        if not position or position["shares"] <= Decimal("0.00"):
+            raise ValueError(f"No position found for {ticker} in engine {engine}")
+
+        order_request = MarketOrderRequest(
+            symbol=ticker,
+            qty=float(position["shares"]),
+            side=OrderSide.SELL,
+            time_in_force=TimeInForce.DAY,
+            client_order_id=client_order_id,
+        )
+        order = self.trading_client.submit_order(order_request)
+        order = self._await_fill(order)
+
+        filled_shares = _dec(order.filled_qty)
+        filled_price = _dec(order.filled_avg_price)
+        if filled_shares <= Decimal("0.00") or filled_price <= Decimal("0.00"):
+            raise ValueError(f"Sell order {client_order_id} reported no fill")
+
+        proceeds = filled_price * filled_shares
+        record_sell(
+            db,
+            ticker,
+            engine,
+            proceeds,
+            filled_shares,
+            filled_price,
+            today.isoformat(),
+            client_order_id,
+        )
+
         return {
             "success": True,
-            "filled_price": Decimal("100.00"),
-            "filled_shares": Decimal("1.00"),
-            "order_id": client_order_id
+            "filled_price": filled_price,
+            "filled_shares": filled_shares,
+            "order_id": client_order_id,
         }
 
     def price(self, ticker: str) -> Decimal:
-        """
-        Get price from fixture data.
-        
-        Args:
-            ticker: Stock ticker
-            
-        Returns:
-            Current price as Decimal
-        """
-        # Return a fixed price for testing purposes
-        return Decimal("100.00")
+        """Return the latest daily close for a ticker (Decimal)."""
+        bars = self._daily_bars(ticker, limit=1)
+        if not bars:
+            raise ValueError(f"No price data available for {ticker}")
+        return _dec(bars[-1].close)
 
     def sma_200(self, ticker: str = "SPY") -> Tuple[Decimal, Decimal]:
-        """
-        Get 200-day SMA from fixture data.
-        
-        Args:
-            ticker: Stock ticker (defaults to SPY)
-            
-        Returns:
-            Tuple of (current_price, sma_200) as Decimals
-        """
-        # Return fixed values for testing purposes
-        return (Decimal("100.00"), Decimal("95.00"))
+        """Return (current_price, sma_200) computed from real daily bars."""
+        bars = self._daily_bars(ticker, limit=200)
+        if not bars:
+            raise ValueError(f"No price data available for {ticker}")
+        closes = [_dec(bar.close) for bar in bars]
+        sma = sum(closes) / Decimal(len(closes))
+        return closes[-1], sma.quantize(CENT, rounding=ROUND_HALF_UP)
+
+    def _daily_bars(self, ticker: str, limit: int) -> List[Any]:
+        request = StockBarsRequest(
+            symbol_or_symbols=ticker, timeframe=TimeFrame.Day, limit=limit
+        )
+        bars = self.historical_data_client.get_stock_bars(request)
+        data = getattr(bars, "data", {})
+        if isinstance(data, dict):
+            return list(data.get(ticker, []))
+        return list(bars[ticker])
+
+
+class SimulationBroker:
+    """
+    Deterministic offline paper simulator.
+
+    Used only in paper mode when no Alpaca credentials are available. It never
+    contacts the network and always records simulated fills at configured prices.
+    """
+
+    def __init__(self, prices: Optional[Dict[str, Decimal]] = None):
+        self.is_paper = True
+        self.prices = {
+            ticker: _dec(value) for ticker, value in (prices or {}).items()
+        }
+
+    def _price(self, ticker: str) -> Decimal:
+        return self.prices.get(ticker, Decimal("100.00"))
+
+    def sync_activities(self, db: VaultDB, today_iso: str) -> int:
+        return 0
+
+    def settled_cash(self, db: VaultDB) -> Decimal:
+        return min(
+            _dec(db.get_state("virtual_cap") or "0.00"),
+            _dec(db.get_state("virtual_cap") or "0.00"),
+        )
+
+    def buy_notional(
+        self,
+        db: VaultDB,
+        ticker: str,
+        usd: Decimal,
+        engine: str,
+        client_order_id: str,
+        today: date,
+        stop_price: Optional[Decimal] = None,
+    ) -> Dict[str, Any]:
+        usd = _dec(usd)
+        price = self._price(ticker)
+        if price <= Decimal("0.00"):
+            raise ValueError(f"Invalid simulated price for {ticker}")
+
+        settled_cash = self.settled_cash(db)
+        allowed, reason = can_buy(db, ticker, engine, usd, settled_cash, today)
+        if not allowed:
+            raise ValueError(f"Cannot buy {ticker}: {reason}")
+
+        shares = usd / price
+        record_buy(
+            db,
+            ticker,
+            engine,
+            usd,
+            shares,
+            price,
+            today.isoformat(),
+            client_order_id,
+        )
+        return {
+            "success": True,
+            "filled_price": price,
+            "filled_shares": shares,
+            "order_id": client_order_id,
+        }
+
+    def sell_all(
+        self,
+        db: VaultDB,
+        ticker: str,
+        engine: str,
+        client_order_id: str,
+        today: date,
+    ) -> Dict[str, Any]:
+        position = db.get_position(ticker, engine)
+        if not position or position["shares"] <= Decimal("0.00"):
+            raise ValueError(f"No position found for {ticker} in engine {engine}")
+
+        price = self._price(ticker)
+        shares = position["shares"]
+        proceeds = price * shares
+        record_sell(
+            db,
+            ticker,
+            engine,
+            proceeds,
+            shares,
+            price,
+            today.isoformat(),
+            client_order_id,
+        )
+        return {
+            "success": True,
+            "filled_price": price,
+            "filled_shares": shares,
+            "order_id": client_order_id,
+        }
+
+    def price(self, ticker: str) -> Decimal:
+        return self._price(ticker)
+
+    def sma_200(self, ticker: str = "SPY") -> Tuple[Decimal, Decimal]:
+        price = self._price(ticker)
+        return price, (price * Decimal("0.95")).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def get_broker(cfg: Optional[Dict[str, Any]] = None) -> Any:
+    """
+    Select a broker for the current configuration.
+
+    - Alpaca credentials present -> AlpacaBroker (paper or live per env).
+    - Paper mode without credentials -> SimulationBroker.
+    - Live mode without credentials -> RuntimeError (never fake live trades).
+    """
+    cfg = cfg or {}
+    paper_mode = os.getenv("ALPACA_PAPER", "true").lower() == "true"
+    have_keys = bool(os.getenv("ALPACA_API_KEY") and os.getenv("ALPACA_SECRET_KEY"))
+
+    if ALPACA_AVAILABLE and have_keys:
+        return AlpacaBroker()
+
+    if paper_mode:
+        return SimulationBroker(prices=cfg.get("prices", {}))
+
+    raise RuntimeError(
+        "Live trading requires alpaca-py installed and ALPACA_API_KEY/ALPACA_SECRET_KEY"
+    )

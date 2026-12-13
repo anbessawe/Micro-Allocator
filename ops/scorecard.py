@@ -1,146 +1,160 @@
 """
-Financial scorecard and monitoring system for the micro-allocator.
+Financial scorecard for the micro-allocator.
 
-This module provides comprehensive financial analysis, exit signal detection,
-and notification capabilities.
+Builds a monthly performance history from the ledger and evaluates exit
+signals from that real data (no fabricated series).
 """
 
-import os
-import smtplib
-from email.mime.text import MIMEText
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Dict, Any, List
-from datetime import datetime, date
 
 from core.db import VaultDB
 from core.ledger import get_buckets
 
 
-def build_scorecard(db: VaultDB, prices: Dict[str, Decimal]) -> Dict[str, Any]:
-    """
-    Build a comprehensive financial scorecard for monitoring.
-    
-    Args:
-        db: VaultDB instance for database access
-        prices: Dictionary mapping tickers to current prices
-        
-    Returns:
-        Dictionary containing scorecard data with verdict, exit signals, and metrics
-    """
-    # Get financial buckets
-    buckets = get_buckets(db, prices)
-    
-    # Calculate actual net (excluding locked 27% tax escrow)
-    actual_net = buckets["principal"] + buckets["unrealized"] + buckets["safe_to_pocket"]
-    
-    # Calculate blind VOO control (shadow VOO positions)
+CENT = Decimal("0.01")
+AFTER_TAX_FACTOR = Decimal("0.73")
+
+
+def _dec(value: Any) -> Decimal:
+    return Decimal(str(value)) if value is not None else Decimal("0.00")
+
+
+def _monthly_series(
+    db: VaultDB, voo_price: Decimal, expected_annual: Decimal
+) -> List[Dict[str, Decimal | str]]:
+    """Aggregate ledger activity into a cumulative monthly time series."""
     conn = db._get_connection()
-    cursor = conn.execute("""
-        SELECT SUM(shares) FROM ledger WHERE kind = 'SHADOW_VOO'
-    """)
-    shadow_voo_result = cursor.fetchone()
-    total_shadow_voo_shares = Decimal("0.00") if shadow_voo_result[0] is None else Decimal(shadow_voo_result[0])
-    
-    blind_voo = total_shadow_voo_shares * prices.get("VOO", Decimal("0.00"))
-    
-    # Build mock monthly time-series data (simplified without pandas)
-    # For demonstration, we'll create a simple list of dictionaries
-    monthly_data = [
-        {"month": "2026-01", "Principal_Floor": Decimal("100.00"), "Expected_10pct_Target": Decimal("100.00"), 
-         "Blind_VOO_Control": Decimal("95.00"), "Actual_After_Tax_Net": Decimal("98.00")},
-        {"month": "2026-02", "Principal_Floor": Decimal("108.00"), "Expected_10pct_Target": Decimal("108.00"), 
-         "Blind_VOO_Control": Decimal("100.00"), "Actual_After_Tax_Net": Decimal("105.00")},
-        {"month": "2026-03", "Principal_Floor": Decimal("116.00"), "Expected_10pct_Target": Decimal("116.00"), 
-         "Blind_VOO_Control": Decimal("105.00"), "Actual_After_Tax_Net": Decimal("112.00")},
-        {"month": "2026-04", "Principal_Floor": Decimal("125.00"), "Expected_10pct_Target": Decimal("125.00"), 
-         "Blind_VOO_Control": Decimal("110.00"), "Actual_After_Tax_Net": Decimal("118.00")},
-        {"month": "2026-05", "Principal_Floor": Decimal("135.00"), "Expected_10pct_Target": Decimal("135.00"), 
-         "Blind_VOO_Control": Decimal("115.00"), "Actual_After_Tax_Net": Decimal("124.00")},
-        {"month": "2026-06", "Principal_Floor": Decimal("145.00"), "Expected_10pct_Target": Decimal("145.00"), 
-         "Blind_VOO_Control": Decimal("120.00"), "Actual_After_Tax_Net": Decimal("130.00")},
-        {"month": "2026-07", "Principal_Floor": Decimal("156.00"), "Expected_10pct_Target": Decimal("156.00"), 
-         "Blind_VOO_Control": Decimal("125.00"), "Actual_After_Tax_Net": Decimal("138.00")},
-    ]
-    
-    # Evaluate Exit Signals
+    cursor = conn.execute(
+        """
+        SELECT substr(ts, 1, 7) AS month, kind, usd, pnl, shares
+        FROM ledger
+        WHERE ts IS NOT NULL AND length(ts) >= 7
+        ORDER BY month
+        """
+    )
+
+    by_month: Dict[str, Dict[str, Decimal]] = {}
+    for month, kind, usd, pnl, shares in cursor.fetchall():
+        bucket = by_month.setdefault(
+            month,
+            {
+                "deposit": Decimal("0.00"),
+                "pnl": Decimal("0.00"),
+                "dividend": Decimal("0.00"),
+                "payout": Decimal("0.00"),
+                "shadow_shares": Decimal("0.00"),
+            },
+        )
+        if kind == "DEPOSIT":
+            bucket["deposit"] += _dec(usd)
+        elif kind == "SELL":
+            bucket["pnl"] += _dec(pnl)
+        elif kind == "DIVIDEND":
+            bucket["dividend"] += _dec(usd)
+        elif kind == "PAYOUT":
+            bucket["payout"] += _dec(usd)
+        elif kind == "SHADOW_VOO":
+            bucket["shadow_shares"] += _dec(shares)
+
+    series: List[Dict[str, Decimal | str]] = []
+    cumulative_principal = Decimal("0.00")
+    cumulative_pnl = Decimal("0.00")
+    cumulative_dividend = Decimal("0.00")
+    cumulative_payout = Decimal("0.00")
+    cumulative_shadow_shares = Decimal("0.00")
+    monthly_rate = expected_annual / Decimal("12")
+
+    for index, month in enumerate(sorted(by_month.keys()), start=1):
+        bucket = by_month[month]
+        cumulative_principal += bucket["deposit"]
+        cumulative_pnl += bucket["pnl"]
+        cumulative_dividend += bucket["dividend"]
+        cumulative_payout += bucket["payout"]
+        cumulative_shadow_shares += bucket["shadow_shares"]
+
+        expected_target = (
+            cumulative_principal * (Decimal("1") + monthly_rate * Decimal(index))
+        ).quantize(CENT, rounding=ROUND_HALF_UP)
+
+        actual_after_tax_net = (
+            cumulative_principal
+            + (cumulative_pnl + cumulative_dividend) * AFTER_TAX_FACTOR
+            - cumulative_payout
+        ).quantize(CENT, rounding=ROUND_HALF_UP)
+
+        blind_voo = (cumulative_shadow_shares * voo_price).quantize(
+            CENT, rounding=ROUND_HALF_UP
+        )
+
+        series.append(
+            {
+                "month": month,
+                "Principal_Floor": cumulative_principal.quantize(CENT),
+                "Expected_10pct_Target": expected_target,
+                "Blind_VOO_Control": blind_voo,
+                "Actual_After_Tax_Net": actual_after_tax_net,
+            }
+        )
+
+    return series
+
+
+def build_scorecard(
+    db: VaultDB,
+    prices: Dict[str, Decimal],
+    expected_annual: Decimal = Decimal("0.10"),
+) -> Dict[str, Any]:
+    """
+    Build a financial scorecard from real ledger data.
+
+    Returns verdict, exit signal, current metrics and the monthly series.
+    """
+    buckets = get_buckets(db, prices)
+    voo_price = _dec(prices.get("VOO", Decimal("0.00")))
+
+    actual_net = (
+        buckets["principal"] + buckets["unrealized"] + buckets["safe_to_pocket"]
+    ).quantize(CENT, rounding=ROUND_HALF_UP)
+
+    monthly_data = _monthly_series(db, voo_price, expected_annual)
+
     exit_signal = None
     verdict = "GREEN LIGHT"
-    
-    # Check for SCALE_UP signal (Actual >= Expected for 3 consecutive months)
+
+    # SCALE_UP: actual >= expected for the last 3 months.
     if len(monthly_data) >= 3:
-        # Check last 3 months for the condition
-        recent_data = monthly_data[-3:]
-        if all(item["Actual_After_Tax_Net"] >= item["Expected_10pct_Target"] for item in recent_data):
+        recent = monthly_data[-3:]
+        if all(
+            item["Actual_After_Tax_Net"] >= item["Expected_10pct_Target"]
+            for item in recent
+        ):
             exit_signal = "SCALE_UP"
             verdict = "RED LIGHT"
-    
-    # Check for SIMPLIFY_TO_VOO signal (months >= 6 and Actual trails Blind_VOO_Control by > 2.0%)
-    if len(monthly_data) >= 6:
-        last_item = monthly_data[-1]
-        actual_net_value = actual_net
-        blind_voo_control = last_item["Blind_VOO_Control"]
-        
-        if actual_net_value < (blind_voo_control * Decimal("0.98")):  # Trailing by > 2%
-            if exit_signal is None:
-                exit_signal = "SIMPLIFY_TO_VOO"
-                verdict = "RED LIGHT"
-    
-    # Check for EXIT_PAUSE signal (Actual drops > 8.0% below Principal_Floor while regime == "BULL")
-    regime = db.get_state("regime")
-    if regime == "BULL" and len(monthly_data) >= 1:
+
+    # SIMPLIFY_TO_VOO: trailing the blind VOO control by more than 2%.
+    if len(monthly_data) >= 6 and exit_signal is None:
+        blind_voo_control = monthly_data[-1]["Blind_VOO_Control"]
+        if blind_voo_control > Decimal("0.00") and actual_net < (
+            blind_voo_control * Decimal("0.98")
+        ):
+            exit_signal = "SIMPLIFY_TO_VOO"
+            verdict = "RED LIGHT"
+
+    # EXIT_PAUSE: net drops more than 8% below principal floor in a BULL regime.
+    if monthly_data and exit_signal is None:
+        regime = db.get_state("regime")
         principal_floor = monthly_data[-1]["Principal_Floor"]
-        actual_net_value = actual_net
-        
-        if principal_floor > Decimal("0.00"):
-            drop_percentage = ((principal_floor - actual_net_value) / principal_floor) * Decimal("100.0")
-            if drop_percentage > Decimal("8.0"):
-                if exit_signal is None:
-                    exit_signal = "EXIT_PAUSE"
-                    verdict = "RED LIGHT"
-    
-    # Create simplified data structure (no pandas DataFrame)
+        if regime == "BULL" and principal_floor > Decimal("0.00"):
+            drop = ((principal_floor - actual_net) / principal_floor) * Decimal("100")
+            if drop > Decimal("8.0"):
+                exit_signal = "EXIT_PAUSE"
+                verdict = "RED LIGHT"
+
     return {
         "verdict": verdict,
         "exit_signal": exit_signal,
         "actual_net": actual_net,
-        "blind_voo": blind_voo,
-        "df": monthly_data  # Simplified data structure instead of pandas DataFrame
+        "blind_voo": (monthly_data[-1]["Blind_VOO_Control"] if monthly_data else Decimal("0.00")),
+        "df": monthly_data,
     }
-
-
-def send_email(subject: str, body: str) -> bool:
-    """
-    Send a plain-text email notification.
-    
-    Args:
-        subject: Email subject line
-        body: Email message body
-        
-    Returns:
-        True if email sent successfully, False otherwise
-    """
-    try:
-        # Check if required environment variables are set
-        from_email = os.getenv("ALERT_EMAIL_FROM")
-        to_email = os.getenv("ALERT_EMAIL_TO") 
-        app_password = os.getenv("GMAIL_APP_PASSWORD")
-        
-        if not from_email or not to_email or not app_password:
-            return False
-            
-        # Create message
-        msg = MIMEText(body)
-        msg['Subject'] = subject
-        msg['From'] = from_email
-        msg['To'] = to_email
-        
-        # Send email via Gmail SMTP
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
-            server.login(from_email, app_password)
-            server.send_message(msg)
-            
-        return True
-        
-    except Exception:
-        # Gracefully handle errors (offline, unconfigured, etc.)
-        return False

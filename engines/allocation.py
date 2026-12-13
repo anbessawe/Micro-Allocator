@@ -1,95 +1,128 @@
 """
 Core allocation engine for the micro-allocator.
 
-This module handles the allocation strategy between shield and core engines
-based on market regime and tax optimization.
+Routes cash into the shield/core buckets based on market regime, sweeps
+realized tax escrow into the shield ticker, and places real (broker-backed)
+orders gated by the AI risk gate. All money stays in Decimal.
 """
 
-import os
 from decimal import Decimal
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Callable
 from datetime import date
 
 from core.db import VaultDB
 from core.ledger import get_buckets
-from core.broker import AlpacaBroker, ReplayBroker
+
+
+VetoFn = Callable[[str, str], Any]
+
+
+def _gate_approves(gate_fn: VetoFn, context_type: str, summary: str) -> bool:
+    verdict = gate_fn(context_type, summary)
+    return getattr(verdict, "decision", None) == "APPROVE"
 
 
 def run_shield_and_core(
-    db: VaultDB, 
-    broker: AlpacaBroker | ReplayBroker,
-    gate_fn,  # This will be the risk gate function from ai/gate.py
-    today: date, 
-    cfg: Dict[str, Any]
+    db: VaultDB,
+    broker: Any,
+    gate_fn: VetoFn,
+    today: date,
+    cfg: Dict[str, Any],
 ) -> List[str]:
     """
     Run the shield and core allocation engine.
-    
-    Args:
-        db: VaultDB instance for database access
-        broker: Broker instance (Alpaca or Replay)
-        gate_fn: Function to call for risk gate evaluation
-        today: Current date for timestamping
-        cfg: Configuration dictionary with watchlist and other settings
-        
-    Returns:
-        List of executed order IDs
+
+    Returns the list of order IDs successfully submitted. Orders are only
+    submitted when they clear the AI risk gate and satisfy the configured
+    minimum order size.
     """
-    orders = []
-    
-    # Determine market regime (BULL vs BEAR) based on SMA200
+    orders: List[str] = []
+
+    min_order = Decimal(str(cfg.get("min_order", "10.00")))
+    shield_ticker = cfg.get("shield_ticker", "SGOV")
+    tax_batch = Decimal(str(cfg.get("tax_sgov_batch", "25.00")))
+    core_weights: Dict[str, Decimal] = cfg.get(
+        "core_weights", {"VOO": Decimal("0.75"), "QQQ": Decimal("0.25")}
+    )
+
     spy_price, spy_sma200 = broker.sma_200("SPY")
     is_bull = spy_price >= spy_sma200
-    
-    # Update regime in database
     regime = "BULL" if is_bull else "BEAR"
     db.set_state("regime", regime)
-    
-    # Tax optimization: sweep tax escrow into SGOV if threshold met
-    buckets = get_buckets(db, {"SGOV": Decimal("1.00")})  # Mock price for SGOV
-    tax_sgov_basis = Decimal(db.get_state("tax_sgov_basis"))
-    
-    # Check if we can sweep tax escrow into SGOV (minimum $25.00)
-    if buckets["tax_escrow"] - tax_sgov_basis >= Decimal("25.00"):
-        # Sweep into SGOV (this would be a real order in production)
-        client_order_id = f"tax_{today.isoformat()}"
-        # In a real implementation, we would execute the order here
-        orders.append(client_order_id)
-        
-        # Update tax_sgov_basis
-        new_tax_sgov_basis = buckets["tax_escrow"]
-        db.set_state("tax_sgov_basis", str(new_tax_sgov_basis))
-    
-    # Determine cash allocation based on market regime
+
+    buckets = get_buckets(db, {})
+    tax_escrow = buckets["tax_escrow"]
+    tax_sgov_basis = Decimal(db.get_state("tax_sgov_basis") or "0.00")
+
+    # Sweep un-swept tax escrow into the shield ticker (a cash-equivalent
+    # holding) once it exceeds the configured batch threshold.
+    escrow_unswept = tax_escrow - tax_sgov_basis
+    if escrow_unswept >= tax_batch and escrow_unswept >= min_order:
+        try:
+            result = broker.buy_notional(
+                db,
+                shield_ticker,
+                escrow_unswept,
+                "shield",
+                f"tax_{today.isoformat()}",
+                today,
+            )
+            db.set_state("tax_sgov_basis", str(tax_escrow))
+            orders.append(result["order_id"])
+        except ValueError as exc:
+            print(f"Skipping tax-escrow sweep: {exc}")
+
+    # Cash we may invest: engine cash, excluding the un-swept tax provision.
+    core_cash = db.get_engine_cash("core")
+    investable = max(Decimal("0.00"), core_cash - tax_escrow)
+
+    if investable < min_order:
+        return orders
+
     if is_bull:
-        # In BULL market, allocate core cash to VOO/QQQ
-        core_cash = broker.settled_cash(db)  # This would be the actual cash available
-        
-        # Call risk gate for MACRO_NEWS
-        macro_summary = f"Market is in BULL regime with SPY at {spy_price} vs SMA200 at {spy_sma200}"
-        verdict = gate_fn("MACRO_NEWS", macro_summary)
-        
-        if verdict.decision == "APPROVE":
-            # Split core cash 75% VOO / 25% QQQ
-            voo_amount = core_cash * Decimal("0.75")
-            qqq_amount = core_cash * Decimal("0.25")
-            
-            # Execute VOO order (mock)
-            voo_order_id = f"core_voo_{today.isoformat()}"
-            orders.append(voo_order_id)
-            
-            # Execute QQQ order (mock)
-            qqq_order_id = f"core_qqq_{today.isoformat()}"
-            orders.append(qqq_order_id)
-    
+        summary = (
+            f"Market BULL regime: SPY {spy_price} >= SMA200 {spy_sma200}. "
+            f"Investing {investable} into core weights {core_weights}."
+        )
+        if not _gate_approves(gate_fn, "MACRO_NEWS", summary):
+            return orders
+
+        for ticker, weight in core_weights.items():
+            amount = (investable * Decimal(str(weight))).quantize(Decimal("0.01"))
+            if amount < min_order:
+                continue
+            try:
+                result = broker.buy_notional(
+                    db,
+                    ticker,
+                    amount,
+                    "core",
+                    f"core_{ticker}_{today.isoformat()}",
+                    today,
+                )
+                orders.append(result["order_id"])
+            except ValueError as exc:
+                print(f"Skipping core buy {ticker}: {exc}")
     else:
-        # In BEAR market, route core cash to shield (SGOV)
-        # This is simplified - in reality you'd check actual shield cash
-        shield_cash = broker.settled_cash(db)  # Mock shield cash for demonstration
-        
-        if shield_cash >= Decimal("10.00"):
-            client_order_id = f"shield_sgov_{today.isoformat()}"
-            # In a real implementation, we would execute the order here
-            orders.append(client_order_id)
-    
+        summary = (
+            f"Market BEAR regime: SPY {spy_price} < SMA200 {spy_sma200}. "
+            f"Routing {investable} to shield {shield_ticker}."
+        )
+        if not _gate_approves(gate_fn, "MACRO_NEWS", summary):
+            return orders
+
+        if investable >= min_order:
+            try:
+                result = broker.buy_notional(
+                    db,
+                    shield_ticker,
+                    investable,
+                    "core",
+                    f"shield_{shield_ticker}_{today.isoformat()}",
+                    today,
+                )
+                orders.append(result["order_id"])
+            except ValueError as exc:
+                print(f"Skipping shield buy: {exc}")
+
     return orders

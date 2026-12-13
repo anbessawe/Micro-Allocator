@@ -1,63 +1,39 @@
 """
-Simple test suite for micro-allocator modules.
-This is a minimal test that can run in CI/CD environments.
+Smoke tests for the micro-allocator package.
 """
 
-import sys
 import os
+import sys
+from decimal import Decimal
 
-# Add project root to Python path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/..")
 
+
 def test_module_imports():
-    """Test that all core modules can be imported."""
-    
-    # Test core modules
+    """All top-level modules import cleanly."""
     from core.db import VaultDB
     from core.ledger import get_buckets, record_deposit
-    from core.broker import AlpacaBroker
-    
-    # Test engine modules
+    from core.broker import AlpacaBroker, SimulationBroker, get_broker
     from engines.allocation import run_shield_and_core
     from engines.sec_radar import run_radar
-    
-    # Test ops modules
     from ops.scorecard import build_scorecard
     from ops.notify import send_email
-    
-    # Test AI modules
-    from ai.gate import ask_risk_gate, GateVerdict
-    
-    print("✓ All modules imported successfully")
-    return True
+    from ops.config import load_config
 
-def test_basic_functionality():
-    """Test basic functionality."""
-    
-    # Test database initialization
+
+def test_deposit_roundtrip():
+    """A deposit updates engine cash and virtual_cap."""
     from core.db import VaultDB
-    db = VaultDB(":memory:")
-    
-    # Test basic ledger operation
-    from core.ledger import get_buckets
-    buckets = get_buckets(db, {"VOO": 100.0})
-    
-    print("✓ Basic functionality works")
-    return True
+    from core.ledger import record_deposit, get_buckets
 
-def main():
-    """Run all tests."""
-    try:
-        print("Running micro-allocator tests...")
-        test_module_imports()
-        test_basic_functionality()
-        print("✅ All tests passed!")
-        return 0
-    except Exception as e:
-        print(f"❌ Test failed: {e}")
-        import traceback
-        traceback.print_exc()
-        return 1
+    db = VaultDB(":memory:")
+    assert record_deposit(db, Decimal("100.00"), Decimal("100.00"), "2026-12-01", "r1")
+    assert db.get_engine_cash("core") == Decimal("65.00")
+    buckets = get_buckets(db, {"VOO": Decimal("100.00")})
+    assert buckets["principal"] == Decimal("100.00")
+
 
 if __name__ == "__main__":
-    sys.exit(main())
+    test_module_imports()
+    test_deposit_roundtrip()
+    print("all smoke tests passed")
