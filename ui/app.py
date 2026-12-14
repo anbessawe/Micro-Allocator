@@ -6,15 +6,20 @@ recent ledger entries and an operational payout/pause control.
 """
 
 import os
+import sys
 from decimal import Decimal, ROUND_HALF_UP
+from pathlib import Path
 
 import streamlit as st
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core.db import VaultDB
 from core.broker import get_broker
 from core.ledger import get_buckets, record_payout
 from ops.config import load_config
 from ops.scorecard import build_scorecard
+from ui.auth import logout_button, require_login
 
 
 CENT = Decimal("0.01")
@@ -47,6 +52,11 @@ def _prices(cfg: dict, tickers) -> dict:
 
 def app() -> None:
     """Main Streamlit application function."""
+    st.set_page_config(page_title="Micro-Allocator", page_icon=":lock:", layout="wide")
+    if not require_login():
+        return
+    logout_button()
+
     db = VaultDB(None)
     cfg = load_config("config.yaml")
     paper_mode = os.getenv("ALPACA_PAPER", "true").lower() == "true"

@@ -19,6 +19,7 @@ RUN mkdir -p data
 
 EXPOSE 8501
 
-# Bind to all interfaces inside the container; the host-level mapping in
-# docker-compose publishes the port on the Tailscale address.
+# Bind to all interfaces inside the container; publishing to the host is
+# handled by docker-compose and fronted by either Tailscale Serve or the
+# Cloudflare Tunnel.
 CMD ["streamlit", "run", "ui/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
