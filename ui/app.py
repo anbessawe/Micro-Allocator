@@ -58,17 +58,34 @@ def app() -> None:
         return
     logout_button()
 
+    # Add financial tracker option in sidebar
+    if st.session_state.get("authenticated"):
+        col1, col2 = st.sidebar.columns(2)
+        if col1.button("Main Dashboard"):
+            st.session_state["financial_tracker"] = False
+            st.rerun()
+        if col2.button("Financial Tracker"):
+            st.session_state["financial_tracker"] = True
+            st.rerun()
+        if st.sidebar.button("Change Password"):
+            st.session_state["password_change"] = True
+            st.rerun()
+
+    # Check if user wants to see financial tracker instead of main dashboard
+    if st.session_state.get("financial_tracker", False):
+        try:
+            # Import and run the financial tracker UI
+            from financial_tracker.ui import setup_financial_tracker_ui
+            setup_financial_tracker_ui()
+        except ImportError:
+            st.error("Financial tracker not available. Please ensure all modules are installed.")
+        return
+
     db = VaultDB(None)
     cfg = load_config("config.yaml")
     paper_mode = os.getenv("ALPACA_PAPER", "true").lower() == "true"
 
     st.markdown("## Micro-Allocator Dashboard")
-    
-    # Add password change option in sidebar
-    if st.session_state.get("authenticated"):
-        if st.sidebar.button("Change Password"):
-            st.session_state["password_change"] = True
-            st.rerun()
 
     prices = _prices(cfg, set(_held_tickers(db)) | {"VOO"})
     buckets = get_buckets(db, prices)
