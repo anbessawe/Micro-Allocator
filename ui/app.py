@@ -6,20 +6,21 @@ recent ledger entries and an operational payout/pause control.
 """
 
 import os
-import sys
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 import streamlit as st
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
+# Use proper module imports instead of sys.path manipulation
 from core.db import VaultDB
 from core.broker import get_broker
 from core.ledger import get_buckets, record_payout
 from ops.config import load_config
 from ops.scorecard import build_scorecard
 from ui.auth import logout_button, require_login
+
+# Get the project root path properly
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 CENT = Decimal("0.01")
@@ -62,6 +63,12 @@ def app() -> None:
     paper_mode = os.getenv("ALPACA_PAPER", "true").lower() == "true"
 
     st.markdown("## Micro-Allocator Dashboard")
+    
+    # Add password change option in sidebar
+    if st.session_state.get("authenticated"):
+        if st.sidebar.button("Change Password"):
+            st.session_state["password_change"] = True
+            st.rerun()
 
     prices = _prices(cfg, set(_held_tickers(db)) | {"VOO"})
     buckets = get_buckets(db, prices)
