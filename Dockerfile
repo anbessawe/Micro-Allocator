@@ -13,6 +13,9 @@ RUN apt-get update && apt-get install -y \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# Add current directory to Python path for proper module resolution
+ENV PYTHONPATH="/app:${PYTHONPATH}"
+
 COPY . .
 
 RUN mkdir -p data
