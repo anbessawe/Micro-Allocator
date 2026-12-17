@@ -56,6 +56,21 @@ def _next_month_start() -> str:
     return date(today.year, today.month + 1, 1).isoformat()
 
 
+def test_login_username_is_case_insensitive(client: TestClient) -> None:
+    response = client.post(
+        "/api/auth/login",
+        json={"username": "OWNER", "password": PASSWORD},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["authenticated"] is True
+    assert response.json()["username"] == "owner"
+
+    me = client.get("/api/auth/me")
+    assert me.status_code == 200, me.text
+    assert me.json()["authenticated"] is True
+    assert me.json()["username"] == "owner"
+
+
 def test_section_endpoints_require_auth(client: TestClient) -> None:
     for path in (
         "/api/overall/report",

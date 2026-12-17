@@ -24,6 +24,9 @@ def test_verify_credentials_with_and_without_username() -> None:
         salt=b"0123456789abcdef",
     )
     assert verify_credentials("owner", "correct horse battery staple", "owner", encoded)
+    assert verify_credentials(
+        "OWNER", "correct horse battery staple", "Owner", encoded
+    )
     assert not verify_credentials("intruder", "correct horse battery staple", "owner", encoded)
     assert not verify_credentials("owner", "wrong password", "owner", encoded)
     assert verify_credentials("", "correct horse battery staple", "", encoded)

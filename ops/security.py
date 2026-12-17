@@ -73,8 +73,10 @@ def verify_credentials(
     password_ok = verify_password(password, encoded_password)
     if not expected_username:
         return password_ok
+    candidate_username = (username or "").strip().casefold()
+    configured_username = expected_username.strip().casefold()
     username_ok = hmac.compare_digest(
-        (username or "").encode("utf-8"), expected_username.encode("utf-8")
+        candidate_username.encode("utf-8"), configured_username.encode("utf-8")
     )
     return username_ok and password_ok
 

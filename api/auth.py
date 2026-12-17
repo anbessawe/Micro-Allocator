@@ -121,7 +121,7 @@ def login(request: Request, payload: LoginRequest) -> UserResponse:
     rate_limiter.reset(key)
     request.session.clear()
     request.session["authenticated"] = True
-    request.session["username"] = username or expected_username or "owner"
+    request.session["username"] = expected_username or username or "owner"
     return UserResponse(
         authenticated=True,
         username=request.session["username"],
