@@ -152,6 +152,37 @@ class DashboardConfig(BaseModel):
     watchlist: List[str]
 
 
+class WatchlistSuggestionScore(BaseModel):
+    ticker: str
+    score: Decimal
+    mom_1d: Decimal
+    mom_3m: Decimal
+    mom_6m: Decimal
+    vol_3m: Decimal
+
+
+class WatchlistSuggestion(BaseModel):
+    """A ranked watchlist proposal produced by the engine scanner."""
+
+    tickers: List[str]
+    scores: List[WatchlistSuggestionScore]
+    notes: str
+    generated_at: str
+    universe_size: int
+
+
+class WatchlistSuggestionResponse(BaseModel):
+    suggestion: Optional[WatchlistSuggestion] = None
+    last_scan: Optional[str] = None
+    suppressed_reason: str = ""
+    applied: bool = False
+
+
+class WatchlistSuggestionApplyResponse(BaseModel):
+    suggestion: WatchlistSuggestion
+    watchlist: List[str]
+
+
 class DashboardResponse(BaseModel):
     mode: Literal["paper", "live", "off"]
     paused: bool

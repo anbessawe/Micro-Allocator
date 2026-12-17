@@ -3,6 +3,7 @@ import type { ColDef } from "ag-grid-community";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
+  Lightbulb,
   Pause,
   Play,
   Power,
@@ -65,6 +66,8 @@ import type {
   ScorecardPoint,
   TradingModeResponse,
   WashLock,
+  WatchlistSuggestionResponse,
+  WatchlistSuggestionApplyResponse,
 } from "@/types";
 
 const scorecardColumns: ColDef<ScorecardPoint>[] = [
@@ -162,6 +165,194 @@ export function InvestmentsPage() {
   );
 }
 
+function formatPercentString(value: string): string {
+  const parsed = Number.parseFloat(value);
+  if (!Number.isFinite(parsed)) return "—";
+  const sign = parsed > 0 ? "+" : "";
+  return `${sign}${parsed.toFixed(1)}%`;
+}
+
+function formatScore(value: string): string {
+  const parsed = Number.parseFloat(value);
+  if (!Number.isFinite(parsed)) return "—";
+  return parsed.toFixed(0);
+}
+
+function formatScanDate(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return parsed.toLocaleDateString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+}
+
+/**
+ * "Engine suggestions" card: the scanner's ranked watchlist proposal with
+ * Apply / Dismiss actions. Read-only report convention — display plus
+ * approve/dismiss only; all editing forms live in Settings.
+ */
+function WatchlistSuggestionCard({
+  reportReload,
+}: {
+  reportReload: () => void;
+}) {
+  const state = useAsyncData(
+    () => api.get<WatchlistSuggestionResponse>("/api/investments/watchlist-suggestion"),
+    [],
+  );
+  const [busy, setBusy] = useState(false);
+
+  if (state.loading && !state.data) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Lightbulb className="size-4" />
+            Engine suggestions
+          </CardTitle>
+          <CardDescription>
+            Ranked watchlist candidates from the daily scanner.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <LoadingState label="Loading engine suggestions…" />
+        </CardContent>
+      </Card>
+    );
+  }
+  if (state.error && !state.data) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Lightbulb className="size-4" />
+            Engine suggestions
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <ErrorState message={state.error} onRetry={state.reload} />
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const payload = state.data;
+  if (!payload) return null;
+  const { suggestion } = payload;
+
+  const mutate = async (action: "apply" | "dismiss") => {
+    setBusy(true);
+    try {
+      if (action === "apply") {
+        const result = await api.post<WatchlistSuggestionApplyResponse>(
+          "/api/investments/watchlist-suggestion/apply",
+        );
+        toast.success(`Applied ${result.watchlist.length} tickers to the watchlist.`);
+        reportReload();
+      } else {
+        await api.post<WatchlistSuggestionResponse>(
+          "/api/investments/watchlist-suggestion/dismiss",
+        );
+        toast.success("Suggestion dismissed until the next scan.");
+      }
+      state.reload();
+    } catch (err) {
+      toast.error(safeErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader className="flex-row items-start justify-between gap-2">
+        <div>
+          <CardTitle className="flex items-center gap-2">
+            <Lightbulb className="size-4" />
+            Engine suggestions
+          </CardTitle>
+          <CardDescription>
+            {suggestion
+              ? `Ranked by momentum and volatility across ${suggestion.universe_size} candidates${
+                  suggestion.generated_at
+                    ? ` · scanned ${formatScanDate(suggestion.generated_at)}`
+                    : ""
+                }. Auto-applied to the effective watchlist until you dismiss.`
+              : payload.suppressed_reason
+                ? `Next scan waiting: ${payload.suppressed_reason}.`
+                : "No suggestion yet — the scanner proposes one on its next trading run (at most every 14 days)."}
+          </CardDescription>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={state.reload}
+            disabled={state.loading}
+          >
+            <RefreshCw className={cn("size-3.5", state.loading && "animate-spin")} />
+          </Button>
+          {suggestion && !payload.applied && (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void mutate("dismiss")}
+                disabled={busy}
+              >
+                Dismiss
+              </Button>
+              <Button type="button" size="sm" onClick={() => void mutate("apply")} disabled={busy}>
+                Apply
+              </Button>
+            </>
+          )}
+          {payload.applied && <Badge variant="success">Applied</Badge>}
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {suggestion && suggestion.scores.length > 0 ? (
+          <>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {suggestion.scores.map((item) => (
+                <div
+                  key={item.ticker}
+                  className="flex items-center justify-between rounded-lg border p-3"
+                >
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold">{item.ticker}</span>
+                      <Badge variant="outline">Score {formatScore(item.score)}</Badge>
+                    </div>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      6mo {formatPercentString(item.mom_6m)} · 3mo{" "}
+                      {formatPercentString(item.mom_3m)} · 1d{" "}
+                      {formatPercentString(item.mom_1d)} · vol{" "}
+                      {item.vol_3m}%
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {suggestion.notes && (
+              <p className="text-xs text-muted-foreground">{suggestion.notes}</p>
+            )}
+          </>
+        ) : (
+          <EmptyState
+            title="No candidates yet"
+            description="The scanner needs price history for at least 20 trading days per ticker; it will populate after the next run with market data."
+          />
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 function InvestmentsReportTab() {
   const report = useAsyncData(
     () => api.get<DashboardData>("/api/investments/report"),
@@ -249,6 +440,8 @@ function InvestmentsReportTab() {
           </AlertDescription>
         </Alert>
       )}
+
+      <WatchlistSuggestionCard reportReload={report.reload} />
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <StatCard

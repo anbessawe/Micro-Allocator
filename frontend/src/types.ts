@@ -233,6 +233,35 @@ export interface OverallForecast {
 
 /* ----------------------------- Investments -------------------------------- */
 
+export interface WatchlistSuggestionScore {
+  ticker: string;
+  score: string;
+  mom_1d: string;
+  mom_3m: string;
+  mom_6m: string;
+  vol_3m: string;
+}
+
+export interface WatchlistSuggestion {
+  tickers: string[];
+  scores: WatchlistSuggestionScore[];
+  notes: string;
+  generated_at: string;
+  universe_size: number;
+}
+
+export interface WatchlistSuggestionResponse {
+  suggestion: WatchlistSuggestion | null;
+  last_scan: string | null;
+  suppressed_reason: string;
+  applied: boolean;
+}
+
+export interface WatchlistSuggestionApplyResponse {
+  suggestion: WatchlistSuggestion;
+  watchlist: string[];
+}
+
 export interface InvestmentForecastPoint {
   month: string;
   contributions: string;

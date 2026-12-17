@@ -151,7 +151,137 @@ def effective_investment_config(
             "watchlist": list(settings.watchlist),
         }
     )
+    # Auto-apply the engine's latest suggestion on top of the saved watchlist
+    # (user entries win on duplicates) until it is dismissed.
+    merged["watchlist"] = _watchlist_with_suggestion(db, merged["watchlist"])
     return merged
+
+
+def _read_kv_json(db: Session, key: str) -> Dict[str, Any]:
+    from api.models import KVState
+
+    row = db.get(KVState, key)
+    if row is None or not row.value:
+        return {}
+    try:
+        parsed = json.loads(row.value)
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _write_kv_json(db: Session, key: str, value: Dict[str, Any]) -> None:
+    from api.models import KVState
+
+    row = db.get(KVState, key)
+    serialized = json.dumps(value)
+    if row is None:
+        db.add(KVState(key=key, value=serialized))
+    else:
+        row.value = serialized
+    db.commit()
+
+
+SUGGESTION_KEY = "watchlist_suggestion"
+SCAN_STATE_KEY = "watchlist_scan_state"
+MAX_SUGGESTED_WATCHLIST = 12
+
+
+def get_watchlist_suggestion(db: Session) -> Dict[str, Any]:
+    """Current scanner suggestion plus gate state, for the UI."""
+    from api.models import KVState
+
+    suggestion_raw = _read_kv_json(db, SUGGESTION_KEY)
+    scan_state = _read_kv_json(db, SCAN_STATE_KEY)
+    suggestion: Optional[Dict[str, Any]] = None
+    if suggestion_raw.get("tickers"):
+        suggestion = {
+            "tickers": [str(t) for t in suggestion_raw["tickers"]],
+            "scores": suggestion_raw.get("scores", []),
+            "notes": str(suggestion_raw.get("notes", "")),
+            "generated_at": str(suggestion_raw.get("generated_at", "")),
+            "universe_size": int(suggestion_raw.get("universe_size", 0)),
+        }
+    return {
+        "suggestion": suggestion,
+        "last_scan": scan_state.get("last_scan"),
+        "suppressed_reason": str(scan_state.get("suppressed_reason", "")),
+        "applied": _suggestion_applied(db, suggestion_raw),
+    }
+
+
+def _suggestion_applied(
+    db: Session, suggestion_raw: Dict[str, Any]
+) -> bool:
+    """True when every suggested ticker is already in the saved watchlist."""
+    suggested = [str(t) for t in suggestion_raw.get("tickers", [])]
+    if not suggested:
+        return False
+    settings: InvestmentsSettings = get_section_settings(db, "investments")
+    current = {str(t).upper() for t in settings.watchlist}
+    return all(ticker.upper() in current for ticker in suggested)
+
+
+def _watchlist_with_suggestion(
+    db: Session, watchlist: List[str]
+) -> List[str]:
+    """Merge an undismissed suggestion into the effective watchlist."""
+    scan_state = _read_kv_json(db, SCAN_STATE_KEY)
+    if str(scan_state.get("dismissed_at") or ""):
+        return watchlist
+    suggestion_raw = _read_kv_json(db, SUGGESTION_KEY)
+    suggested = [str(t).upper() for t in suggestion_raw.get("tickers", [])]
+    if not suggested:
+        return watchlist
+    merged = list(watchlist)
+    seen = {str(t).upper() for t in merged}
+    for ticker in suggested:
+        if ticker not in seen:
+            merged.append(ticker)
+            seen.add(ticker)
+    return merged[:MAX_SUGGESTED_WATCHLIST]
+
+
+def apply_watchlist_suggestion(db: Session) -> Dict[str, Any]:
+    """
+    Copy the current suggestion's tickers into the saved watchlist settings
+    (idempotent: existing entries are kept, duplicates skipped).
+    """
+    suggestion_raw = _read_kv_json(db, SUGGESTION_KEY)
+    suggested = [str(t).upper() for t in suggestion_raw.get("tickers", [])]
+    if not suggested:
+        raise ValueError("No watchlist suggestion to apply")
+    settings: InvestmentsSettings = get_section_settings(db, "investments")
+    merged = list(settings.watchlist)
+    seen = {str(t).upper() for t in merged}
+    for ticker in suggested:
+        if ticker not in seen:
+            merged.append(ticker)
+            seen.add(ticker)
+    updated = settings.model_copy(update={"watchlist": merged})
+    save_section_settings(db, "investments", updated)
+    # Applying re-arms future proposals: clear the dismissal stamp.
+    state = _read_kv_json(db, SCAN_STATE_KEY)
+    state.pop("dismissed_at", None)
+    _write_kv_json(db, SCAN_STATE_KEY, state)
+    return {
+        "suggestion": {
+            "tickers": suggested,
+            "scores": suggestion_raw.get("scores", []),
+            "notes": str(suggestion_raw.get("notes", "")),
+            "generated_at": str(suggestion_raw.get("generated_at", "")),
+            "universe_size": int(suggestion_raw.get("universe_size", 0)),
+        },
+        "watchlist": merged,
+    }
+
+
+def dismiss_watchlist_suggestion(db: Session) -> Dict[str, Any]:
+    """Record a dismissal so the suggestion stops auto-applying."""
+    state = _read_kv_json(db, SCAN_STATE_KEY)
+    state["dismissed_at"] = datetime.now().isoformat()
+    _write_kv_json(db, SCAN_STATE_KEY, state)
+    return get_watchlist_suggestion(db)
 
 
 # ---------------------------------------------------------------------------

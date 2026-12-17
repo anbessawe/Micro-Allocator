@@ -317,6 +317,15 @@ def _run(args: argparse.Namespace, cfg: dict, db, commit) -> int:
     radar_orders = run_radar(db, broker, gate_fn, date.today(), cfg)
     print(f"Security radar submitted {len(radar_orders)} order(s)")
 
+    # Engine-built watchlist suggestion (auto-apply with user override in the
+    # UI). Fail-safe: a scanner error never breaks the trading cycle.
+    try:
+        from scanners.watchlist import run_watchlist_scan
+
+        run_watchlist_scan(db, broker, gate_fn, cfg)
+    except Exception as exc:
+        print(f"Warning: watchlist scan failed: {exc}")
+
     tickers = set(_held_tickers(db)) | {"VOO"}
     prices = _resolve_prices(db, broker, tickers)
     scorecard = build_scorecard(db, prices, cfg.get("expected_annual_return", Decimal("0.10")))

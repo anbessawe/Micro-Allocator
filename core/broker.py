@@ -332,6 +332,10 @@ class AlpacaBroker:
             return list(data.get(ticker, []))
         return list(bars[ticker])
 
+    def daily_bars(self, ticker: str, limit: int = 140) -> List[Any]:
+        """Public daily-bar history (oldest first), e.g. for the scanner."""
+        return self._daily_bars(ticker, limit=limit)
+
 
 class SimulationBroker:
     """

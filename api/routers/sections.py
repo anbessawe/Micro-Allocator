@@ -26,6 +26,8 @@ from api.schemas import (
     PaymentReportResponse,
     PaymentsSettings,
     IncomesSettings,
+    WatchlistSuggestionApplyResponse,
+    WatchlistSuggestionResponse,
 )
 from api.services import ledger as ledger_service
 from api.services import sections as sections_service
@@ -195,6 +197,48 @@ def investments_settings(
     db: Session = Depends(get_db), _user: str = Depends(require_user)
 ) -> InvestmentsSettings:
     return sections_service.get_section_settings(db, "investments")
+
+
+@router.get(
+    "/investments/watchlist-suggestion", response_model=WatchlistSuggestionResponse
+)
+def watchlist_suggestion(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> WatchlistSuggestionResponse:
+    """The engine scanner's latest ranked watchlist proposal and gate state."""
+    return WatchlistSuggestionResponse.model_validate(
+        sections_service.get_watchlist_suggestion(db)
+    )
+
+
+@router.post(
+    "/investments/watchlist-suggestion/apply",
+    response_model=WatchlistSuggestionApplyResponse,
+)
+def apply_watchlist_suggestion(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> WatchlistSuggestionApplyResponse:
+    """Accept the proposal into the saved watchlist (idempotent)."""
+    try:
+        result = sections_service.apply_watchlist_suggestion(db)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+    return WatchlistSuggestionApplyResponse.model_validate(result)
+
+
+@router.post(
+    "/investments/watchlist-suggestion/dismiss",
+    response_model=WatchlistSuggestionResponse,
+)
+def dismiss_watchlist_suggestion(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> WatchlistSuggestionResponse:
+    """Stop auto-applying the current proposal until the next scan."""
+    return WatchlistSuggestionResponse.model_validate(
+        sections_service.dismiss_watchlist_suggestion(db)
+    )
 
 
 @router.put("/investments/settings", response_model=InvestmentsSettings)
