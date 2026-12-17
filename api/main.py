@@ -15,8 +15,9 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from api import auth
 from api.config import get_settings
-from api.database import init_db
+from api.database import SessionLocal, init_db
 from api.routers import dashboard, sections, tracker
+from api.services import ledger as ledger_service
 
 
 @asynccontextmanager
@@ -58,9 +59,11 @@ def create_app() -> FastAPI:
 
     @app.get("/api/health")
     def health() -> dict:
+        with SessionLocal() as db:
+            mode = ledger_service.get_trading_mode(db)
         return {
             "status": "ok",
-            "mode": "paper" if settings.alpaca_paper else "live",
+            "mode": mode,
         }
 
     dist_dir = Path(__file__).resolve().parent.parent / "frontend" / "dist"

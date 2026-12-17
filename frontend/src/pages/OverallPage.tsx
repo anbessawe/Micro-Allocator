@@ -166,8 +166,14 @@ function OverallReportTab() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={data.mode === "live" ? "warning" : "secondary"}>
-            {data.mode === "live" ? "Live mode" : "Paper mode"}
+          <Badge
+            variant={data.mode === "live" ? "warning" : data.mode === "off" ? "outline" : "secondary"}
+          >
+            {data.mode === "live"
+              ? "Live mode"
+              : data.mode === "off"
+                ? "Engine off"
+                : "Paper mode"}
           </Badge>
           <Badge variant="outline">Health score: {data.health_score}</Badge>
           <Badge variant={data.paused ? "warning" : "outline"}>

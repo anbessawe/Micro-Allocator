@@ -17,8 +17,26 @@ import type { User } from "@/types";
 
 interface HealthResponse {
   status: string;
-  mode: "paper" | "live";
+  mode: "paper" | "live" | "off";
 }
+
+const MODE_LABELS: Record<string, string> = {
+  paper: "Paper mode",
+  live: "Live mode",
+  off: "Engine off",
+};
+
+const MODE_BADGE_VARIANTS: Record<string, "warning" | "secondary" | "outline"> = {
+  paper: "secondary",
+  live: "warning",
+  off: "outline",
+};
+
+const MODE_SHORT_LABELS: Record<string, string> = {
+  paper: "Paper",
+  live: "Live",
+  off: "Off",
+};
 
 const NAV_ITEMS = [
   {
@@ -107,8 +125,13 @@ export function AppShell({
         <div className="space-y-3 rounded-lg bg-white/5 p-3 text-xs text-sidebar-muted">
           <div className="flex items-center justify-between gap-2">
             <span>Mode</span>
-            <Badge variant={mode === "live" ? "warning" : "secondary"}>
-              {mode === "live" ? "Live" : "Paper"}
+            <Badge
+              variant={
+                MODE_BADGE_VARIANTS[mode ?? ""] ??
+                (mode === "live" ? "warning" : "secondary")
+              }
+            >
+              {MODE_SHORT_LABELS[mode ?? ""] ?? "Paper"}
             </Badge>
           </div>
           <p className="truncate" title={user.username}>
@@ -137,8 +160,13 @@ export function AppShell({
             Deterministic ledger · projections are estimates, not guarantees
           </p>
           <div className="flex items-center gap-2">
-            <Badge variant={mode === "live" ? "warning" : "secondary"}>
-              {mode === "live" ? "Live mode" : "Paper mode"}
+            <Badge
+              variant={
+                MODE_BADGE_VARIANTS[mode ?? ""] ??
+                (mode === "live" ? "warning" : "secondary")
+              }
+            >
+              {MODE_LABELS[mode ?? ""] ?? "Paper mode"}
             </Badge>
             <Button
               type="button"

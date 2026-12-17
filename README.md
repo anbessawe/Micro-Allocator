@@ -64,6 +64,12 @@ Notes:
 
 - Report data comes from the ledger tables: `ledger`, `positions`, `wash_locks`,
   `ref_registry`, and `kv_state`.
+- **Trading mode** (`kv_state.trading_mode`, persisted): `paper` (default,
+  simulated/Alpaca-paper fills capped by virtual capital), `live` (real Alpaca
+  orders; switching requires the app password), and `off` (trading stopped and
+  the ledger, positions, wash locks and `virtual_cap` zeroed out; section
+  settings and tracker transactions are preserved). Switch it from Investments
+  → Settings → Trading mode, or `PUT /api/trading-mode`.
 - Account/bucket formulas follow the deterministic ledger contract:
   - `tax_escrow = max(0, net_taxable * tax_rate)`
   - `safe_to_pocket = max(0, net_taxable - tax_escrow - payouts)`

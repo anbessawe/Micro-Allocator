@@ -12,6 +12,7 @@ DEFAULT_STATE = {
     "paused": "false",
     "regime": "BULL",
     "tax_sgov_basis": "0.00",
+    "trading_mode": "paper",
 }
 
 # Child support is modeled as an outgoing payment, grouped with other

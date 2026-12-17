@@ -5,6 +5,7 @@ import {
   ArrowUpFromLine,
   Pause,
   Play,
+  Power,
   RefreshCw,
   ShieldAlert,
   TrendingUp,
@@ -62,6 +63,7 @@ import type {
   LedgerEntry,
   PositionView,
   ScorecardPoint,
+  TradingModeResponse,
   WashLock,
 } from "@/types";
 
@@ -790,6 +792,11 @@ function InvestmentsSettingsTab() {
   if (!state.data) return null;
   return (
     <div className="space-y-6">
+      <InvestmentsTradingModeCard
+        mode={report.data?.mode ?? "paper"}
+        ready={report.data !== null}
+        onMutated={report.reload}
+      />
       <InvestmentsLedgerActions
         paused={report.data?.paused ?? false}
         pausedReady={report.data !== null}
@@ -800,6 +807,152 @@ function InvestmentsSettingsTab() {
         onSaved={(updated) => state.setData(updated)}
       />
     </div>
+  );
+}
+
+/** Paper/Live/Off trading-mode control with password confirmation for Live. */
+function InvestmentsTradingModeCard({
+  mode,
+  ready,
+  onMutated,
+}: {
+  mode: "paper" | "live" | "off";
+  ready: boolean;
+  onMutated: () => void;
+}) {
+  const [password, setPassword] = useState("");
+  const [pendingLive, setPendingLive] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function switchMode(next: "paper" | "live" | "off") {
+    if (next === mode) return;
+    if (next === "live") {
+      setPendingLive(true);
+      setError(null);
+      return;
+    }
+    if (
+      next === "off" &&
+      !window.confirm(
+        "Switch to Off? This zeroes the ledger, positions and engine cash.",
+      )
+    ) {
+      return;
+    }
+    await sendMode(next);
+  }
+
+  async function sendMode(next: "paper" | "live" | "off") {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.put<TradingModeResponse>("/api/trading-mode", {
+        mode: next,
+        password,
+      });
+      toast.success(
+        next === "off"
+          ? "Engine off — ledger reset to zero"
+          : next === "live"
+            ? "Live trading enabled"
+            : "Paper trading enabled",
+      );
+      setPassword("");
+      setPendingLive(false);
+      onMutated();
+    } catch (err) {
+      setError(safeErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const MODE_COPY: Record<string, string> = {
+    paper: "Paper trading: simulated fills, buys capped by virtual capital.",
+    live: "Live trading: real Alpaca orders, real money.",
+    off: "Engine off: trading stopped and the ledger zeroed out.",
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Power className="size-4" />
+          Trading mode
+        </CardTitle>
+        <CardDescription>
+          Paper simulates with virtual capital; Live trades real money on
+          Alpaca; Off zeroes everything.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {error && (
+          <Alert variant="destructive">
+            <AlertTitle>Mode not changed</AlertTitle>
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {(["paper", "live", "off"] as const).map((value) => (
+            <Button
+              key={value}
+              type="button"
+              variant={mode === value ? "default" : "outline"}
+              size="sm"
+              disabled={busy || !ready}
+              onClick={() => void switchMode(value)}
+            >
+              {busy ? "Switching…" : value === "paper" ? "Paper" : value === "live" ? "Live" : "Off"}
+            </Button>
+          ))}
+          <Badge
+            variant={
+              mode === "live" ? "warning" : mode === "off" ? "outline" : "secondary"
+            }
+          >
+            {MODE_COPY[mode]}
+          </Badge>
+        </div>
+        {pendingLive && (
+          <div className="flex flex-wrap items-end gap-3">
+            <Field
+              label="Password"
+              htmlFor="trading-mode-password"
+              hint="Required to switch to Live trading."
+              className="w-full max-w-xs"
+            >
+              <Input
+                id="trading-mode-password"
+                type="password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                disabled={busy}
+                autoComplete="current-password"
+              />
+            </Field>
+            <Button
+              type="button"
+              disabled={busy}
+              onClick={() => void sendMode("live")}
+            >
+              {busy ? "Switching…" : "Confirm Live"}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => {
+                setPendingLive(false);
+                setPassword("");
+              }}
+            >
+              Cancel
+            </Button>
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

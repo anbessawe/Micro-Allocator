@@ -51,6 +51,16 @@ class PauseRequest(BaseModel):
     paused: bool
 
 
+class TradingModeRequest(BaseModel):
+    mode: Literal["paper", "live", "off"]
+    password: str = ""
+
+
+class TradingModeResponse(BaseModel):
+    mode: str
+    ledger_reset: bool = False
+
+
 class DepositRequest(BaseModel):
     amount: Decimal
     voo_price: Optional[Decimal] = None
@@ -143,7 +153,7 @@ class DashboardConfig(BaseModel):
 
 
 class DashboardResponse(BaseModel):
-    mode: Literal["paper", "live"]
+    mode: Literal["paper", "live", "off"]
     paused: bool
     regime: str
     buckets: BucketsResponse
@@ -635,7 +645,7 @@ class OverallReportResponse(BaseModel):
     recent_ledger: List[LedgerEntryView]
     scorecard_verdict: str
     scorecard_exit_signal: Optional[str] = None
-    mode: Literal["paper", "live"]
+    mode: Literal["paper", "live", "off"]
     paused: bool
     price_warnings: List[str]
 

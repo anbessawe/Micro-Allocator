@@ -24,6 +24,8 @@ from core.ledger import TAX_RATE, WASH_SALE_DAYS
 CENT = Decimal("0.01")
 ZERO = Decimal("0.00")
 
+TRADING_MODES = ("paper", "live", "off")
+
 
 # ---------------------------------------------------------------------------
 # State / cash / bucket helpers
@@ -54,6 +56,33 @@ def _state_decimal(db: Session, key: str, default: Decimal = ZERO) -> Decimal:
 
 def get_position(db: Session, ticker: str, engine: str) -> Optional[Position]:
     return db.get(Position, (ticker, engine))
+
+
+def get_trading_mode(db: Session) -> str:
+    """Return the persisted trading mode, defaulting to paper."""
+    mode = get_state(db, "trading_mode").strip().lower()
+    return mode if mode in TRADING_MODES else "paper"
+
+
+def set_trading_mode(db: Session, mode: str) -> str:
+    normalized = str(mode).strip().lower()
+    if normalized not in TRADING_MODES:
+        raise ValueError(f"Trading mode must be one of {', '.join(TRADING_MODES)}")
+    set_state(db, "trading_mode", normalized)
+    db.commit()
+    return normalized
+
+
+def reset_ledger(db: Session) -> None:
+    """Zero the engine: drop ledger rows, positions, wash locks and refs.
+
+    Section settings, income/payment transactions and recurring schedules are
+    intentionally preserved. `virtual_cap` resets to zero.
+    """
+    for model in (LedgerEntry, Position, WashLock, RefRegistry):
+        db.query(model).delete()
+    set_state(db, "virtual_cap", str(ZERO))
+    db.commit()
 
 
 def get_engine_cash(db: Session, engine: str) -> Decimal:
@@ -644,10 +673,35 @@ def _resolve_prices(
     return prices, warnings
 
 
+# Deterministic fallback prices for paper/off mode without Alpaca credentials
+# so positions are never valued at an arbitrary simulated 100.00.
+SIMULATED_PRICES: Mapping[str, Decimal] = {
+    "VOO": Decimal("540.00"),
+    "QQQ": Decimal("480.00"),
+    "SPY": Decimal("580.00"),
+    "SGOV": Decimal("100.50"),
+}
+
+
+def _has_alpaca_keys() -> bool:
+    import os
+
+    return bool(os.getenv("ALPACA_API_KEY") and os.getenv("ALPACA_SECRET_KEY"))
+
+
+def _broker_cfg(cfg: Mapping[str, Any], mode: str) -> Dict[str, Any]:
+    """Build the broker config dict, injecting simulated prices when offline."""
+    broker_cfg: Dict[str, Any] = dict(cfg)
+    broker_cfg["trading_mode"] = mode
+    if mode != "live" and not _has_alpaca_keys():
+        broker_cfg["prices"] = dict(SIMULATED_PRICES)
+    return broker_cfg
+
+
 def get_dashboard_data(db: Session, cfg: Dict[str, Any]) -> Dict[str, Any]:
-    paper_mode = str(cfg.get("_paper_mode", "true")).strip().lower() != "false"
+    mode = get_trading_mode(db)
     tax_rate = parse_decimal(cfg.get("tax_rate", TAX_RATE), field="tax_rate")
-    prices, price_warnings = _resolve_prices(db, cfg)
+    prices, price_warnings = _resolve_prices(db, _broker_cfg(cfg, mode))
 
     buckets = get_buckets(db, prices, tax_rate=tax_rate)
     scorecard = build_scorecard(
@@ -723,7 +777,7 @@ def get_dashboard_data(db: Session, cfg: Dict[str, Any]) -> Dict[str, Any]:
     ]
 
     return {
-        "mode": "paper" if paper_mode else "live",
+        "mode": mode,
         "paused": get_state(db, "paused").strip().lower() == "true",
         "regime": get_state(db, "regime") or "BULL",
         "buckets": buckets,

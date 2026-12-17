@@ -73,7 +73,7 @@ export interface DashboardConfig {
 }
 
 export interface DashboardData {
-  mode: "paper" | "live";
+  mode: "paper" | "live" | "off";
   paused: boolean;
   regime: string;
   buckets: Buckets;
@@ -84,6 +84,13 @@ export interface DashboardData {
   recent_ledger: LedgerEntry[];
   price_warnings: string[];
   config: DashboardConfig;
+}
+
+export type TradingMode = "paper" | "live" | "off";
+
+export interface TradingModeResponse {
+  mode: TradingMode;
+  ledger_reset: boolean;
 }
 
 export interface Category {
@@ -201,7 +208,7 @@ export interface OverallReport {
   recent_ledger: LedgerEntry[];
   scorecard_verdict: string;
   scorecard_exit_signal: string | null;
-  mode: "paper" | "live";
+  mode: "paper" | "live" | "off";
   paused: boolean;
   price_warnings: string[];
 }

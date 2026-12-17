@@ -374,16 +374,28 @@ def get_broker(cfg: Optional[Dict[str, Any]] = None) -> Any:
     """
     Select a broker for the current configuration.
 
+    - Explicit cfg["trading_mode"] = "live" -> AlpacaBroker (live).
     - Alpaca credentials present -> AlpacaBroker (paper or live per env).
-    - Paper mode without credentials -> SimulationBroker.
+    - Paper/off mode without credentials -> SimulationBroker.
     - Live mode without credentials -> RuntimeError (never fake live trades).
     """
     cfg = cfg or {}
-    paper_mode = os.getenv("ALPACA_PAPER", "true").lower() == "true"
+    mode = str(cfg.get("trading_mode", "")).strip().lower()
+    if mode == "off":
+        return SimulationBroker(prices=cfg.get("prices", {}))
+    paper_mode = mode != "live" and os.getenv("ALPACA_PAPER", "true").lower() == "true"
     have_keys = bool(os.getenv("ALPACA_API_KEY") and os.getenv("ALPACA_SECRET_KEY"))
 
     if ALPACA_AVAILABLE and have_keys:
-        return AlpacaBroker()
+        broker = AlpacaBroker()
+        if mode == "live" and broker.is_paper:
+            # Force a live trading client even when ALPACA_PAPER is true.
+            broker.trading_client = TradingClient(
+                os.getenv("ALPACA_API_KEY"),
+                os.getenv("ALPACA_SECRET_KEY"),
+                paper=False,
+            )
+        return broker
 
     if paper_mode:
         return SimulationBroker(prices=cfg.get("prices", {}))

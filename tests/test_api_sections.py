@@ -286,7 +286,12 @@ def test_sections_end_to_end(client: TestClient) -> None:
     assert inv_points[2]["contributions"] == "0.00"
     assert investment_preview.json()["starting_value"] == "100.00"
 
-    # --- Overall report decomposes investment, income and payment flows ---
+    # --- Trading mode: seeded paper, off zeroes the ledger -----------------
+    health = client.get("/api/health")
+    assert health.status_code == 200, health.text
+    assert health.json()["mode"] == "paper"
+
+    # Overall report reflects the deposit before the ledger reset.
     overall = client.get("/api/overall/report?days=90")
     assert overall.status_code == 200, overall.text
     overall_data = overall.json()
@@ -310,6 +315,31 @@ def test_sections_end_to_end(client: TestClient) -> None:
     overall_forecast = client.get("/api/overall/forecast?months=2")
     assert overall_forecast.status_code == 200, overall_forecast.text
     assert len(overall_forecast.json()["points"]) == 2
+
+    off_response = client.put("/api/trading-mode", json={"mode": "off"})
+    assert off_response.status_code == 200, off_response.text
+    assert off_response.json() == {"mode": "off", "ledger_reset": True}
+
+    off_report = client.get("/api/investments/report")
+    assert off_report.status_code == 200, off_report.text
+    off_data = off_report.json()
+    assert off_data["mode"] == "off"
+    assert off_data["buckets"]["principal"] == "0.00"
+    assert off_data["positions"] == []
+    assert off_data["recent_ledger"] == []
+
+    live_no_password = client.put("/api/trading-mode", json={"mode": "live"})
+    assert live_no_password.status_code == 401, live_no_password.text
+
+    live_response = client.put(
+        "/api/trading-mode", json={"mode": "live", "password": PASSWORD}
+    )
+    assert live_response.status_code == 200, live_response.text
+    assert live_response.json()["mode"] == "live"
+
+    paper_response = client.put("/api/trading-mode", json={"mode": "paper"})
+    assert paper_response.status_code == 200, paper_response.text
+    assert paper_response.json() == {"mode": "paper", "ledger_reset": False}
 
     # --- Delete recurring entries ----------------------------------------
     for entry_id in (income_schedule_id, payment_schedule_id):

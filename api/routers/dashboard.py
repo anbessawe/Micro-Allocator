@@ -12,10 +12,18 @@ from sqlalchemy.orm import Session
 from api.auth import require_user
 from api.config import get_settings
 from api.database import get_db
-from api.schemas import DashboardResponse, DepositRequest, PauseRequest, PayoutRequest
+from api.schemas import (
+    DashboardResponse,
+    DepositRequest,
+    PauseRequest,
+    PayoutRequest,
+    TradingModeRequest,
+    TradingModeResponse,
+)
 from api.services import ledger as ledger_service
 from api.services import sections as sections_service
 from ops.config import load_config
+from ops.security import verify_password
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
 
@@ -46,6 +54,39 @@ def dashboard(
             detail=f"Unable to load dashboard: {exc}",
         ) from exc
     return DashboardResponse.model_validate(data)
+
+
+@router.put("/trading-mode", response_model=TradingModeResponse)
+def update_trading_mode(
+    payload: TradingModeRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> TradingModeResponse:
+    """Switch paper/live/off. Live requires the app password; off zeroes the ledger."""
+    settings = get_settings()
+    encoded = settings.app_password_hash.strip()
+    if payload.mode == "live":
+        if not encoded:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Sign-in is not configured; cannot verify password.",
+            )
+        if not verify_password(payload.password, encoded):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Password required to switch to live trading.",
+            )
+
+    ledger_reset = payload.mode == "off"
+    try:
+        mode = ledger_service.set_trading_mode(db, payload.mode)
+        if ledger_reset:
+            ledger_service.reset_ledger(db)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return TradingModeResponse(mode=mode, ledger_reset=ledger_reset)
 
 
 @router.put("/pause")
