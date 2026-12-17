@@ -168,8 +168,12 @@ For Docker Compose, `web` connects to the bundled PostgreSQL service using
 `DATABASE_URL` built from `POSTGRES_USER`, `POSTGRES_PASSWORD`, and
 `POSTGRES_DB`. Keep `POSTGRES_PASSWORD` URL-safe because it is embedded in the
 database URL. The FastAPI app is published on port `8000`, and the deterministic
-`runner.py` cycle runs in the `scheduler` service. `POSTGRES_PASSWORD` and
-`SESSION_SECRET` should be configured as deployment secrets.
+`runner.py` cycle runs in the `scheduler` service. Required deployment secrets
+are `POSTGRES_PASSWORD`, `SESSION_SECRET`, and `COOKIE_SECURE=true` for the
+public HTTPS deployment.
+
+In production the app is exposed through the existing Cloudflare Tunnel at
+`https://money.cascadeplanner.com`, routed to `http://localhost:8000`.
 
 Paper/live isolation is preserved for the core ledger: paper mode
 (`ALPACA_PAPER=true`) uses `data/paper_ledger.db` and enforces `virtual_cap`;
