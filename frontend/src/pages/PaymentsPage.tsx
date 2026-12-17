@@ -19,7 +19,6 @@ import { DataGrid } from "@/components/grid/DataGrid";
 import {
   DeleteActionCell,
   dateFormatter,
-  dateTimeFormatter,
   moneyFormatter,
   textFormatter,
   type GridActionContext,
@@ -65,13 +64,11 @@ import {
   safeErrorMessage,
   todayIsoDate,
   toIsoDateTime,
-  validatePositiveAmount,
 } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import type {
   Category,
-  ChildSupportPayment,
   PaymentForecast,
   PaymentForecastPoint,
   PaymentMonthPoint,
@@ -84,19 +81,6 @@ import type {
 const monthColumns: ColDef<PaymentMonthPoint>[] = [
   { field: "month", headerName: "Month", maxWidth: 140 },
   { field: "payments", headerName: "Payments", valueFormatter: moneyFormatter },
-];
-
-const childSupportColumns: ColDef<ChildSupportPayment>[] = [
-  { field: "date", headerName: "Date", valueFormatter: dateTimeFormatter },
-  { field: "amount", headerName: "Amount", valueFormatter: moneyFormatter },
-  { field: "payer", headerName: "Payer", valueFormatter: textFormatter },
-  { field: "recipient", headerName: "Recipient", valueFormatter: textFormatter },
-  {
-    field: "case_number",
-    headerName: "Case number",
-    valueFormatter: textFormatter,
-  },
-  { field: "notes", headerName: "Notes", valueFormatter: textFormatter },
 ];
 
 const TABS = ["report", "forecast", "settings"];
@@ -229,17 +213,12 @@ function PaymentsReportTab() {
 
       {data && (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-3">
             <StatCard
               label="Total payments"
               value={formatMoney(data.total_payments)}
               hint="Negative-amount outflows in period"
               icon={<CreditCard className="size-4" />}
-            />
-            <StatCard
-              label="Child support paid"
-              value={formatMoney(data.child_support_paid)}
-              hint="Payments category total"
             />
             <StatCard
               label="Mortgage paid"
@@ -300,23 +279,6 @@ function PaymentsReportTab() {
                 emptyMessage="No payment transactions in this period."
                 context={{ onDelete: (id: number) => void deletePayment(id), busyIds } satisfies GridActionContext}
                 getRowId={({ data: row }) => String(row.id)}
-              />
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>Child support records</CardTitle>
-              <CardDescription>
-                Structured child support payments in the selected period.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <DataGrid<ChildSupportPayment>
-                rowData={data.child_support_payments}
-                columnDefs={childSupportColumns}
-                height={280}
-                emptyMessage="No child support payments in this period."
               />
             </CardContent>
           </Card>
@@ -734,17 +696,6 @@ function PaymentsSettingsTab() {
   const [formError, setFormError] = useState<string | null>(null);
   const [formBusy, setFormBusy] = useState(false);
 
-  const [supportForm, setSupportForm] = useState({
-    date: todayIsoDate(),
-    amount: "",
-    payer: "",
-    recipient: "",
-    caseNumber: "",
-    notes: "",
-  });
-  const [supportError, setSupportError] = useState<string | null>(null);
-  const [supportBusy, setSupportBusy] = useState(false);
-
   useEffect(() => {
     if (form.category === "" && paymentCategories.length > 0) {
       setForm((prev) => ({ ...prev, category: paymentCategories[0].name }));
@@ -795,41 +746,6 @@ function PaymentsSettingsTab() {
       setFormError(safeErrorMessage(err));
     } finally {
       setFormBusy(false);
-    }
-  }
-
-  async function submitChildSupport(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const amount = validatePositiveAmount(supportForm.amount);
-    if (amount === null) {
-      setSupportError("Amount must be positive with up to 2 decimals.");
-      return;
-    }
-    if (!isIsoDateString(supportForm.date)) {
-      setSupportError("Enter a valid date.");
-      return;
-    }
-    setSupportBusy(true);
-    setSupportError(null);
-    try {
-      await api.post<ChildSupportPayment>("/api/tracker/child-support", {
-        date: toIsoDateTime(supportForm.date),
-        amount,
-        payer: supportForm.payer.trim(),
-        recipient: supportForm.recipient.trim(),
-        case_number: supportForm.caseNumber.trim(),
-        notes: supportForm.notes.trim(),
-      });
-      toast.success("Child support payment recorded");
-      setSupportForm((prev) => ({
-        ...prev,
-        amount: "",
-        notes: "",
-      }));
-    } catch (err) {
-      setSupportError(safeErrorMessage(err));
-    } finally {
-      setSupportBusy(false);
     }
   }
 
@@ -965,118 +881,6 @@ function PaymentsSettingsTab() {
                 disabled={formBusy || categoryNames.length === 0}
               >
                 {formBusy ? "Recording…" : "Add payment"}
-              </Button>
-            </div>
-          </form>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Record child support payment</CardTitle>
-          <CardDescription>
-            Stores a structured child support record plus a linked payment
-            transaction in the Child Support category.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {supportError && (
-            <Alert variant="destructive" className="mb-4">
-              <AlertTitle>Could not record child support</AlertTitle>
-              <AlertDescription>{supportError}</AlertDescription>
-            </Alert>
-          )}
-          <form
-            onSubmit={submitChildSupport}
-            className="grid gap-4 sm:grid-cols-2"
-          >
-            <Field label="Date" htmlFor="cs-date">
-              <Input
-                id="cs-date"
-                type="date"
-                value={supportForm.date}
-                onChange={(event) =>
-                  setSupportForm((prev) => ({
-                    ...prev,
-                    date: event.target.value,
-                  }))
-                }
-                disabled={supportBusy}
-              />
-            </Field>
-            <Field label="Amount (USD)" htmlFor="cs-amount">
-              <Input
-                id="cs-amount"
-                inputMode="decimal"
-                placeholder="750.00"
-                value={supportForm.amount}
-                onChange={(event) =>
-                  setSupportForm((prev) => ({
-                    ...prev,
-                    amount: event.target.value,
-                  }))
-                }
-                disabled={supportBusy}
-              />
-            </Field>
-            <Field label="Payer" htmlFor="cs-payer">
-              <Input
-                id="cs-payer"
-                value={supportForm.payer}
-                onChange={(event) =>
-                  setSupportForm((prev) => ({
-                    ...prev,
-                    payer: event.target.value,
-                  }))
-                }
-                disabled={supportBusy}
-              />
-            </Field>
-            <Field label="Recipient" htmlFor="cs-recipient">
-              <Input
-                id="cs-recipient"
-                value={supportForm.recipient}
-                onChange={(event) =>
-                  setSupportForm((prev) => ({
-                    ...prev,
-                    recipient: event.target.value,
-                  }))
-                }
-                disabled={supportBusy}
-              />
-            </Field>
-            <Field label="Case number" htmlFor="cs-case">
-              <Input
-                id="cs-case"
-                value={supportForm.caseNumber}
-                onChange={(event) =>
-                  setSupportForm((prev) => ({
-                    ...prev,
-                    caseNumber: event.target.value,
-                  }))
-                }
-                disabled={supportBusy}
-              />
-            </Field>
-            <Field label="Notes (optional)" htmlFor="cs-notes">
-              <Textarea
-                id="cs-notes"
-                rows={1}
-                value={supportForm.notes}
-                onChange={(event) =>
-                  setSupportForm((prev) => ({
-                    ...prev,
-                    notes: event.target.value,
-                  }))
-                }
-                disabled={supportBusy}
-              />
-            </Field>
-            <div className="sm:col-span-2">
-              <Button type="submit" disabled={supportBusy}>
-                {supportBusy
-                  ? "Recording…"
-                  : "Record child support payment"}
               </Button>
             </div>
           </form>

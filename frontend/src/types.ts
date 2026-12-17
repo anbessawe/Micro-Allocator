@@ -106,21 +106,10 @@ export interface Transaction {
   notes: string;
 }
 
-export interface ChildSupportPayment {
-  id: number;
-  date: string;
-  amount: string;
-  payer: string;
-  recipient: string;
-  case_number: string;
-  notes: string;
-}
-
 export interface ChildSupportImpact {
   total_child_support_paid: string;
   child_support_percentage_of_income: string;
   number_of_child_support_payments: number;
-  child_support_payments: ChildSupportPayment[];
 }
 
 export interface RecurringEntry {
@@ -209,7 +198,6 @@ export interface OverallReport {
   payments_by_category: Record<string, string>;
   payment_percentages: Record<string, string>;
   monthly_cash_flow: MonthlyCashFlowPoint[];
-  child_support_payments: ChildSupportPayment[];
   recent_ledger: LedgerEntry[];
   scorecard_verdict: string;
   scorecard_exit_signal: string | null;
@@ -299,7 +287,6 @@ export interface PaymentReport {
   payment_percentages: Record<string, string>;
   child_support_paid: string;
   mortgage_paid: string;
-  child_support_payments: ChildSupportPayment[];
   monthly: PaymentMonthPoint[];
   transactions: Transaction[];
 }

@@ -15,13 +15,11 @@ from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
 from api.models import (
-    ChildSupportPayment,
     FinancialCategory,
     RecurringEntry,
     Transaction,
 )
 from api.schemas import (
-    ChildSupportCreate,
     RecurringEntryCreate,
     RecurringEntryUpdate,
     TransactionCreate,
@@ -137,75 +135,9 @@ def delete_transaction(db: Session, transaction_id: int) -> bool:
     return True
 
 
-def list_child_support_payments(
-    db: Session,
-    start: Optional[datetime] = None,
-    end: Optional[datetime] = None,
-) -> List[ChildSupportPayment]:
-    stmt = select(ChildSupportPayment)
-    if start is not None:
-        stmt = stmt.where(ChildSupportPayment.date >= _normalize_dt(start))
-    if end is not None:
-        stmt = stmt.where(ChildSupportPayment.date <= _normalize_dt(end))
-    stmt = stmt.order_by(
-        ChildSupportPayment.date.desc(), ChildSupportPayment.id.desc()
-    )
-    return list(db.scalars(stmt).all())
-
-
-def create_child_support_payment(
-    db: Session, payload: ChildSupportCreate
-) -> ChildSupportPayment:
-    amount = money(parse_decimal(payload.amount, field="amount"), field="amount")
-    if amount <= ZERO:
-        raise ValueError("Child support amount must be positive")
-    if not _category_exists(db, "Child Support"):
-        raise ValueError("Child Support category is missing from the database")
-    payment_date = _normalize_dt(payload.date)
-    payer = payload.payer.strip()
-    recipient = payload.recipient.strip()
-    payment = ChildSupportPayment(
-        date=payment_date,
-        amount=amount,
-        payer=payer,
-        recipient=recipient,
-        case_number=payload.case_number.strip(),
-        notes=payload.notes.strip(),
-    )
-    try:
-        db.add(payment)
-        db.flush()
-        db.add(
-            Transaction(
-                date=payment_date,
-                description=(
-                    f"Child support payment to {recipient}"
-                    if recipient
-                    else "Child support payment"
-                ),
-                amount=-amount,
-                category="Child Support",
-                subcategory="",
-                is_child_support=True,
-                source="Child Support",
-                notes=payload.notes.strip(),
-            )
-        )
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
-    db.refresh(payment)
-    return payment
-
-
 def _child_support_impact(
-    db: Session,
-    start: datetime,
-    end: datetime,
     transactions: List[Transaction],
 ) -> Dict[str, Any]:
-    payments = list_child_support_payments(db, start, end)
     flagged = [
         transaction
         for transaction in transactions
@@ -226,8 +158,7 @@ def _child_support_impact(
         "child_support_percentage_of_income": _percent(
             total_child_support, total_income
         ),
-        "number_of_child_support_payments": len(payments),
-        "child_support_payments": payments,
+        "number_of_child_support_payments": len(flagged),
     }
 
 
@@ -287,7 +218,7 @@ def get_tracker_summary(
         "expenses_by_category": dict(expenses_by_category),
         "income_percentages": income_percentages,
         "expense_percentages": expense_percentages,
-        "child_support": _child_support_impact(db, start, end, transactions),
+        "child_support": _child_support_impact(transactions),
     }
 
 

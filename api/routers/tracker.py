@@ -12,8 +12,6 @@ from api.auth import require_user
 from api.database import get_db
 from api.schemas import (
     CategoryResponse,
-    ChildSupportCreate,
-    ChildSupportResponse,
     MonthlyReportResponse,
     RecurringEntryCreate,
     RecurringEntryResponse,
@@ -82,36 +80,6 @@ def delete_transaction(
             detail="Transaction not found",
         )
     return {"deleted": True}
-
-
-@router.get("/child-support", response_model=List[ChildSupportResponse])
-def get_child_support(
-    start: Optional[datetime] = None,
-    end: Optional[datetime] = None,
-    db: Session = Depends(get_db),
-    _user: str = Depends(require_user),
-) -> List[ChildSupportResponse]:
-    rows = tracker_service.list_child_support_payments(db, start, end)
-    return [ChildSupportResponse.model_validate(row) for row in rows]
-
-
-@router.post(
-    "/child-support",
-    response_model=ChildSupportResponse,
-    status_code=status.HTTP_201_CREATED,
-)
-def create_child_support(
-    payload: ChildSupportCreate,
-    db: Session = Depends(get_db),
-    _user: str = Depends(require_user),
-) -> ChildSupportResponse:
-    try:
-        payment = tracker_service.create_child_support_payment(db, payload)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
-    return ChildSupportResponse.model_validate(payment)
 
 
 @router.get("/summary", response_model=TrackerSummaryResponse)

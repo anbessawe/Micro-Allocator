@@ -102,22 +102,6 @@ class Transaction(Base):
     )
 
 
-class ChildSupportPayment(Base):
-    __tablename__ = "child_support_payments"
-    __table_args__ = (Index("idx_child_support_date", "date"),)
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    amount: Mapped[object] = mapped_column(MoneyColumn, nullable=False)
-    payer: Mapped[str] = mapped_column(String(160), nullable=False, default="")
-    recipient: Mapped[str] = mapped_column(String(160), nullable=False, default="")
-    case_number: Mapped[str] = mapped_column(String(120), nullable=False, default="")
-    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow
-    )
-
-
 class AppSetting(Base):
     __tablename__ = "app_settings"
 

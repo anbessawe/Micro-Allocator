@@ -19,6 +19,12 @@ DEFAULT_STATE = {
 DEFAULT_CATEGORIES = [
     ("Salary", "Primary employment income", True),
     ("Retirement", "Retirement account contributions", True),
+    ("Bonus", "Annual or performance bonuses", True),
+    ("Freelance / Contract", "Contract and gig work income", True),
+    ("Rental Income", "Rent collected from properties", True),
+    ("Dividends & Interest", "Portfolio dividends and interest", True),
+    ("Side Business", "Small business or side hustle income", True),
+    ("Gifts & Inheritance", "Gifts received and inheritance", True),
     ("Other Income", "Other sources of income", True),
     ("Housing", "Rent and utilities", False),
     ("Mortgage", "Mortgage payments", False),

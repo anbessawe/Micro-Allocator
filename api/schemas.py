@@ -204,45 +204,10 @@ class TransactionResponse(BaseModel):
     notes: str
 
 
-class ChildSupportCreate(BaseModel):
-    date: datetime
-    amount: Decimal
-    payer: str = Field(default="", max_length=160)
-    recipient: str = Field(default="", max_length=160)
-    case_number: str = Field(default="", max_length=120)
-    notes: str = Field(default="", max_length=2000)
-
-    @field_validator("amount", mode="before")
-    @classmethod
-    def _validate_amount(cls, value: object) -> Decimal:
-        parsed = _strict_decimal(value, "amount")
-        if parsed <= Decimal("0.00"):
-            raise ValueError("Child support amount must be positive")
-        return parsed
-
-    @field_validator("payer", "recipient", "case_number", "notes")
-    @classmethod
-    def _strip_text(cls, value: str) -> str:
-        return value.strip()
-
-
-class ChildSupportResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    date: datetime
-    amount: Decimal
-    payer: str
-    recipient: str
-    case_number: str
-    notes: str
-
-
 class ChildSupportImpact(BaseModel):
     total_child_support_paid: Decimal
     child_support_percentage_of_income: Decimal
     number_of_child_support_payments: int
-    child_support_payments: List[ChildSupportResponse]
 
 
 class TrackerSummaryResponse(BaseModel):
@@ -667,7 +632,6 @@ class OverallReportResponse(BaseModel):
     payments_by_category: Dict[str, Decimal]
     payment_percentages: Dict[str, Decimal]
     monthly_cash_flow: List[MonthlyCashFlowPoint]
-    child_support_payments: List[ChildSupportResponse]
     recent_ledger: List[LedgerEntryView]
     scorecard_verdict: str
     scorecard_exit_signal: Optional[str] = None
@@ -766,7 +730,6 @@ class PaymentReportResponse(BaseModel):
     payment_percentages: Dict[str, Decimal]
     child_support_paid: Decimal
     mortgage_paid: Decimal
-    child_support_payments: List[ChildSupportResponse]
     monthly: List[PaymentMonthPoint]
     transactions: List[TransactionResponse]
 

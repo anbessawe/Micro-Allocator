@@ -320,9 +320,7 @@ def overall_report(
         for key, values in sorted(monthly.items())
     ]
 
-    child_support = tracker_service._child_support_impact(
-        db, start, end, transactions
-    )
+    child_support = tracker_service._child_support_impact(transactions)
     income_percentages = {
         category: _percent(amount, total_income)
         for category, amount in income_by_category.items()
@@ -362,7 +360,6 @@ def overall_report(
         "payments_by_category": payments_by_category,
         "payment_percentages": payment_percentages,
         "monthly_cash_flow": monthly_points,
-        "child_support_payments": child_support["child_support_payments"],
         "recent_ledger": dashboard["recent_ledger"],
         "scorecard_verdict": dashboard["scorecard"]["verdict"],
         "scorecard_exit_signal": dashboard["scorecard"]["exit_signal"],
@@ -739,9 +736,7 @@ def payment_report(db: Session, days: int = 90) -> Dict[str, Any]:
         }
         for key, value in sorted(monthly.items())
     ]
-    child_support = tracker_service._child_support_impact(
-        db, start, end, all_transactions
-    )
+    child_support = tracker_service._child_support_impact(all_transactions)
     return {
         "period_start": start,
         "period_end": end,
@@ -752,7 +747,6 @@ def payment_report(db: Session, days: int = 90) -> Dict[str, Any]:
             child_support["total_child_support_paid"]
         ),
         "mortgage_paid": money(payments_by_category.get("Mortgage", ZERO)),
-        "child_support_payments": child_support["child_support_payments"],
         "monthly": monthly_points,
         "transactions": transactions,
     }

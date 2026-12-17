@@ -122,8 +122,9 @@ tax escrow, and projected net worth.
 
 - Payments = outflows with `amount < 0`; stored amounts remain negative so the
   ledger stays signed. Reports display payment totals as positive magnitudes.
-- Child support creates a `child_support_payments` record plus a linked negative
-  `Child Support` transaction. Mortgage is a standard payment category.
+- Child support is an ordinary payment category recorded through the normal
+  Add payment form; transactions in that category are flagged for the
+  child-support impact totals. Mortgage is likewise a standard category.
 - Forecast uses the trailing monthly average or `recurring_monthly_payments`
   override, inflated by `monthly_inflation_percent`. Saved recurring payment
   schedules (with editable amount, start date and duration months) take

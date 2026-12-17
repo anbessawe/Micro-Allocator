@@ -47,7 +47,6 @@ import {
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import type {
-  ChildSupportPayment,
   LedgerEntry,
   MonthlyCashFlowPoint,
   OverallForecast,
@@ -61,19 +60,6 @@ const cashFlowColumns: ColDef<MonthlyCashFlowPoint>[] = [
   { field: "income", headerName: "Income", valueFormatter: moneyFormatter },
   { field: "payments", headerName: "Payments", valueFormatter: moneyFormatter },
   { field: "net", headerName: "Net", valueFormatter: moneyFormatter },
-];
-
-const childSupportColumns: ColDef<ChildSupportPayment>[] = [
-  { field: "date", headerName: "Date", valueFormatter: dateTimeFormatter },
-  { field: "amount", headerName: "Amount", valueFormatter: moneyFormatter },
-  { field: "payer", headerName: "Payer", valueFormatter: textFormatter },
-  { field: "recipient", headerName: "Recipient", valueFormatter: textFormatter },
-  {
-    field: "case_number",
-    headerName: "Case number",
-    valueFormatter: textFormatter,
-  },
-  { field: "notes", headerName: "Notes", valueFormatter: textFormatter },
 ];
 
 const ledgerColumns: ColDef<LedgerEntry>[] = [
@@ -344,24 +330,6 @@ function OverallReportTab() {
               description="Add income or payment transactions to populate monthly cash flow."
             />
           )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Child support payments</CardTitle>
-          <CardDescription>
-            Structured child support records in the selected period. Child
-            support is a Payments category with its own payment records.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <DataGrid<ChildSupportPayment>
-            rowData={data.child_support_payments}
-            columnDefs={childSupportColumns}
-            height={280}
-            emptyMessage="No child support payments in this period."
-          />
         </CardContent>
       </Card>
 

@@ -765,7 +765,7 @@ function IncomesSettingsTab() {
           <CardTitle>Add income</CardTitle>
           <CardDescription>
             Record a one-time income transaction. Recurring income belongs in
-            the schedules card below.
+            the Recurring schedules card below this form.
           </CardDescription>
         </CardHeader>
         <CardContent>

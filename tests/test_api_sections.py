@@ -113,13 +113,12 @@ def test_sections_end_to_end(client: TestClient) -> None:
     assert response.status_code == 201, response.text
 
     response = client.post(
-        "/api/tracker/child-support",
+        "/api/tracker/transactions",
         json={
             "date": tx_date,
-            "amount": "300.00",
-            "payer": "Owner",
-            "recipient": "Recipient",
-            "case_number": "CS-1",
+            "description": "Child support payment to Recipient",
+            "amount": "-300.00",
+            "category": "Child Support",
             "notes": "",
         },
     )
@@ -145,7 +144,7 @@ def test_sections_end_to_end(client: TestClient) -> None:
         "Mortgage": "83.33",
         "Child Support": "16.67",
     }
-    assert len(payment_data["child_support_payments"]) == 1
+    assert payment_data["child_support_paid"] == "300.00"
 
     # --- Recurring schedules drive projections and honour duration --------
     start_date = _next_month_start()
