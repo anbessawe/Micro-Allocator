@@ -18,10 +18,7 @@ from datetime import date
 
 try:
     from alpaca.trading.client import TradingClient
-    from alpaca.trading.requests import (
-        MarketOrderRequest,
-        GetAccountActivitiesRequest,
-    )
+    from alpaca.trading.requests import MarketOrderRequest
     from alpaca.trading.enums import OrderSide, TimeInForce
     from alpaca.data.historical import StockHistoricalDataClient
     from alpaca.data.requests import StockBarsRequest
@@ -30,6 +27,26 @@ try:
     ALPACA_AVAILABLE = True
 except ImportError:
     ALPACA_AVAILABLE = False
+
+# Account activities (deposits/payouts/dividends) moved from TradingClient to
+# the broker SDK in newer alpaca-py releases. Import whichever source this
+# installed version provides so ALPACA_AVAILABLE never collapses to False.
+GetAccountActivitiesRequest = None
+BrokerClient = None
+ActivityType = None
+try:
+    from alpaca.trading.requests import GetAccountActivitiesRequest
+except ImportError:
+    try:
+        from alpaca.broker.client import BrokerClient
+        from alpaca.broker.requests import (
+            GetAccountActivitiesRequest as BrokerGetAccountActivitiesRequest,
+        )
+        from alpaca.broker.enums import ActivityType
+
+        GetAccountActivitiesRequest = BrokerGetAccountActivitiesRequest
+    except ImportError:
+        pass
 
 from core.db import VaultDB
 from core.ledger import can_buy, record_buy, record_sell
@@ -64,7 +81,25 @@ class AlpacaBroker:
 
         self.trading_client = TradingClient(api_key, secret_key, paper=self.is_paper)
         self.historical_data_client = StockHistoricalDataClient(api_key, secret_key)
+        # Account activities live on TradingClient in older alpaca-py versions
+        # and on BrokerClient in newer ones; pick whichever the install has.
+        self.broker_client = (
+            BrokerClient(api_key, secret_key, sandbox=self.is_paper)
+            if BrokerClient is not None
+            else None
+        )
         self.record_dir = record_dir
+
+    def _activities_source(self) -> Optional[Any]:
+        """Return the client exposing get_account_activities, if any."""
+        for client in (
+            getattr(self.trading_client, "get_account_activities", None)
+            and self.trading_client,
+            self.broker_client,
+        ):
+            if client is not None and hasattr(client, "get_account_activities"):
+                return client
+        return None
 
     def sync_activities(self, db: VaultDB, today_iso: str) -> int:
         """
@@ -74,11 +109,15 @@ class AlpacaBroker:
         Returns the number of activities recorded. Failures are swallowed with a
         warning so a broker hiccup never corrupts the local ledger.
         """
+        source = self._activities_source()
+        if source is None or GetAccountActivitiesRequest is None:
+            print("Warning: no account-activities source in this alpaca-py")
+            return 0
         try:
             request = GetAccountActivitiesRequest(
                 activity_types=["CSD", "CSW", "DIV"], date=today_iso
             )
-            activities = self.trading_client.get_account_activities(request)
+            activities = source.get_account_activities(request)
         except Exception as exc:
             print(f"Warning: failed to fetch account activities: {exc}")
             return 0
