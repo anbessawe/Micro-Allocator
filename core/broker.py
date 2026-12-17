@@ -347,21 +347,30 @@ class AlpacaBroker:
         Public daily-bar history (oldest first), e.g. for the scanner.
 
         Falls back to the IEX feed when the default (SIP) feed rejects the
-        request — free Alpaca plans only permit recent SIP data, so a plain
-        ``limit`` query can otherwise collapse to a single bar.
+        request or returns too little history — free Alpaca plans only permit
+        recent SIP data, so a plain ``limit`` query can otherwise collapse to
+        a single bar.
         """
+        bars: List[Any] = []
         try:
-            return self._daily_bars(ticker, limit=limit)
+            bars = self._daily_bars(ticker, limit=limit)
         except Exception:
-            pass
+            bars = []
+        if len(bars) >= max(2, limit // 2):
+            return bars
         request = StockBarsRequest(
             symbol_or_symbols=ticker,
             timeframe=TimeFrame.Day,
             limit=limit,
             feed=DataFeed.IEX,
         )
-        bars = self.historical_data_client.get_stock_bars(request)
-        return self._extract_bars(bars, ticker)
+        try:
+            iex_bars = self._extract_bars(
+                self.historical_data_client.get_stock_bars(request), ticker
+            )
+        except Exception:
+            return bars
+        return iex_bars if len(iex_bars) > len(bars) else bars
 
     @staticmethod
     def _extract_bars(bars: Any, ticker: str) -> List[Any]:
