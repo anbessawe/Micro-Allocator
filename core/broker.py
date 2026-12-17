@@ -23,6 +23,7 @@ try:
     from alpaca.data.historical import StockHistoricalDataClient
     from alpaca.data.requests import StockBarsRequest
     from alpaca.data.timeframe import TimeFrame
+    from alpaca.data.enums import DataFeed
 
     ALPACA_AVAILABLE = True
 except ImportError:
@@ -339,14 +340,35 @@ class AlpacaBroker:
             symbol_or_symbols=ticker, timeframe=TimeFrame.Day, limit=limit
         )
         bars = self.historical_data_client.get_stock_bars(request)
+        return self._extract_bars(bars, ticker)
+
+    def daily_bars(self, ticker: str, limit: int = 140) -> List[Any]:
+        """
+        Public daily-bar history (oldest first), e.g. for the scanner.
+
+        Falls back to the IEX feed when the default (SIP) feed rejects the
+        request — free Alpaca plans only permit recent SIP data, so a plain
+        ``limit`` query can otherwise collapse to a single bar.
+        """
+        try:
+            return self._daily_bars(ticker, limit=limit)
+        except Exception:
+            pass
+        request = StockBarsRequest(
+            symbol_or_symbols=ticker,
+            timeframe=TimeFrame.Day,
+            limit=limit,
+            feed=DataFeed.IEX,
+        )
+        bars = self.historical_data_client.get_stock_bars(request)
+        return self._extract_bars(bars, ticker)
+
+    @staticmethod
+    def _extract_bars(bars: Any, ticker: str) -> List[Any]:
         data = getattr(bars, "data", {})
         if isinstance(data, dict):
             return list(data.get(ticker, []))
         return list(bars[ticker])
-
-    def daily_bars(self, ticker: str, limit: int = 140) -> List[Any]:
-        """Public daily-bar history (oldest first), e.g. for the scanner."""
-        return self._daily_bars(ticker, limit=limit)
 
 
 class SimulationBroker:
