@@ -28,12 +28,13 @@ try:
 except ImportError:
     ALPACA_AVAILABLE = False
 
-# Account activities (deposits/payouts/dividends) moved from TradingClient to
-# the broker SDK in newer alpaca-py releases. Import whichever source this
-# installed version provides so ALPACA_AVAILABLE never collapses to False.
+# Account activities (deposits/payouts/dividends) are exposed by different
+# alpaca-py surfaces depending on the installed version: the trading SDK's
+# GetAccountActivitiesRequest (older), the broker SDK's BrokerClient (newer),
+# or nothing at all (0.45 dropped both). The raw HTTP fallback below covers
+# the last case so sync never silently disappears.
 GetAccountActivitiesRequest = None
 BrokerClient = None
-ActivityType = None
 try:
     from alpaca.trading.requests import GetAccountActivitiesRequest
 except ImportError:
@@ -42,7 +43,6 @@ except ImportError:
         from alpaca.broker.requests import (
             GetAccountActivitiesRequest as BrokerGetAccountActivitiesRequest,
         )
-        from alpaca.broker.enums import ActivityType
 
         GetAccountActivitiesRequest = BrokerGetAccountActivitiesRequest
     except ImportError:
@@ -88,18 +88,46 @@ class AlpacaBroker:
             if BrokerClient is not None
             else None
         )
+        self._api_key = api_key
+        self._secret_key = secret_key
         self.record_dir = record_dir
 
+    @property
+    def _trading_base_url(self) -> str:
+        return (
+            "https://paper-api.alpaca.markets"
+            if self.is_paper
+            else "https://api.alpaca.markets"
+        )
+
     def _activities_source(self) -> Optional[Any]:
-        """Return the client exposing get_account_activities, if any."""
-        for client in (
-            getattr(self.trading_client, "get_account_activities", None)
-            and self.trading_client,
-            self.broker_client,
-        ):
+        """Return the SDK client exposing get_account_activities, if any."""
+        for client in (self.trading_client, self.broker_client):
             if client is not None and hasattr(client, "get_account_activities"):
                 return client
         return None
+
+    def _sync_activities_http(self, today_iso: str) -> List[Any]:
+        """
+        Raw-HTTP fallback for alpaca-py versions without an activities client
+        (GET /v2/account/activities on the trading API). Uses urllib so
+        ``core/`` keeps its no-third-party-HTTP air-gap.
+        """
+        import json
+        import urllib.parse
+        import urllib.request
+
+        query = urllib.parse.urlencode({"activity_types": "CSD,CSW,DIV"})
+        request = urllib.request.Request(
+            f"{self._trading_base_url}/v2/account/activities?{query}",
+            headers={
+                "APCA-API-KEY-ID": self._api_key,
+                "APCA-API-SECRET-KEY": self._secret_key,
+            },
+        )
+        with urllib.request.urlopen(request, timeout=20) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        return payload if isinstance(payload, list) else []
 
     def sync_activities(self, db: VaultDB, today_iso: str) -> int:
         """
@@ -110,14 +138,14 @@ class AlpacaBroker:
         warning so a broker hiccup never corrupts the local ledger.
         """
         source = self._activities_source()
-        if source is None or GetAccountActivitiesRequest is None:
-            print("Warning: no account-activities source in this alpaca-py")
-            return 0
         try:
-            request = GetAccountActivitiesRequest(
-                activity_types=["CSD", "CSW", "DIV"], date=today_iso
-            )
-            activities = source.get_account_activities(request)
+            if source is not None and GetAccountActivitiesRequest is not None:
+                request = GetAccountActivitiesRequest(
+                    activity_types=["CSD", "CSW", "DIV"], date=today_iso
+                )
+                activities = source.get_account_activities(request)
+            else:
+                activities = self._sync_activities_http(today_iso)
         except Exception as exc:
             print(f"Warning: failed to fetch account activities: {exc}")
             return 0
