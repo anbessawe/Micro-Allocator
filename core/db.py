@@ -390,6 +390,7 @@ class _SQLAlchemyCursor:
     def __init__(self, connection: Any) -> None:
         self._connection = connection
         self._result: Any = None
+        self._dialect = connection.dialect.name
 
     @staticmethod
     def _normalize(sql: str, params: Any) -> tuple:
@@ -409,6 +410,17 @@ class _SQLAlchemyCursor:
         import re
 
         statement, args = self._normalize(sql, params)
+        # The shared ledger SQL uses SQLite upsert syntax; translate it for
+        # PostgreSQL so core/ledger.py and core/db.py run on either backend.
+        # SQLite applies the conflict clause after the column list, so
+        # "INSERT INTO t (cols) VALUES (...) ON CONFLICT DO ..." is the
+        # equivalent rewrite and is valid on both dialects.
+        if self._dialect == "postgresql":
+            statement = statement.replace("INSERT OR REPLACE", "INSERT")
+            statement = statement.replace("INSERT OR IGNORE", "INSERT")
+            # Attach the conflict clause before the trailing whitespace.
+            conflict = "ON CONFLICT DO UPDATE" if "OR REPLACE" in sql else "ON CONFLICT DO NOTHING"
+            statement = statement.rstrip() + " " + conflict
         # Convert sqlite3-style ? placeholders to named :p{n} binds, which
         # SQLAlchemy accepts on every backend.
         counter = {"n": -1}
