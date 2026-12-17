@@ -416,14 +416,20 @@ class _SQLAlchemyCursor:
         # "INSERT INTO t (cols) VALUES (...) ON CONFLICT DO ..." is the
         # equivalent rewrite and is valid on both dialects.
         if self._dialect == "postgresql":
-            is_upsert = "INSERT OR REPLACE" in sql or "INSERT OR IGNORE" in sql
+            is_replace = "INSERT OR REPLACE" in sql
+            is_upsert = is_replace or "INSERT OR IGNORE" in sql
             statement = statement.replace("INSERT OR REPLACE", "INSERT")
             statement = statement.replace("INSERT OR IGNORE", "INSERT")
             if is_upsert:
                 # Attach the conflict clause at the end of the statement.
+                # PostgreSQL requires a SET list after DO UPDATE; the only
+                # INSERT OR REPLACE call site (positions in core/ledger.py)
+                # rewrites every non-key column with excluded.*.
                 conflict = (
-                    "ON CONFLICT DO UPDATE"
-                    if "INSERT OR REPLACE" in sql
+                    "ON CONFLICT DO UPDATE SET "
+                    "shares = excluded.shares, basis = excluded.basis, "
+                    "stop_price = excluded.stop_price"
+                    if is_replace
                     else "ON CONFLICT DO NOTHING"
                 )
                 statement = statement.rstrip() + " " + conflict
