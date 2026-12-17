@@ -85,6 +85,15 @@ const monthColumns: ColDef<PaymentMonthPoint>[] = [
 
 const TABS = ["report", "forecast", "settings"];
 
+const TAB_DESCRIPTIONS: Record<string, string> = {
+  report:
+    "Read-only outflow summary: totals, category breakdown, monthly series, and the payment transaction ledger with exports.",
+  forecast:
+    "Deterministic payment projection from saved assumptions; what-if edits here stay temporary until saved.",
+  settings:
+    "Record one-time payment outflows, manage recurring payment schedules, and set the assumptions that drive forecasts.",
+};
+
 export function PaymentsPage() {
   const { tab = "report" } = useParams<{ tab: string }>();
   const active = TABS.includes(tab) ? tab : "report";
@@ -95,8 +104,7 @@ export function PaymentsPage() {
           <p className="text-sm font-medium text-muted-foreground">Section</p>
           <h1 className="text-3xl font-semibold tracking-tight">Payments</h1>
           <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-            Record outflows — including child support and mortgage — manage
-            recurring payment schedules, and explore deterministic projections.
+            {TAB_DESCRIPTIONS[active]}
           </p>
         </div>
         <SectionTabs section="payments" tab={active} />

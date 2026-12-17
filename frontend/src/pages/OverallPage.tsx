@@ -113,6 +113,15 @@ const forecastColumns: ColDef<OverallForecastPoint>[] = [
 
 const TABS = ["report", "forecast", "settings"];
 
+const TAB_DESCRIPTIONS: Record<string, string> = {
+  report:
+    "Read-only consolidated standing: income, payments, investment flows, cash flow, and how they combine into net worth.",
+  forecast:
+    "Combined projection across income, payments, and investments from saved assumptions; what-ifs stay temporary until saved.",
+  settings:
+    "Set the planning targets and assumptions that drive the combined Overall projections.",
+};
+
 export function OverallPage() {
   const { tab = "report" } = useParams<{ tab: string }>();
   const active = TABS.includes(tab) ? tab : "report";
@@ -123,9 +132,7 @@ export function OverallPage() {
           <p className="text-sm font-medium text-muted-foreground">Section</p>
           <h1 className="text-3xl font-semibold tracking-tight">Overall</h1>
           <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-            See what comes from investments, what comes from income, what goes
-            out as payments, and how those flows change your overall financial
-            standing.
+            {TAB_DESCRIPTIONS[active]}
           </p>
         </div>
         <SectionTabs section="overall" tab={active} />
