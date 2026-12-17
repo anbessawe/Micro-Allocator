@@ -123,35 +123,6 @@ export interface ChildSupportImpact {
   child_support_payments: ChildSupportPayment[];
 }
 
-export interface TrackerSummary {
-  period_start: string;
-  period_end: string;
-  total_income: string;
-  total_expenses: string;
-  net_income: string;
-  savings_rate: string;
-  health_score: number;
-  income_by_category: Record<string, string>;
-  expenses_by_category: Record<string, string>;
-  income_percentages: Record<string, string>;
-  expense_percentages: Record<string, string>;
-  child_support: ChildSupportImpact;
-}
-
-export interface MonthlyReport {
-  report_period: string;
-  total_income: string;
-  total_expenses: string;
-  net_income: string;
-  savings_rate: string;
-  health_score: number;
-  income_by_category: Record<string, string>;
-  expenses_by_category: Record<string, string>;
-  income_percentages: Record<string, string>;
-  expense_percentages: Record<string, string>;
-  child_support_analysis: ChildSupportImpact;
-}
-
 export interface RecurringEntry {
   id: number;
   kind: "income" | "payment";
@@ -161,16 +132,6 @@ export interface RecurringEntry {
   start_date: string;
   duration_months: number;
   notes: string;
-}
-
-export interface RecurringEntryInput {
-  kind?: "income" | "payment";
-  description?: string;
-  category?: string;
-  amount?: string;
-  start_date?: string;
-  duration_months?: number;
-  notes?: string;
 }
 
 export interface RecurringScenarioEntry {
@@ -323,14 +284,6 @@ export interface IncomeForecast {
   points: IncomeForecastPoint[];
 }
 
-export interface IncomeForecastRequest {
-  months?: number;
-  history_months?: number;
-  monthly_growth_percent?: string;
-  recurring_monthly_income?: string;
-  recurring_entries?: RecurringScenarioEntry[];
-}
-
 /* -------------------------------- Payments -------------------------------- */
 
 export interface PaymentMonthPoint {
@@ -364,18 +317,3 @@ export interface PaymentForecast {
   points: PaymentForecastPoint[];
 }
 
-export interface PaymentForecastRequest {
-  months?: number;
-  history_months?: number;
-  monthly_inflation_percent?: string;
-  recurring_monthly_payments?: string;
-  recurring_entries?: RecurringScenarioEntry[];
-}
-
-export interface InvestmentForecastRequest {
-  months?: number;
-  expected_annual_return?: string;
-  monthly_deposit?: string;
-  tax_rate?: string;
-  contribution_months?: number;
-}

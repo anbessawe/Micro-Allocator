@@ -11,9 +11,10 @@ A deterministic personal-finance and micro-investing workspace:
 - **Payments** — outflow reporting (including child support and mortgage),
   transaction entry, and inflation projections.
 
-The legacy Streamlit dashboard, CLI runner, `core/` engine, and Python tests are
-kept intact while the primary application moves to a React + FastAPI +
-PostgreSQL stack.
+micro-allocator is a deterministic personal-finance and micro-investing
+workspace delivered as a React + FastAPI + PostgreSQL web application. The
+deterministic `core/` engine and CLI runner remain available for automated
+ledger operations and tests.
 
 ## Goals
 
@@ -138,8 +139,8 @@ tax escrow, and projected net worth.
   components (Radix primitives), AG Grid Community for all grids, sonner toasts.
 - **Auth:** signed HttpOnly session cookie via `SessionMiddleware`, PBKDF2
   password hashes from `ops/security.py`, and in-process login rate limiting.
-- **Legacy:** `core/`, `ai/`, `engines/`, `ops/`, `runner.py`, `ui/` (Streamlit),
-  and `tests/` remain available.
+- **Core engine:** deterministic `core/`, `ai/`, `engines/`, `ops/`, and
+  `runner.py` used by the scheduled trading runner and Python tests.
 
 ## Configuration
 
@@ -166,13 +167,13 @@ CORS_ORIGINS=
 For Docker Compose, `web` connects to the bundled PostgreSQL service using
 `DATABASE_URL` built from `POSTGRES_USER`, `POSTGRES_PASSWORD`, and
 `POSTGRES_DB`. Keep `POSTGRES_PASSWORD` URL-safe because it is embedded in the
-database URL. The FastAPI app is published on port `8000`; the legacy daily
-runner remains in the `scheduler` service. `POSTGRES_PASSWORD` and
+database URL. The FastAPI app is published on port `8000`, and the deterministic
+`runner.py` cycle runs in the `scheduler` service. `POSTGRES_PASSWORD` and
 `SESSION_SECRET` should be configured as deployment secrets.
 
-Paper/live isolation is preserved: paper mode (`ALPACA_PAPER=true`) uses
-`data/paper_ledger.db` for the legacy core ledger and enforces `virtual_cap`;
-live mode (`ALPACA_PAPER=false`) uses `data/live_ledger.db`. The new PostgreSQL
+Paper/live isolation is preserved for the core ledger: paper mode
+(`ALPACA_PAPER=true`) uses `data/paper_ledger.db` and enforces `virtual_cap`;
+live mode (`ALPACA_PAPER=false`) uses `data/live_ledger.db`. The PostgreSQL
 store is the primary web application database.
 
 ## Setup and run
@@ -200,13 +201,12 @@ npm run build    # typecheck + production build to frontend/dist
 
 The FastAPI app serves `frontend/dist` when present.
 
-### Legacy CLI and Streamlit
+### Core CLI runner
 
 ```sh
 python runner.py                      # normal cycle
 python runner.py --simulate-deposit 100
 python runner.py --replay 2026-12-01
-streamlit run ui/app.py
 ```
 
 ## Tests

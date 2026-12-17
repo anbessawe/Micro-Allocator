@@ -156,29 +156,6 @@ class DashboardResponse(BaseModel):
     config: DashboardConfig
 
 
-class StrategyUpdateRequest(BaseModel):
-    core_weights: Dict[str, Decimal]
-
-    @field_validator("core_weights")
-    @classmethod
-    def _validate_weights(cls, value: Dict[str, Decimal]) -> Dict[str, Decimal]:
-        if not value:
-            raise ValueError("core_weights must not be empty")
-        cleaned: Dict[str, Decimal] = {}
-        total = Decimal("0")
-        for raw_ticker, weight in value.items():
-            ticker = raw_ticker.strip().upper()
-            if not ticker:
-                raise ValueError("Ticker symbols must not be empty")
-            if weight < Decimal("0"):
-                raise ValueError("Weights must be non-negative")
-            cleaned[ticker] = weight
-            total += weight
-        if abs(total - Decimal("1")) > Decimal("0.0001"):
-            raise ValueError("Core weights must sum to 1.0")
-        return cleaned
-
-
 class CategoryResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -295,11 +272,6 @@ class MonthlyReportResponse(BaseModel):
     income_percentages: Dict[str, Decimal]
     expense_percentages: Dict[str, Decimal]
     child_support_analysis: ChildSupportImpact
-
-
-class MessageResponse(BaseModel):
-    message: str
-    detail: Optional[Dict[str, Any]] = None
 
 
 # ---------------------------------------------------------------------------

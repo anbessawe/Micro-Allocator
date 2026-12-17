@@ -26,7 +26,6 @@ dependencies = [
     "pydantic-settings>=2.0",
     "pyyaml",
     "SQLAlchemy>=2.0",
-    "streamlit",
     "uvicorn[standard]>=0.30.0",
 ]
 
@@ -47,4 +46,4 @@ py-modules = ["runner"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["core*", "ai*", "engines*", "ops*", "ui*", "api*"]
+include = ["core*", "ai*", "engines*", "ops*", "api*"]

@@ -1,6 +1,6 @@
 ---
 name: tailscale-deploy
-description: Step-by-step recipe for GitHub Actions pytest CI gating, tailscale/github-action SSH deploy to meeks@100.70.66.15, host.docker.internal:11434 Ollama routing, persistent ./data mounts, and Tailscale-only Streamlit binding.
+description: Step-by-step recipe for GitHub Actions pytest CI gating, tailscale/github-action SSH deploy to meeks@100.70.66.15, host.docker.internal:11434 Ollama routing, persistent PostgreSQL data, and Tailscale-only FastAPI binding.
 ---
 
 # Tailscale Deploy Skill
@@ -33,8 +33,8 @@ This skill provides a step-by-step recipe for deploying the micro-allocator appl
 2. Ensure all data is preserved across deployments
 3. Validate data integrity after deployment
 
-## Streamlit Binding
+## FastAPI Binding
 
-1. Bind Streamlit application to Tailscale-only address
-2. Use `100.70.66.15:8501` for accessible endpoint
+1. Bind the FastAPI application to the Tailscale-only host/address
+2. Use `100.70.66.15:8000` for the accessible endpoint
 3. Ensure secure Tailscale network access only

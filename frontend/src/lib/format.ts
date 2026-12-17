@@ -133,14 +133,6 @@ export function addMoneyStrings(...values: Array<string | null | undefined>): st
   return `${negative ? "-" : ""}${dollars}.${cents}`;
 }
 
-export function subtractMoneyStrings(a: string, b: string): string {
-  const parsed = parseMoneyParts(b.trim());
-  const negated = `${parsed.negative ? "" : "-"}${parsed.whole}.${String(
-    parsed.cents,
-  ).padStart(2, "0")}`;
-  return addMoneyStrings(a, negated);
-}
-
 export function toIsoDateTime(dateValue: string): string {
   const date = dateValue.trim();
   if (date === todayIsoDate()) {
