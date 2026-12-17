@@ -130,129 +130,9 @@ function PaymentsReportTab() {
     () => api.get<PaymentReport>(`/api/payments/report?days=${days}`),
     [days],
   );
-  const categories = useAsyncData(
-    () => api.get<Category[]>("/api/tracker/categories"),
-    [],
-  );
-  const paymentCategories = (categories.data ?? []).filter(
-    (category) => !category.is_income,
-  );
-  const categoryNames = paymentCategories.map((category) => category.name);
-
-  const [form, setForm] = useState({
-    date: todayIsoDate(),
-    description: "",
-    amount: "",
-    category: "",
-    subcategory: "",
-    notes: "",
-  });
-  const [formError, setFormError] = useState<string | null>(null);
-  const [formBusy, setFormBusy] = useState(false);
-
-  const [supportForm, setSupportForm] = useState({
-    date: todayIsoDate(),
-    amount: "",
-    payer: "",
-    recipient: "",
-    caseNumber: "",
-    notes: "",
-  });
-  const [supportError, setSupportError] = useState<string | null>(null);
-  const [supportBusy, setSupportBusy] = useState(false);
 
   const [busyIds, setBusyIds] = useState<number[]>([]);
   const [exportBusy, setExportBusy] = useState(false);
-
-  useEffect(() => {
-    if (form.category === "" && paymentCategories.length > 0) {
-      setForm((prev) => ({ ...prev, category: paymentCategories[0].name }));
-    }
-  }, [paymentCategories, form.category]);
-
-  async function submitPayment(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!form.description.trim()) {
-      setFormError("Description is required.");
-      return;
-    }
-    const signedAmount = negatePositiveAmount(form.amount);
-    if (signedAmount === null) {
-      setFormError("Amount must be positive with up to 2 decimals.");
-      return;
-    }
-    if (!form.category) {
-      setFormError("Select a payment category.");
-      return;
-    }
-    if (!isIsoDateString(form.date)) {
-      setFormError("Enter a valid date.");
-      return;
-    }
-    setFormBusy(true);
-    setFormError(null);
-    try {
-      await api.post<Transaction>("/api/tracker/transactions", {
-        date: toIsoDateTime(form.date),
-        description: form.description.trim(),
-        amount: signedAmount,
-        category: form.category,
-        subcategory: form.subcategory.trim(),
-        is_child_support: form.category === "Child Support",
-        notes: form.notes.trim(),
-        source: "Manual",
-      });
-      toast.success("Payment recorded");
-      setForm((prev) => ({
-        ...prev,
-        description: "",
-        amount: "",
-        subcategory: "",
-        notes: "",
-      }));
-      report.reload();
-    } catch (err) {
-      setFormError(safeErrorMessage(err));
-    } finally {
-      setFormBusy(false);
-    }
-  }
-
-  async function submitChildSupport(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const amount = validatePositiveAmount(supportForm.amount);
-    if (amount === null) {
-      setSupportError("Amount must be positive with up to 2 decimals.");
-      return;
-    }
-    if (!isIsoDateString(supportForm.date)) {
-      setSupportError("Enter a valid date.");
-      return;
-    }
-    setSupportBusy(true);
-    setSupportError(null);
-    try {
-      await api.post<ChildSupportPayment>("/api/tracker/child-support", {
-        date: toIsoDateTime(supportForm.date),
-        amount,
-        payer: supportForm.payer.trim(),
-        recipient: supportForm.recipient.trim(),
-        case_number: supportForm.caseNumber.trim(),
-        notes: supportForm.notes.trim(),
-      });
-      toast.success("Child support payment recorded");
-      setSupportForm((prev) => ({
-        ...prev,
-        amount: "",
-        notes: "",
-      }));
-      report.reload();
-    } catch (err) {
-      setSupportError(safeErrorMessage(err));
-    } finally {
-      setSupportBusy(false);
-    }
-  }
 
   async function deletePayment(id: number) {
     if (!window.confirm("Delete this payment transaction?")) return;
@@ -373,258 +253,13 @@ function PaymentsReportTab() {
             />
           </div>
 
-          <div className="grid gap-6 xl:grid-cols-[1.1fr_1fr]">
-            <Card>
-              <CardHeader>
-                <CardTitle>Add payment</CardTitle>
-                <CardDescription>
-                  Record a one-time payment outflow. It is stored as a negative
-                  ledger transaction.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                {formError && (
-                  <Alert variant="destructive" className="mb-4">
-                    <AlertTitle>Could not add payment</AlertTitle>
-                    <AlertDescription>{formError}</AlertDescription>
-                  </Alert>
-                )}
-                <form onSubmit={submitPayment} className="grid gap-4 sm:grid-cols-2">
-                  <Field label="Date" htmlFor="payment-date">
-                    <Input
-                      id="payment-date"
-                      type="date"
-                      value={form.date}
-                      onChange={(event) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          date: event.target.value,
-                        }))
-                      }
-                      disabled={formBusy}
-                    />
-                  </Field>
-                  <Field label="Amount (USD)" htmlFor="payment-amount">
-                    <Input
-                      id="payment-amount"
-                      inputMode="decimal"
-                      placeholder="1500.00"
-                      value={form.amount}
-                      onChange={(event) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          amount: event.target.value,
-                        }))
-                      }
-                      disabled={formBusy}
-                    />
-                  </Field>
-                  <Field
-                    label="Description"
-                    htmlFor="payment-description"
-                    className="sm:col-span-2"
-                  >
-                    <Input
-                      id="payment-description"
-                      placeholder="Mortgage payment"
-                      value={form.description}
-                      onChange={(event) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          description: event.target.value,
-                        }))
-                      }
-                      disabled={formBusy}
-                    />
-                  </Field>
-                  <Field label="Category" htmlFor="payment-category">
-                    <Select
-                      value={form.category}
-                      onValueChange={(value) =>
-                        setForm((prev) => ({ ...prev, category: value }))
-                      }
-                      disabled={formBusy || categoryNames.length === 0}
-                    >
-                      <SelectTrigger id="payment-category">
-                        <SelectValue placeholder="Select category" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {categoryNames.map((name) => (
-                          <SelectItem key={name} value={name}>
-                            {name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                  <Field
-                    label="Subcategory (optional)"
-                    htmlFor="payment-subcategory"
-                  >
-                    <Input
-                      id="payment-subcategory"
-                      value={form.subcategory}
-                      onChange={(event) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          subcategory: event.target.value,
-                        }))
-                      }
-                      disabled={formBusy}
-                    />
-                  </Field>
-                  <Field
-                    label="Notes (optional)"
-                    htmlFor="payment-notes"
-                    className="sm:col-span-2"
-                  >
-                    <Textarea
-                      id="payment-notes"
-                      rows={2}
-                      value={form.notes}
-                      onChange={(event) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          notes: event.target.value,
-                        }))
-                      }
-                      disabled={formBusy}
-                    />
-                  </Field>
-                  <div className="sm:col-span-2">
-                    <Button
-                      type="submit"
-                      disabled={formBusy || categoryNames.length === 0}
-                    >
-                      {formBusy ? "Recording…" : "Add payment"}
-                    </Button>
-                  </div>
-                </form>
-              </CardContent>
-            </Card>
-
-            <div className="space-y-6">
-              <CategoryBreakdownCard
-                title="Payments by category"
-                description="Share of total outflows in the selected period."
-                amounts={data.payments_by_category}
-                percentages={data.payment_percentages}
-                emptyMessage="No payments recorded in this period."
-              />
-
-              <Card>
-                <CardHeader>
-                  <CardTitle>Record child support payment</CardTitle>
-                  <CardDescription>
-                    Stores a structured child support record plus a linked
-                    payment transaction in the Child Support category.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  {supportError && (
-                    <Alert variant="destructive" className="mb-4">
-                      <AlertTitle>Could not record child support</AlertTitle>
-                      <AlertDescription>{supportError}</AlertDescription>
-                    </Alert>
-                  )}
-                  <form
-                    onSubmit={submitChildSupport}
-                    className="grid gap-4 sm:grid-cols-2"
-                  >
-                    <Field label="Date" htmlFor="cs-date">
-                      <Input
-                        id="cs-date"
-                        type="date"
-                        value={supportForm.date}
-                        onChange={(event) =>
-                          setSupportForm((prev) => ({
-                            ...prev,
-                            date: event.target.value,
-                          }))
-                        }
-                        disabled={supportBusy}
-                      />
-                    </Field>
-                    <Field label="Amount (USD)" htmlFor="cs-amount">
-                      <Input
-                        id="cs-amount"
-                        inputMode="decimal"
-                        placeholder="750.00"
-                        value={supportForm.amount}
-                        onChange={(event) =>
-                          setSupportForm((prev) => ({
-                            ...prev,
-                            amount: event.target.value,
-                          }))
-                        }
-                        disabled={supportBusy}
-                      />
-                    </Field>
-                    <Field label="Payer" htmlFor="cs-payer">
-                      <Input
-                        id="cs-payer"
-                        value={supportForm.payer}
-                        onChange={(event) =>
-                          setSupportForm((prev) => ({
-                            ...prev,
-                            payer: event.target.value,
-                          }))
-                        }
-                        disabled={supportBusy}
-                      />
-                    </Field>
-                    <Field label="Recipient" htmlFor="cs-recipient">
-                      <Input
-                        id="cs-recipient"
-                        value={supportForm.recipient}
-                        onChange={(event) =>
-                          setSupportForm((prev) => ({
-                            ...prev,
-                            recipient: event.target.value,
-                          }))
-                        }
-                        disabled={supportBusy}
-                      />
-                    </Field>
-                    <Field label="Case number" htmlFor="cs-case">
-                      <Input
-                        id="cs-case"
-                        value={supportForm.caseNumber}
-                        onChange={(event) =>
-                          setSupportForm((prev) => ({
-                            ...prev,
-                            caseNumber: event.target.value,
-                          }))
-                        }
-                        disabled={supportBusy}
-                      />
-                    </Field>
-                    <Field label="Notes (optional)" htmlFor="cs-notes">
-                      <Textarea
-                        id="cs-notes"
-                        rows={1}
-                        value={supportForm.notes}
-                        onChange={(event) =>
-                          setSupportForm((prev) => ({
-                            ...prev,
-                            notes: event.target.value,
-                          }))
-                        }
-                        disabled={supportBusy}
-                      />
-                    </Field>
-                    <div className="sm:col-span-2">
-                      <Button type="submit" disabled={supportBusy}>
-                        {supportBusy
-                          ? "Recording…"
-                          : "Record child support payment"}
-                      </Button>
-                    </div>
-                  </form>
-                </CardContent>
-              </Card>
-            </div>
-          </div>
+          <CategoryBreakdownCard
+            title="Payments by category"
+            description="Share of total outflows in the selected period."
+            amounts={data.payments_by_category}
+            percentages={data.payment_percentages}
+            emptyMessage="No payments recorded in this period."
+          />
 
           <Card>
             <CardHeader>
@@ -687,12 +322,6 @@ function PaymentsReportTab() {
           </Card>
         </>
       )}
-
-      <RecurringSchedulesCard
-        kind="payment"
-        categoryOptions={categoryNames}
-        onChanged={report.reload}
-      />
     </div>
   );
 }
@@ -867,7 +496,7 @@ function PaymentsForecastContent({
           exist, they drive monthly payments (with inflation applied) and take
           precedence over the recurring monthly override and history average.
           Scenario edits are temporary until saved; saved schedules are managed
-          in the Report tab.
+          in the Settings tab.
         </AlertDescription>
       </Alert>
 
@@ -1085,6 +714,125 @@ function PaymentsSettingsTab() {
     () => api.get<PaymentsSettings>("/api/payments/settings"),
     [],
   );
+  const categories = useAsyncData(
+    () => api.get<Category[]>("/api/tracker/categories"),
+    [],
+  );
+  const paymentCategories = (categories.data ?? []).filter(
+    (category) => !category.is_income,
+  );
+  const categoryNames = paymentCategories.map((category) => category.name);
+
+  const [form, setForm] = useState({
+    date: todayIsoDate(),
+    description: "",
+    amount: "",
+    category: "",
+    subcategory: "",
+    notes: "",
+  });
+  const [formError, setFormError] = useState<string | null>(null);
+  const [formBusy, setFormBusy] = useState(false);
+
+  const [supportForm, setSupportForm] = useState({
+    date: todayIsoDate(),
+    amount: "",
+    payer: "",
+    recipient: "",
+    caseNumber: "",
+    notes: "",
+  });
+  const [supportError, setSupportError] = useState<string | null>(null);
+  const [supportBusy, setSupportBusy] = useState(false);
+
+  useEffect(() => {
+    if (form.category === "" && paymentCategories.length > 0) {
+      setForm((prev) => ({ ...prev, category: paymentCategories[0].name }));
+    }
+  }, [paymentCategories, form.category]);
+
+  async function submitPayment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!form.description.trim()) {
+      setFormError("Description is required.");
+      return;
+    }
+    const signedAmount = negatePositiveAmount(form.amount);
+    if (signedAmount === null) {
+      setFormError("Amount must be positive with up to 2 decimals.");
+      return;
+    }
+    if (!form.category) {
+      setFormError("Select a payment category.");
+      return;
+    }
+    if (!isIsoDateString(form.date)) {
+      setFormError("Enter a valid date.");
+      return;
+    }
+    setFormBusy(true);
+    setFormError(null);
+    try {
+      await api.post<Transaction>("/api/tracker/transactions", {
+        date: toIsoDateTime(form.date),
+        description: form.description.trim(),
+        amount: signedAmount,
+        category: form.category,
+        subcategory: form.subcategory.trim(),
+        is_child_support: form.category === "Child Support",
+        notes: form.notes.trim(),
+        source: "Manual",
+      });
+      toast.success("Payment recorded");
+      setForm((prev) => ({
+        ...prev,
+        description: "",
+        amount: "",
+        subcategory: "",
+        notes: "",
+      }));
+    } catch (err) {
+      setFormError(safeErrorMessage(err));
+    } finally {
+      setFormBusy(false);
+    }
+  }
+
+  async function submitChildSupport(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const amount = validatePositiveAmount(supportForm.amount);
+    if (amount === null) {
+      setSupportError("Amount must be positive with up to 2 decimals.");
+      return;
+    }
+    if (!isIsoDateString(supportForm.date)) {
+      setSupportError("Enter a valid date.");
+      return;
+    }
+    setSupportBusy(true);
+    setSupportError(null);
+    try {
+      await api.post<ChildSupportPayment>("/api/tracker/child-support", {
+        date: toIsoDateTime(supportForm.date),
+        amount,
+        payer: supportForm.payer.trim(),
+        recipient: supportForm.recipient.trim(),
+        case_number: supportForm.caseNumber.trim(),
+        notes: supportForm.notes.trim(),
+      });
+      toast.success("Child support payment recorded");
+      setSupportForm((prev) => ({
+        ...prev,
+        amount: "",
+        notes: "",
+      }));
+    } catch (err) {
+      setSupportError(safeErrorMessage(err));
+    } finally {
+      setSupportBusy(false);
+    }
+  }
+
   if (state.loading && !state.data) {
     return <LoadingState label="Loading payment settings…" />;
   }
@@ -1093,10 +841,258 @@ function PaymentsSettingsTab() {
   }
   if (!state.data) return null;
   return (
-    <PaymentsSettingsForm
-      initial={state.data}
-      onSaved={(updated) => state.setData(updated)}
-    />
+    <div className="space-y-6">
+      <Card>
+        <CardHeader>
+          <CardTitle>Add payment</CardTitle>
+          <CardDescription>
+            Record a one-time payment outflow. It is stored as a negative
+            ledger transaction.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {formError && (
+            <Alert variant="destructive" className="mb-4">
+              <AlertTitle>Could not add payment</AlertTitle>
+              <AlertDescription>{formError}</AlertDescription>
+            </Alert>
+          )}
+          <form onSubmit={submitPayment} className="grid gap-4 sm:grid-cols-2">
+            <Field label="Date" htmlFor="payment-date">
+              <Input
+                id="payment-date"
+                type="date"
+                value={form.date}
+                onChange={(event) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    date: event.target.value,
+                  }))
+                }
+                disabled={formBusy}
+              />
+            </Field>
+            <Field label="Amount (USD)" htmlFor="payment-amount">
+              <Input
+                id="payment-amount"
+                inputMode="decimal"
+                placeholder="1500.00"
+                value={form.amount}
+                onChange={(event) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    amount: event.target.value,
+                  }))
+                }
+                disabled={formBusy}
+              />
+            </Field>
+            <Field
+              label="Description"
+              htmlFor="payment-description"
+              className="sm:col-span-2"
+            >
+              <Input
+                id="payment-description"
+                placeholder="Mortgage payment"
+                value={form.description}
+                onChange={(event) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    description: event.target.value,
+                  }))
+                }
+                disabled={formBusy}
+              />
+            </Field>
+            <Field label="Category" htmlFor="payment-category">
+              <Select
+                value={form.category}
+                onValueChange={(value) =>
+                  setForm((prev) => ({ ...prev, category: value }))
+                }
+                disabled={formBusy || categoryNames.length === 0}
+              >
+                <SelectTrigger id="payment-category">
+                  <SelectValue placeholder="Select category" />
+                </SelectTrigger>
+                <SelectContent>
+                  {categoryNames.map((name) => (
+                    <SelectItem key={name} value={name}>
+                      {name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field
+              label="Subcategory (optional)"
+              htmlFor="payment-subcategory"
+            >
+              <Input
+                id="payment-subcategory"
+                value={form.subcategory}
+                onChange={(event) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    subcategory: event.target.value,
+                  }))
+                }
+                disabled={formBusy}
+              />
+            </Field>
+            <Field
+              label="Notes (optional)"
+              htmlFor="payment-notes"
+              className="sm:col-span-2"
+            >
+              <Textarea
+                id="payment-notes"
+                rows={2}
+                value={form.notes}
+                onChange={(event) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    notes: event.target.value,
+                  }))
+                }
+                disabled={formBusy}
+              />
+            </Field>
+            <div className="sm:col-span-2">
+              <Button
+                type="submit"
+                disabled={formBusy || categoryNames.length === 0}
+              >
+                {formBusy ? "Recording…" : "Add payment"}
+              </Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Record child support payment</CardTitle>
+          <CardDescription>
+            Stores a structured child support record plus a linked payment
+            transaction in the Child Support category.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {supportError && (
+            <Alert variant="destructive" className="mb-4">
+              <AlertTitle>Could not record child support</AlertTitle>
+              <AlertDescription>{supportError}</AlertDescription>
+            </Alert>
+          )}
+          <form
+            onSubmit={submitChildSupport}
+            className="grid gap-4 sm:grid-cols-2"
+          >
+            <Field label="Date" htmlFor="cs-date">
+              <Input
+                id="cs-date"
+                type="date"
+                value={supportForm.date}
+                onChange={(event) =>
+                  setSupportForm((prev) => ({
+                    ...prev,
+                    date: event.target.value,
+                  }))
+                }
+                disabled={supportBusy}
+              />
+            </Field>
+            <Field label="Amount (USD)" htmlFor="cs-amount">
+              <Input
+                id="cs-amount"
+                inputMode="decimal"
+                placeholder="750.00"
+                value={supportForm.amount}
+                onChange={(event) =>
+                  setSupportForm((prev) => ({
+                    ...prev,
+                    amount: event.target.value,
+                  }))
+                }
+                disabled={supportBusy}
+              />
+            </Field>
+            <Field label="Payer" htmlFor="cs-payer">
+              <Input
+                id="cs-payer"
+                value={supportForm.payer}
+                onChange={(event) =>
+                  setSupportForm((prev) => ({
+                    ...prev,
+                    payer: event.target.value,
+                  }))
+                }
+                disabled={supportBusy}
+              />
+            </Field>
+            <Field label="Recipient" htmlFor="cs-recipient">
+              <Input
+                id="cs-recipient"
+                value={supportForm.recipient}
+                onChange={(event) =>
+                  setSupportForm((prev) => ({
+                    ...prev,
+                    recipient: event.target.value,
+                  }))
+                }
+                disabled={supportBusy}
+              />
+            </Field>
+            <Field label="Case number" htmlFor="cs-case">
+              <Input
+                id="cs-case"
+                value={supportForm.caseNumber}
+                onChange={(event) =>
+                  setSupportForm((prev) => ({
+                    ...prev,
+                    caseNumber: event.target.value,
+                  }))
+                }
+                disabled={supportBusy}
+              />
+            </Field>
+            <Field label="Notes (optional)" htmlFor="cs-notes">
+              <Textarea
+                id="cs-notes"
+                rows={1}
+                value={supportForm.notes}
+                onChange={(event) =>
+                  setSupportForm((prev) => ({
+                    ...prev,
+                    notes: event.target.value,
+                  }))
+                }
+                disabled={supportBusy}
+              />
+            </Field>
+            <div className="sm:col-span-2">
+              <Button type="submit" disabled={supportBusy}>
+                {supportBusy
+                  ? "Recording…"
+                  : "Record child support payment"}
+              </Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+
+      <RecurringSchedulesCard
+        kind="payment"
+        categoryOptions={categoryNames}
+      />
+
+      <PaymentsSettingsForm
+        initial={state.data}
+        onSaved={(updated) => state.setData(updated)}
+      />
+    </div>
   );
 }
 
@@ -1161,9 +1157,9 @@ function PaymentsSettingsForm({
         <AlertTitle>Payment forecast assumptions</AlertTitle>
         <AlertDescription>
           Saved values drive payment forecasts and combined Overall
-          projections. Recurring schedules are managed in the Payments Report
-          tab; when any schedule exists it takes precedence over the recurring
-          monthly override.
+          projections. Recurring schedules are managed in the Payments
+          Schedules card above; when any schedule exists it takes precedence
+          over the recurring monthly override.
         </AlertDescription>
       </Alert>
 

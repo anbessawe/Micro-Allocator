@@ -48,6 +48,10 @@ Each section has three URL-addressable tabs:
 Notes:
 
 - The root route redirects to `/overall/report`.
+- Report tabs are read-only reporting: stat cards, grids, breakdowns, CSV
+  export and refresh, plus low-friction row-level deletes. All entry/edit
+  forms (transactions, child support, recurring schedules, deposits, payouts,
+  pause toggle) live in the Settings tab.
 - Child support and mortgage are **Payments** categories, not separate sections
   or sub-tabs. Child support retains a structured record (payer, recipient, case
   number) and is listed with payment records.
@@ -112,7 +116,7 @@ tax escrow, and projected net worth.
 - Forecast what-ifs can override `history_months`, `monthly_growth_percent`,
   `recurring_monthly_income` and the recurring schedule rows (`amount`,
   `start_date`, `duration_months`) without saving. Saved schedules are edited in
-  the Incomes Report tab.
+  the Incomes Settings tab.
 
 ### Payments
 
@@ -126,7 +130,7 @@ tax escrow, and projected net worth.
   precedence over both when present.
 - Forecast what-ifs can override `history_months`, `monthly_inflation_percent`,
   `recurring_monthly_payments` and the recurring schedule rows without saving.
-  Saved schedules are edited in the Payments Report tab.
+  Saved schedules are edited in the Payments Settings tab.
 
 ## Stack
 

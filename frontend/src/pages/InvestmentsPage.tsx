@@ -153,82 +153,11 @@ export function InvestmentsPage() {
 }
 
 function InvestmentsReportTab() {
-  const [pauseBusy, setPauseBusy] = useState(false);
-  const [depositForm, setDepositForm] = useState({ amount: "", vooPrice: "" });
-  const [depositBusy, setDepositBusy] = useState(false);
-  const [depositError, setDepositError] = useState<string | null>(null);
-  const [payoutForm, setPayoutForm] = useState({ amount: "" });
-  const [payoutBusy, setPayoutBusy] = useState(false);
-  const [payoutError, setPayoutError] = useState<string | null>(null);
-
   const report = useAsyncData(
     () => api.get<DashboardData>("/api/investments/report"),
     [],
   );
   const data = report.data;
-
-  async function togglePause(next: boolean) {
-    setPauseBusy(true);
-    try {
-      await api.put("/api/pause", { paused: next });
-      toast.success(next ? "New buys paused" : "Trading resumed");
-      report.reload();
-    } catch (err) {
-      toast.error(safeErrorMessage(err));
-    } finally {
-      setPauseBusy(false);
-    }
-  }
-
-  async function submitDeposit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const amount = validatePositiveAmount(depositForm.amount);
-    if (!amount) {
-      setDepositError("Enter a positive amount with up to 2 decimals.");
-      return;
-    }
-    const rawPrice = depositForm.vooPrice.trim();
-    if (rawPrice && !isPositiveDecimal(rawPrice, 4)) {
-      setDepositError("VOO price must be a positive decimal (up to 4 decimals).");
-      return;
-    }
-    setDepositBusy(true);
-    setDepositError(null);
-    try {
-      await api.post("/api/deposit", {
-        amount,
-        voo_price: rawPrice || null,
-      });
-      toast.success("Deposit recorded");
-      setDepositForm({ amount: "", vooPrice: "" });
-      report.reload();
-    } catch (err) {
-      setDepositError(safeErrorMessage(err));
-    } finally {
-      setDepositBusy(false);
-    }
-  }
-
-  async function submitPayout(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const amount = validatePositiveAmount(payoutForm.amount);
-    if (!amount) {
-      setPayoutError("Enter a positive amount with up to 2 decimals.");
-      return;
-    }
-    setPayoutBusy(true);
-    setPayoutError(null);
-    try {
-      await api.post("/api/payout", { amount });
-      toast.success("Payout recorded");
-      setPayoutForm({ amount: "" });
-      report.reload();
-    } catch (err) {
-      setPayoutError(safeErrorMessage(err));
-    } finally {
-      setPayoutBusy(false);
-    }
-  }
 
   if (report.loading && !data) return <LoadingState label="Loading portfolio…" />;
   if (report.error && !data) {
@@ -267,15 +196,9 @@ function InvestmentsReportTab() {
             ) : (
               <Play className="size-4 text-emerald-600" />
             )}
-            <Label htmlFor="pause-switch" className="text-sm">
-              Pause new buys
-            </Label>
-            <Switch
-              id="pause-switch"
-              checked={data.paused}
-              disabled={pauseBusy}
-              onCheckedChange={(checked) => void togglePause(checked)}
-            />
+            <span className="text-sm">
+              {data.paused ? "New buys paused" : "Trading active"}
+            </span>
           </div>
           <Button
             type="button"
@@ -350,106 +273,6 @@ function InvestmentsReportTab() {
           value={formatMoney(scorecard.actual_net)}
           hint={`Blind VOO ${formatMoney(scorecard.blind_voo)}`}
         />
-      </div>
-
-      <div className="grid gap-6 xl:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <ArrowDownToLine className="size-4" />
-              Record deposit
-            </CardTitle>
-            <CardDescription>
-              Splits across engines using your saved split settings.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            {depositError && (
-              <Alert variant="destructive" className="mb-4">
-                <AlertTitle>Deposit not recorded</AlertTitle>
-                <AlertDescription>{depositError}</AlertDescription>
-              </Alert>
-            )}
-            <form onSubmit={submitDeposit} className="grid gap-4 sm:grid-cols-2">
-              <Field label="Amount (USD)" htmlFor="deposit-amount">
-                <Input
-                  id="deposit-amount"
-                  inputMode="decimal"
-                  placeholder="100.00"
-                  value={depositForm.amount}
-                  onChange={(event) =>
-                    setDepositForm((prev) => ({
-                      ...prev,
-                      amount: event.target.value,
-                    }))
-                  }
-                  disabled={depositBusy}
-                />
-              </Field>
-              <Field
-                label="VOO price (optional)"
-                htmlFor="deposit-voo-price"
-                hint="Leave blank to fetch the current price."
-              >
-                <Input
-                  id="deposit-voo-price"
-                  inputMode="decimal"
-                  placeholder="e.g. 540.25"
-                  value={depositForm.vooPrice}
-                  onChange={(event) =>
-                    setDepositForm((prev) => ({
-                      ...prev,
-                      vooPrice: event.target.value,
-                    }))
-                  }
-                  disabled={depositBusy}
-                />
-              </Field>
-              <div className="sm:col-span-2">
-                <Button type="submit" disabled={depositBusy}>
-                  {depositBusy ? "Recording…" : "Record deposit"}
-                </Button>
-              </div>
-            </form>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <ArrowUpFromLine className="size-4" />
-              Record payout
-            </CardTitle>
-            <CardDescription>
-              Payouts are limited to current safe-to-pocket funds.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            {payoutError && (
-              <Alert variant="destructive" className="mb-4">
-                <AlertTitle>Payout not recorded</AlertTitle>
-                <AlertDescription>{payoutError}</AlertDescription>
-              </Alert>
-            )}
-            <form onSubmit={submitPayout} className="space-y-4">
-              <Field label="Amount (USD)" htmlFor="payout-amount">
-                <Input
-                  id="payout-amount"
-                  inputMode="decimal"
-                  placeholder="25.00"
-                  value={payoutForm.amount}
-                  onChange={(event) =>
-                    setPayoutForm({ amount: event.target.value })
-                  }
-                  disabled={payoutBusy}
-                />
-              </Field>
-              <Button type="submit" variant="outline" disabled={payoutBusy}>
-                {payoutBusy ? "Recording…" : "Record payout"}
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
       </div>
 
       <Card>
@@ -946,6 +769,10 @@ function InvestmentsSettingsTab() {
     () => api.get<InvestmentsSettings>("/api/investments/settings"),
     [],
   );
+  const report = useAsyncData(
+    () => api.get<DashboardData>("/api/investments/report"),
+    [],
+  );
   if (state.loading && !state.data) {
     return <LoadingState label="Loading investment settings…" />;
   }
@@ -954,10 +781,220 @@ function InvestmentsSettingsTab() {
   }
   if (!state.data) return null;
   return (
-    <InvestmentsSettingsForm
-      initial={state.data}
-      onSaved={(updated) => state.setData(updated)}
-    />
+    <div className="space-y-6">
+      <InvestmentsLedgerActions
+        paused={report.data?.paused ?? false}
+        pausedReady={report.data !== null}
+        onMutated={report.reload}
+      />
+      <InvestmentsSettingsForm
+        initial={state.data}
+        onSaved={(updated) => state.setData(updated)}
+      />
+    </div>
+  );
+}
+
+/** Deposit/payout entry forms and the pause switch, moved out of the Report tab. */
+function InvestmentsLedgerActions({
+  paused,
+  pausedReady,
+  onMutated,
+}: {
+  paused: boolean;
+  pausedReady: boolean;
+  onMutated: () => void;
+}) {
+  const [pauseBusy, setPauseBusy] = useState(false);
+  const [depositForm, setDepositForm] = useState({ amount: "", vooPrice: "" });
+  const [depositBusy, setDepositBusy] = useState(false);
+  const [depositError, setDepositError] = useState<string | null>(null);
+  const [payoutForm, setPayoutForm] = useState({ amount: "" });
+  const [payoutBusy, setPayoutBusy] = useState(false);
+  const [payoutError, setPayoutError] = useState<string | null>(null);
+
+  async function togglePause(next: boolean) {
+    setPauseBusy(true);
+    try {
+      await api.put("/api/pause", { paused: next });
+      toast.success(next ? "New buys paused" : "Trading resumed");
+      onMutated();
+    } catch (err) {
+      toast.error(safeErrorMessage(err));
+    } finally {
+      setPauseBusy(false);
+    }
+  }
+
+  async function submitDeposit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const amount = validatePositiveAmount(depositForm.amount);
+    if (!amount) {
+      setDepositError("Enter a positive amount with up to 2 decimals.");
+      return;
+    }
+    const rawPrice = depositForm.vooPrice.trim();
+    if (rawPrice && !isPositiveDecimal(rawPrice, 4)) {
+      setDepositError("VOO price must be a positive decimal (up to 4 decimals).");
+      return;
+    }
+    setDepositBusy(true);
+    setDepositError(null);
+    try {
+      await api.post("/api/deposit", {
+        amount,
+        voo_price: rawPrice || null,
+      });
+      toast.success("Deposit recorded");
+      setDepositForm({ amount: "", vooPrice: "" });
+      onMutated();
+    } catch (err) {
+      setDepositError(safeErrorMessage(err));
+    } finally {
+      setDepositBusy(false);
+    }
+  }
+
+  async function submitPayout(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const amount = validatePositiveAmount(payoutForm.amount);
+    if (!amount) {
+      setPayoutError("Enter a positive amount with up to 2 decimals.");
+      return;
+    }
+    setPayoutBusy(true);
+    setPayoutError(null);
+    try {
+      await api.post("/api/payout", { amount });
+      toast.success("Payout recorded");
+      setPayoutForm({ amount: "" });
+      onMutated();
+    } catch (err) {
+      setPayoutError(safeErrorMessage(err));
+    } finally {
+      setPayoutBusy(false);
+    }
+  }
+
+  return (
+    <div className="grid gap-6 xl:grid-cols-2">
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <ArrowDownToLine className="size-4" />
+            Record deposit
+          </CardTitle>
+          <CardDescription>
+            Splits across engines using your saved split settings.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {depositError && (
+            <Alert variant="destructive" className="mb-4">
+              <AlertTitle>Deposit not recorded</AlertTitle>
+              <AlertDescription>{depositError}</AlertDescription>
+            </Alert>
+          )}
+          <form onSubmit={submitDeposit} className="grid gap-4 sm:grid-cols-2">
+            <Field label="Amount (USD)" htmlFor="deposit-amount">
+              <Input
+                id="deposit-amount"
+                inputMode="decimal"
+                placeholder="100.00"
+                value={depositForm.amount}
+                onChange={(event) =>
+                  setDepositForm((prev) => ({
+                    ...prev,
+                    amount: event.target.value,
+                  }))
+                }
+                disabled={depositBusy}
+              />
+            </Field>
+            <Field
+              label="VOO price (optional)"
+              htmlFor="deposit-voo-price"
+              hint="Leave blank to fetch the current price."
+            >
+              <Input
+                id="deposit-voo-price"
+                inputMode="decimal"
+                placeholder="e.g. 540.25"
+                value={depositForm.vooPrice}
+                onChange={(event) =>
+                  setDepositForm((prev) => ({
+                    ...prev,
+                    vooPrice: event.target.value,
+                  }))
+                }
+                disabled={depositBusy}
+              />
+            </Field>
+            <div className="sm:col-span-2">
+              <Button type="submit" disabled={depositBusy}>
+                {depositBusy ? "Recording…" : "Record deposit"}
+              </Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <ArrowUpFromLine className="size-4" />
+            Record payout
+          </CardTitle>
+          <CardDescription>
+            Payouts are limited to current safe-to-pocket funds.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-6">
+          {payoutError && (
+            <Alert variant="destructive" className="mb-4">
+              <AlertTitle>Payout not recorded</AlertTitle>
+              <AlertDescription>{payoutError}</AlertDescription>
+            </Alert>
+          )}
+          <form onSubmit={submitPayout} className="space-y-4">
+            <Field label="Amount (USD)" htmlFor="payout-amount">
+              <Input
+                id="payout-amount"
+                inputMode="decimal"
+                placeholder="25.00"
+                value={payoutForm.amount}
+                onChange={(event) =>
+                  setPayoutForm({ amount: event.target.value })
+                }
+                disabled={payoutBusy}
+              />
+            </Field>
+            <Button type="submit" variant="outline" disabled={payoutBusy}>
+              {payoutBusy ? "Recording…" : "Record payout"}
+            </Button>
+          </form>
+
+          <div className="flex items-center gap-2 border-t pt-4">
+            <div className="flex items-center gap-2">
+              {paused ? (
+                <Pause className="size-4 text-amber-600" />
+              ) : (
+                <Play className="size-4 text-emerald-600" />
+              )}
+              <Label htmlFor="pause-switch" className="text-sm">
+                Pause new buys
+              </Label>
+              <Switch
+                id="pause-switch"
+                checked={paused}
+                disabled={pauseBusy || !pausedReady}
+                onCheckedChange={(checked) => void togglePause(checked)}
+              />
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
   );
 }
 

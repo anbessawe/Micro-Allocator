@@ -116,80 +116,9 @@ function IncomesReportTab() {
     () => api.get<IncomeReport>(`/api/incomes/report?days=${days}`),
     [days],
   );
-  const categories = useAsyncData(
-    () => api.get<Category[]>("/api/tracker/categories"),
-    [],
-  );
-  const incomeCategories = (categories.data ?? []).filter(
-    (category) => category.is_income,
-  );
-  const categoryNames = incomeCategories.map((category) => category.name);
 
-  const [form, setForm] = useState({
-    date: todayIsoDate(),
-    description: "",
-    amount: "",
-    category: "",
-    subcategory: "",
-    notes: "",
-  });
-  const [formError, setFormError] = useState<string | null>(null);
-  const [formBusy, setFormBusy] = useState(false);
   const [busyIds, setBusyIds] = useState<number[]>([]);
   const [exportBusy, setExportBusy] = useState(false);
-
-  useEffect(() => {
-    if (form.category === "" && incomeCategories.length > 0) {
-      setForm((prev) => ({ ...prev, category: incomeCategories[0].name }));
-    }
-  }, [incomeCategories, form.category]);
-
-  async function submitIncome(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!form.description.trim()) {
-      setFormError("Description is required.");
-      return;
-    }
-    const amount = validatePositiveAmount(form.amount);
-    if (amount === null) {
-      setFormError("Amount must be positive with up to 2 decimals.");
-      return;
-    }
-    if (!form.category) {
-      setFormError("Select an income category.");
-      return;
-    }
-    if (!isIsoDateString(form.date)) {
-      setFormError("Enter a valid date.");
-      return;
-    }
-    setFormBusy(true);
-    setFormError(null);
-    try {
-      await api.post<Transaction>("/api/tracker/transactions", {
-        date: toIsoDateTime(form.date),
-        description: form.description.trim(),
-        amount,
-        category: form.category,
-        subcategory: form.subcategory.trim(),
-        notes: form.notes.trim(),
-        source: "Manual",
-      });
-      toast.success("Income recorded");
-      setForm((prev) => ({
-        ...prev,
-        description: "",
-        amount: "",
-        subcategory: "",
-        notes: "",
-      }));
-      report.reload();
-    } catch (err) {
-      setFormError(safeErrorMessage(err));
-    } finally {
-      setFormBusy(false);
-    }
-  }
 
   async function deleteIncome(id: number) {
     if (!window.confirm("Delete this income transaction?")) return;
@@ -306,141 +235,13 @@ function IncomesReportTab() {
             />
           </div>
 
-          <div className="grid gap-6 xl:grid-cols-[1.1fr_1fr]">
-            <Card>
-              <CardHeader>
-                <CardTitle>Add income</CardTitle>
-                <CardDescription>
-                  Record a one-time income transaction. Recurring income belongs
-                  in the schedules card below.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                {formError && (
-                  <Alert variant="destructive" className="mb-4">
-                    <AlertTitle>Could not add income</AlertTitle>
-                    <AlertDescription>{formError}</AlertDescription>
-                  </Alert>
-                )}
-                <form onSubmit={submitIncome} className="grid gap-4 sm:grid-cols-2">
-                  <Field label="Date" htmlFor="income-date">
-                    <Input
-                      id="income-date"
-                      type="date"
-                      value={form.date}
-                      onChange={(event) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          date: event.target.value,
-                        }))
-                      }
-                      disabled={formBusy}
-                    />
-                  </Field>
-                  <Field label="Amount (USD)" htmlFor="income-amount">
-                    <Input
-                      id="income-amount"
-                      inputMode="decimal"
-                      placeholder="5000.00"
-                      value={form.amount}
-                      onChange={(event) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          amount: event.target.value,
-                        }))
-                      }
-                      disabled={formBusy}
-                    />
-                  </Field>
-                  <Field
-                    label="Description"
-                    htmlFor="income-description"
-                    className="sm:col-span-2"
-                  >
-                    <Input
-                      id="income-description"
-                      placeholder="Salary"
-                      value={form.description}
-                      onChange={(event) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          description: event.target.value,
-                        }))
-                      }
-                      disabled={formBusy}
-                    />
-                  </Field>
-                  <Field label="Category" htmlFor="income-category">
-                    <Select
-                      value={form.category}
-                      onValueChange={(value) =>
-                        setForm((prev) => ({ ...prev, category: value }))
-                      }
-                      disabled={formBusy || categoryNames.length === 0}
-                    >
-                      <SelectTrigger id="income-category">
-                        <SelectValue placeholder="Select category" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {categoryNames.map((name) => (
-                          <SelectItem key={name} value={name}>
-                            {name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                  <Field label="Subcategory (optional)" htmlFor="income-subcategory">
-                    <Input
-                      id="income-subcategory"
-                      value={form.subcategory}
-                      onChange={(event) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          subcategory: event.target.value,
-                        }))
-                      }
-                      disabled={formBusy}
-                    />
-                  </Field>
-                  <Field
-                    label="Notes (optional)"
-                    htmlFor="income-notes"
-                    className="sm:col-span-2"
-                  >
-                    <Textarea
-                      id="income-notes"
-                      rows={2}
-                      value={form.notes}
-                      onChange={(event) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          notes: event.target.value,
-                        }))
-                      }
-                      disabled={formBusy}
-                    />
-                  </Field>
-                  <div className="sm:col-span-2">
-                    <Button
-                      type="submit"
-                      disabled={formBusy || categoryNames.length === 0}
-                    >
-                      {formBusy ? "Recording…" : "Add income"}
-                    </Button>
-                  </div>
-                </form>
-              </CardContent>
-            </Card>
-
-            <CategoryBreakdownCard
-              title="Income by category"
-              description="Share of total recorded income in the selected period."
-              amounts={data.income_by_category}
-              percentages={data.income_percentages}
-              emptyMessage="No income recorded in this period."
-            />
-          </div>
+          <CategoryBreakdownCard
+            title="Income by category"
+            description="Share of total recorded income in the selected period."
+            amounts={data.income_by_category}
+            percentages={data.income_percentages}
+            emptyMessage="No income recorded in this period."
+          />
 
           <Card>
             <CardHeader>
@@ -487,12 +288,6 @@ function IncomesReportTab() {
           </Card>
         </>
       )}
-
-      <RecurringSchedulesCard
-        kind="income"
-        categoryOptions={categoryNames}
-        onChanged={report.reload}
-      />
     </div>
   );
 }
@@ -666,7 +461,7 @@ function IncomesForecastContent({
           exist, they drive monthly amounts (with growth applied) and take
           precedence over the recurring monthly override and history average.
           Scenario edits are temporary until saved; saved schedules are managed
-          in the Report tab.
+          in the Settings tab.
         </AlertDescription>
       </Alert>
 
@@ -884,6 +679,78 @@ function IncomesSettingsTab() {
     () => api.get<IncomesSettings>("/api/incomes/settings"),
     [],
   );
+  const categories = useAsyncData(
+    () => api.get<Category[]>("/api/tracker/categories"),
+    [],
+  );
+  const incomeCategories = (categories.data ?? []).filter(
+    (category) => category.is_income,
+  );
+  const categoryNames = incomeCategories.map((category) => category.name);
+
+  const [form, setForm] = useState({
+    date: todayIsoDate(),
+    description: "",
+    amount: "",
+    category: "",
+    subcategory: "",
+    notes: "",
+  });
+  const [formError, setFormError] = useState<string | null>(null);
+  const [formBusy, setFormBusy] = useState(false);
+
+  useEffect(() => {
+    if (form.category === "" && incomeCategories.length > 0) {
+      setForm((prev) => ({ ...prev, category: incomeCategories[0].name }));
+    }
+  }, [incomeCategories, form.category]);
+
+  async function submitIncome(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!form.description.trim()) {
+      setFormError("Description is required.");
+      return;
+    }
+    const amount = validatePositiveAmount(form.amount);
+    if (amount === null) {
+      setFormError("Amount must be positive with up to 2 decimals.");
+      return;
+    }
+    if (!form.category) {
+      setFormError("Select an income category.");
+      return;
+    }
+    if (!isIsoDateString(form.date)) {
+      setFormError("Enter a valid date.");
+      return;
+    }
+    setFormBusy(true);
+    setFormError(null);
+    try {
+      await api.post<Transaction>("/api/tracker/transactions", {
+        date: toIsoDateTime(form.date),
+        description: form.description.trim(),
+        amount,
+        category: form.category,
+        subcategory: form.subcategory.trim(),
+        notes: form.notes.trim(),
+        source: "Manual",
+      });
+      toast.success("Income recorded");
+      setForm((prev) => ({
+        ...prev,
+        description: "",
+        amount: "",
+        subcategory: "",
+        notes: "",
+      }));
+    } catch (err) {
+      setFormError(safeErrorMessage(err));
+    } finally {
+      setFormBusy(false);
+    }
+  }
+
   if (state.loading && !state.data) {
     return <LoadingState label="Loading income settings…" />;
   }
@@ -892,10 +759,140 @@ function IncomesSettingsTab() {
   }
   if (!state.data) return null;
   return (
-    <IncomesSettingsForm
-      initial={state.data}
-      onSaved={(updated) => state.setData(updated)}
-    />
+    <div className="space-y-6">
+      <Card>
+        <CardHeader>
+          <CardTitle>Add income</CardTitle>
+          <CardDescription>
+            Record a one-time income transaction. Recurring income belongs in
+            the schedules card below.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {formError && (
+            <Alert variant="destructive" className="mb-4">
+              <AlertTitle>Could not add income</AlertTitle>
+              <AlertDescription>{formError}</AlertDescription>
+            </Alert>
+          )}
+          <form onSubmit={submitIncome} className="grid gap-4 sm:grid-cols-2">
+            <Field label="Date" htmlFor="income-date">
+              <Input
+                id="income-date"
+                type="date"
+                value={form.date}
+                onChange={(event) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    date: event.target.value,
+                  }))
+                }
+                disabled={formBusy}
+              />
+            </Field>
+            <Field label="Amount (USD)" htmlFor="income-amount">
+              <Input
+                id="income-amount"
+                inputMode="decimal"
+                placeholder="5000.00"
+                value={form.amount}
+                onChange={(event) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    amount: event.target.value,
+                  }))
+                }
+                disabled={formBusy}
+              />
+            </Field>
+            <Field
+              label="Description"
+              htmlFor="income-description"
+              className="sm:col-span-2"
+            >
+              <Input
+                id="income-description"
+                placeholder="Salary"
+                value={form.description}
+                onChange={(event) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    description: event.target.value,
+                  }))
+                }
+                disabled={formBusy}
+              />
+            </Field>
+            <Field label="Category" htmlFor="income-category">
+              <Select
+                value={form.category}
+                onValueChange={(value) =>
+                  setForm((prev) => ({ ...prev, category: value }))
+                }
+                disabled={formBusy || categoryNames.length === 0}
+              >
+                <SelectTrigger id="income-category">
+                  <SelectValue placeholder="Select category" />
+                </SelectTrigger>
+                <SelectContent>
+                  {categoryNames.map((name) => (
+                    <SelectItem key={name} value={name}>
+                      {name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field label="Subcategory (optional)" htmlFor="income-subcategory">
+              <Input
+                id="income-subcategory"
+                value={form.subcategory}
+                onChange={(event) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    subcategory: event.target.value,
+                  }))
+                }
+                disabled={formBusy}
+              />
+            </Field>
+            <Field
+              label="Notes (optional)"
+              htmlFor="income-notes"
+              className="sm:col-span-2"
+            >
+              <Textarea
+                id="income-notes"
+                rows={2}
+                value={form.notes}
+                onChange={(event) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    notes: event.target.value,
+                  }))
+                }
+                disabled={formBusy}
+              />
+            </Field>
+            <div className="sm:col-span-2">
+              <Button type="submit" disabled={formBusy || categoryNames.length === 0}>
+                {formBusy ? "Recording…" : "Add income"}
+              </Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+
+      <RecurringSchedulesCard
+        kind="income"
+        categoryOptions={categoryNames}
+      />
+
+      <IncomesSettingsForm
+        initial={state.data}
+        onSaved={(updated) => state.setData(updated)}
+      />
+    </div>
   );
 }
 
@@ -960,9 +957,9 @@ function IncomesSettingsForm({
         <AlertTitle>Income forecast assumptions</AlertTitle>
         <AlertDescription>
           Saved values drive income forecasts and combined Overall projections.
-          Recurring schedules are managed in the Incomes Report tab; when any
-          schedule exists it takes precedence over the recurring monthly
-          override.
+          Recurring schedules are managed in the Incomes Schedules card above;
+          when any schedule exists it takes precedence over the recurring
+          monthly override.
         </AlertDescription>
       </Alert>
 
