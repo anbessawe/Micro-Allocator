@@ -416,11 +416,17 @@ class _SQLAlchemyCursor:
         # "INSERT INTO t (cols) VALUES (...) ON CONFLICT DO ..." is the
         # equivalent rewrite and is valid on both dialects.
         if self._dialect == "postgresql":
+            is_upsert = "INSERT OR REPLACE" in sql or "INSERT OR IGNORE" in sql
             statement = statement.replace("INSERT OR REPLACE", "INSERT")
             statement = statement.replace("INSERT OR IGNORE", "INSERT")
-            # Attach the conflict clause before the trailing whitespace.
-            conflict = "ON CONFLICT DO UPDATE" if "OR REPLACE" in sql else "ON CONFLICT DO NOTHING"
-            statement = statement.rstrip() + " " + conflict
+            if is_upsert:
+                # Attach the conflict clause at the end of the statement.
+                conflict = (
+                    "ON CONFLICT DO UPDATE"
+                    if "INSERT OR REPLACE" in sql
+                    else "ON CONFLICT DO NOTHING"
+                )
+                statement = statement.rstrip() + " " + conflict
         # Convert sqlite3-style ? placeholders to named :p{n} binds, which
         # SQLAlchemy accepts on every backend.
         counter = {"n": -1}
