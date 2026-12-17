@@ -422,16 +422,18 @@ class _SQLAlchemyCursor:
             statement = statement.replace("INSERT OR IGNORE", "INSERT")
             if is_upsert:
                 # Attach the conflict clause at the end of the statement.
-                # PostgreSQL requires a SET list after DO UPDATE; the only
-                # INSERT OR REPLACE call site (positions in core/ledger.py)
-                # rewrites every non-key column with excluded.*.
-                conflict = (
-                    "ON CONFLICT DO UPDATE SET "
-                    "shares = excluded.shares, basis = excluded.basis, "
-                    "stop_price = excluded.stop_price"
-                    if is_replace
-                    else "ON CONFLICT DO NOTHING"
-                )
+                # PostgreSQL requires an explicit conflict target and a SET
+                # list after DO UPDATE; the only INSERT OR REPLACE call site
+                # (positions in core/ledger.py) rewrites every non-key
+                # column with excluded.*.
+                if is_replace:
+                    conflict = (
+                        "ON CONFLICT (ticker, engine) DO UPDATE SET "
+                        "shares = excluded.shares, basis = excluded.basis, "
+                        "stop_price = excluded.stop_price"
+                    )
+                else:
+                    conflict = "ON CONFLICT DO NOTHING"
                 statement = statement.rstrip() + " " + conflict
         # Convert sqlite3-style ? placeholders to named :p{n} binds, which
         # SQLAlchemy accepts on every backend.
