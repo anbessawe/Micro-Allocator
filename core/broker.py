@@ -84,7 +84,7 @@ class AlpacaBroker:
         # Account activities live on TradingClient in older alpaca-py versions
         # and on BrokerClient in newer ones; pick whichever the install has.
         self.broker_client = (
-            BrokerClient(api_key, secret_key, sandbox=self.is_paper)
+            BrokerClient(api_key, secret_key, sandbox=self.is_paper, api_version="v2")
             if BrokerClient is not None
             else None
         )
@@ -100,17 +100,18 @@ class AlpacaBroker:
             else "https://api.alpaca.markets"
         )
 
-    def _activities_source(self) -> Optional[Any]:
-        """Return the SDK client exposing get_account_activities, if any."""
+    def _sync_activities_sources(self) -> List[Any]:
+        """SDK clients exposing get_account_activities, best source first."""
+        sources: List[Any] = []
         for client in (self.trading_client, self.broker_client):
             if client is not None and hasattr(client, "get_account_activities"):
-                return client
-        return None
+                sources.append(client)
+        return sources
 
     def _sync_activities_http(self, today_iso: str) -> List[Any]:
         """
-        Raw-HTTP fallback for alpaca-py versions without an activities client
-        (GET /v2/account/activities on the trading API). Uses urllib so
+        Raw-HTTP fallback for alpaca-py versions without a working activities
+        client (GET /v2/account/activities on the trading API). Uses urllib so
         ``core/`` keeps its no-third-party-HTTP air-gap.
         """
         import json
@@ -134,20 +135,31 @@ class AlpacaBroker:
         Sync CSD (deposits), CSW (payouts) and DIV (dividends) from the Alpaca
         Account Activities API into the local ledger.
 
-        Returns the number of activities recorded. Failures are swallowed with a
-        warning so a broker hiccup never corrupts the local ledger.
+        Tries each SDK activities source in turn, then the raw-HTTP fallback,
+        so a version where one surface rejects the credentials (e.g. the
+        broker SDK rejecting paper trading keys) still syncs. Failures are
+        swallowed with a warning so a broker hiccup never corrupts the local
+        ledger.
         """
-        source = self._activities_source()
-        try:
-            if source is not None and GetAccountActivitiesRequest is not None:
-                request = GetAccountActivitiesRequest(
-                    activity_types=["CSD", "CSW", "DIV"], date=today_iso
-                )
-                activities = source.get_account_activities(request)
-            else:
+        activities: Optional[List[Any]] = None
+        errors: List[str] = []
+        if GetAccountActivitiesRequest is not None:
+            for source in self._sync_activities_sources():
+                try:
+                    request = GetAccountActivitiesRequest(
+                        activity_types=["CSD", "CSW", "DIV"], date=today_iso
+                    )
+                    activities = source.get_account_activities(request)
+                    break
+                except Exception as exc:
+                    errors.append(f"{type(source).__name__}: {exc}")
+        if activities is None:
+            try:
                 activities = self._sync_activities_http(today_iso)
-        except Exception as exc:
-            print(f"Warning: failed to fetch account activities: {exc}")
+            except Exception as exc:
+                errors.append(f"http: {exc}")
+        if activities is None:
+            print(f"Warning: failed to fetch account activities: {'; '.join(errors)}")
             return 0
 
         recorded = 0
