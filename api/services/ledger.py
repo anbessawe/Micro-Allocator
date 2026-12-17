@@ -683,17 +683,22 @@ SIMULATED_PRICES: Mapping[str, Decimal] = {
 }
 
 
-def _has_alpaca_keys() -> bool:
+def _has_alpaca_keys(cfg: Optional[Mapping[str, Any]] = None) -> bool:
+    """True when Alpaca credentials exist in the env or the runtime config."""
     import os
 
-    return bool(os.getenv("ALPACA_API_KEY") and os.getenv("ALPACA_SECRET_KEY"))
+    if os.getenv("ALPACA_API_KEY") and os.getenv("ALPACA_SECRET_KEY"):
+        return True
+    if cfg is not None:
+        return bool(cfg.get("alpaca_api_key") and cfg.get("alpaca_secret_key"))
+    return False
 
 
 def _broker_cfg(cfg: Mapping[str, Any], mode: str) -> Dict[str, Any]:
     """Build the broker config dict, injecting simulated prices when offline."""
     broker_cfg: Dict[str, Any] = dict(cfg)
     broker_cfg["trading_mode"] = mode
-    if mode != "live" and not _has_alpaca_keys():
+    if mode != "live" and not _has_alpaca_keys(cfg):
         broker_cfg["prices"] = dict(SIMULATED_PRICES)
     return broker_cfg
 

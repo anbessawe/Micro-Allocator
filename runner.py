@@ -52,9 +52,11 @@ SIMULATED_PRICES = {
 }
 
 
-def _has_alpaca_keys() -> bool:
-    """True when both Alpaca credentials are present in the environment."""
-    return bool(os.getenv("ALPACA_API_KEY") and os.getenv("ALPACA_SECRET_KEY"))
+def _has_alpaca_keys(cfg: dict) -> bool:
+    """True when Alpaca credentials are in the environment or app settings."""
+    if os.getenv("ALPACA_API_KEY") and os.getenv("ALPACA_SECRET_KEY"):
+        return True
+    return bool(cfg.get("alpaca_api_key") and cfg.get("alpaca_secret_key"))
 
 
 def _parse_decimal(raw: str, name: str) -> Decimal:
@@ -128,7 +130,7 @@ def _apply_simulated_prices(cfg: dict, mode: str) -> None:
     credentials, mirroring the API's simulated price map so the engine and
     dashboard never value positions at an arbitrary flat 100.00.
     """
-    if mode == "live" or _has_alpaca_keys():
+    if mode == "live" or _has_alpaca_keys(cfg):
         return
     broker_prices = dict(cfg.get("prices") or {})
     for ticker, price in SIMULATED_PRICES.items():
@@ -237,6 +239,15 @@ def main() -> int:
     args = parser.parse_args()
 
     cfg = load_config(args.config)
+    # Let the runner see the API's Alpaca credentials (normally exported as
+    # env vars, but config-file keys keep --use-app-db runs consistent).
+    if args.use_app_db:
+        from api.config import get_settings
+
+        app_settings = get_settings()
+        cfg.setdefault("alpaca_api_key", app_settings.alpaca_api_key)
+        cfg.setdefault("alpaca_secret_key", app_settings.alpaca_secret_key)
+        os.environ.setdefault("ALPACA_PAPER", str(app_settings.alpaca_paper).lower())
     db, commit = _open_db(args.use_app_db)
 
     try:

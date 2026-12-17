@@ -44,6 +44,8 @@ def _runtime_config(db: Session) -> dict:
             detail=f"Invalid configuration: {exc}",
         ) from exc
     cfg["_paper_mode"] = "true" if settings.alpaca_paper else "false"
+    cfg["alpaca_api_key"] = settings.alpaca_api_key
+    cfg["alpaca_secret_key"] = settings.alpaca_secret_key
     return sections_service.effective_investment_config(db, cfg)
 
 

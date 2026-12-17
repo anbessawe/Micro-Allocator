@@ -384,9 +384,17 @@ def get_broker(cfg: Optional[Dict[str, Any]] = None) -> Any:
     if mode == "off":
         return SimulationBroker(prices=cfg.get("prices", {}))
     paper_mode = mode != "live" and os.getenv("ALPACA_PAPER", "true").lower() == "true"
-    have_keys = bool(os.getenv("ALPACA_API_KEY") and os.getenv("ALPACA_SECRET_KEY"))
+    have_keys = bool(
+        (os.getenv("ALPACA_API_KEY") and os.getenv("ALPACA_SECRET_KEY"))
+        or (cfg.get("alpaca_api_key") and cfg.get("alpaca_secret_key"))
+    )
 
     if ALPACA_AVAILABLE and have_keys:
+        if not (os.getenv("ALPACA_API_KEY") and os.getenv("ALPACA_SECRET_KEY")):
+            # Seed the environment from an explicit config so the Alpaca
+            # constructor (which reads os.environ) can use API-supplied keys.
+            os.environ.setdefault("ALPACA_API_KEY", str(cfg["alpaca_api_key"]))
+            os.environ.setdefault("ALPACA_SECRET_KEY", str(cfg["alpaca_secret_key"]))
         broker = AlpacaBroker()
         if mode == "live" and broker.is_paper:
             # Force a live trading client even when ALPACA_PAPER is true.
