@@ -36,13 +36,18 @@ services:
     ports:
       - "8000:8000"
 
-  # Runs the deterministic runner every day at 09:35 America/New_York.
+  # Runs the deterministic runner every day at 09:35 America/New_York against
+  # the API's PostgreSQL ledger (--use-app-db), honoring the persisted
+  # kv_state.trading_mode (paper/live/off).
   scheduler:
     build: .
     image: micro-allocator:${IMAGE_TAG:-latest}
     restart: unless-stopped
     env_file:
       - .env
+    depends_on:
+      postgres:
+        condition: service_healthy
     volumes:
       - ./data:/app/data
       - ./exports:/app/exports
@@ -50,12 +55,13 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
+      - DATABASE_URL=postgresql+psycopg://${POSTGRES_USER:-micro_allocator}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-micro_allocator}
       - ALPACA_PAPER=${ALPACA_PAPER:-true}
       - OLLAMA_HOST=http://host.docker.internal:11434
       - TZ=America/New_York
     command: >
       bash -c "
-        echo '35 9 * * * cd /app && python runner.py >> /app/exports/runner.log 2>&1' | crontab - &&
+        echo '35 9 * * * cd /app && python runner.py --use-app-db >> /app/exports/runner.log 2>&1' | crontab - &&
         cron -f
       "
 

@@ -4,6 +4,15 @@ Database interface for the micro-allocator application.
 This module provides a SQLite-based database interface with strict Decimal
 serialization and explicit error handling. It automatically selects between
 paper and live ledgers based on the ALPACA_PAPER environment variable.
+
+``SQLAlchemyVaultDB`` exposes the same VaultDB surface on top of the API's
+SQLAlchemy engine/session (PostgreSQL in production), so the deterministic
+engine loop and the CLI runner can operate on the same ledger the web app
+reads — including the persisted ``trading_mode`` in ``kv_state``.
+
+NOTE: ``core/`` must never import ``ai``, ``ollama``, ``httpx``, ``requests``
+or ``edgar``; the SQLAlchemy adapter imports only ``sqlalchemy`` and lazily
+imports the API ORM models.
 """
 
 from __future__ import annotations
@@ -14,6 +23,8 @@ from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
+
+from sqlalchemy import text
 
 
 CENT = Decimal("0.01")
@@ -356,6 +367,268 @@ class VaultDB:
                 "shares": _parse_decimal(row[6], "ledger.shares"),
                 "pnl": _parse_money(row[7], "ledger.pnl"),
                 "ref_id": str(row[8] or ""),
+            }
+            for row in rows
+        ]
+
+
+def _sql_string(value: object) -> str:
+    """Coerce a Decimal into its plain TEXT representation."""
+    return format(value, "f") if isinstance(value, Decimal) else str(value)
+
+
+class _SQLAlchemyCursor:
+    """
+    PEP 249-style cursor over a SQLAlchemy connection.
+
+    The shared ledger SQL (core/ledger.py, ops/scorecard.py) was written for
+    sqlite3's DB-API, using ``?`` placeholders. This cursor adapts them for
+    any SQLAlchemy backend (``%s`` on PostgreSQL) so the deterministic engine
+    loop and scorecard run unchanged against the API database.
+    """
+
+    def __init__(self, connection: Any) -> None:
+        self._connection = connection
+        self._result: Any = None
+
+    @staticmethod
+    def _normalize(sql: str, params: Any) -> tuple:
+        if not isinstance(sql, str):
+            raise TypeError("sql must be a string")
+        if params is None:
+            args: tuple = ()
+        elif isinstance(params, dict):
+            args = params
+        elif isinstance(params, (list, tuple)):
+            args = tuple(params)
+        else:
+            raise TypeError(f"params must be a sequence or mapping, got {type(params)!r}")
+        return sql, args
+
+    def execute(self, sql: str, params: Any = ()) -> "_SQLAlchemyCursor":
+        import re
+
+        statement, args = self._normalize(sql, params)
+        # Convert sqlite3-style ? placeholders to named :p{n} binds, which
+        # SQLAlchemy accepts on every backend.
+        counter = {"n": -1}
+
+        def _sub(_m: re.Match) -> str:
+            counter["n"] += 1
+            return f":p{counter['n']}"
+
+        statement = re.sub(r"\?", _sub, statement)
+        if isinstance(args, dict):
+            bind: Any = dict(args)
+        elif args:
+            bind = {f"p{i}": value for i, value in enumerate(args)}
+        else:
+            bind = {}
+        self._result = self._connection.execute(text(statement), bind)
+        return self
+
+    def fetchall(self) -> list:
+        return list(self._result.all())
+
+    def fetchone(self) -> Optional[tuple]:
+        return self._result.first()
+
+    def close(self) -> None:
+        pass
+
+
+class SQLAlchemyVaultDB:
+    """
+    VaultDB-compatible adapter over the API's SQLAlchemy engine/session.
+
+    Exposes the same public surface as :class:`VaultDB` (get_state, set_state,
+    has_ref, register_ref, get_engine_cash, get_position(s), get_held_tickers,
+    get_wash_locks, get_recent_ledger, transaction) but is backed by the
+    shared ORM session, so trades recorded through this adapter land in the
+    same PostgreSQL (or SQLite) ledger the web app displays. All money is
+    Decimal; the ORM column types handle serialization.
+    """
+
+    def __init__(self, session: Any) -> None:
+        if session is None:
+            raise ValueError("session must be a SQLAlchemy Session")
+        self.session = session
+
+    def _get_connection(self) -> _SQLAlchemyCursor:
+        """
+        DB-API-style cursor over the session connection.
+
+        Raw SQL callers (core/ledger.py, ops/scorecard.py) use ``?``
+        placeholders and tuple params; the cursor adapts them per backend.
+        """
+        return _SQLAlchemyCursor(self.session.connection())
+
+    @contextmanager
+    def transaction(self) -> Iterator[_SQLAlchemyCursor]:
+        """Atomic write transaction; a mid-way failure rolls back cleanly."""
+        cursor = self._get_connection()
+        try:
+            yield cursor
+            self.session.flush()
+        except Exception:
+            self.session.rollback()
+            raise
+
+    def commit(self) -> None:
+        """Persist pending changes (SQLite adapter autocommits instead)."""
+        self.session.flush()
+        self.session.commit()
+
+    def close(self) -> None:
+        """No-op: the owning session controls the connection lifetime."""
+
+    def get_state(self, key: str) -> str:
+        from api.models import KVState
+
+        row = self.session.get(KVState, key)
+        return str(row.value) if row is not None and row.value is not None else ""
+
+    def set_state(self, key: str, val: str) -> None:
+        from api.models import KVState
+
+        if not isinstance(key, str) or not key:
+            raise ValueError("state key must be a non-empty string")
+        row = self.session.get(KVState, key)
+        if row is None:
+            self.session.add(KVState(key=key, value=str(val)))
+        else:
+            row.value = str(val)
+        self.session.flush()
+
+    def has_ref(self, ref_id: str) -> bool:
+        from api.models import RefRegistry
+
+        if not isinstance(ref_id, str) or not ref_id:
+            raise ValueError("ref_id must be a non-empty string")
+        return self.session.get(RefRegistry, ref_id) is not None
+
+    def register_ref(
+        self, conn: Any, ref_id: str, ts: str
+    ) -> None:
+        """Register an idempotency key; raises on duplicates."""
+        from api.models import RefRegistry
+
+        self.session.add(RefRegistry(ref_id=ref_id, ts=str(ts)))
+        self.session.flush()
+
+    def get_engine_cash(self, engine: str) -> Decimal:
+        """
+        Total cash balance for an engine: DEPOSIT/DIVIDEND/SELL minus
+        BUY/PAYOUT, summed in Python so money never passes through SQL
+        aggregation (which would coerce to float).
+        """
+        from api.models import LedgerEntry
+
+        if not isinstance(engine, str) or not engine:
+            raise ValueError("engine must be a non-empty string")
+        rows = self.session.query(LedgerEntry.engine, LedgerEntry.kind, LedgerEntry.usd).filter(
+            LedgerEntry.engine == engine,
+            LedgerEntry.kind.in_(("DEPOSIT", "DIVIDEND", "SELL", "BUY", "PAYOUT")),
+        ).all()
+        total = Decimal("0.00")
+        for _engine, kind, usd in rows:
+            amount = _parse_decimal(usd, "ledger.usd")
+            if kind in ("DEPOSIT", "DIVIDEND", "SELL"):
+                total += amount
+            else:
+                total -= amount
+        return total.quantize(CENT, rounding=ROUND_HALF_UP)
+
+    def get_position(self, ticker: str, engine: str) -> Optional[Dict[str, Any]]:
+        from api.models import Position
+
+        if not isinstance(ticker, str) or not ticker:
+            raise ValueError("ticker must be a non-empty string")
+        if not isinstance(engine, str) or not engine:
+            raise ValueError("engine must be a non-empty string")
+        position = self.session.get(Position, (ticker, engine))
+        if position is None:
+            return None
+        return self._row_to_position(
+            (position.ticker, position.engine, position.shares, position.basis, position.stop_price)
+        )
+
+    def get_positions(self) -> List[Dict[str, Any]]:
+        from api.models import Position
+
+        rows = (
+            self.session.query(Position)
+            .order_by(Position.engine, Position.ticker)
+            .all()
+        )
+        return [
+            self._row_to_position(
+                (row.ticker, row.engine, row.shares, row.basis, row.stop_price)
+            )
+            for row in rows
+        ]
+
+    @staticmethod
+    def _row_to_position(row: Any) -> Dict[str, Any]:
+        raw_stop = row[4]
+        return {
+            "ticker": str(row[0]),
+            "engine": str(row[1]),
+            "shares": _parse_decimal(row[2], "positions.shares"),
+            "basis": _parse_money(row[3], "positions.basis"),
+            "stop_price": (
+                _parse_decimal(raw_stop, "positions.stop_price")
+                if raw_stop not in (None, "")
+                else None
+            ),
+        }
+
+    def get_held_tickers(self) -> List[str]:
+        from api.models import Position
+
+        from sqlalchemy import select
+
+        rows = self.session.execute(
+            select(Position.ticker).distinct().order_by(Position.ticker)
+        ).all()
+        return [str(row[0]) for row in rows if row[0]]
+
+    def get_wash_locks(self) -> List[Dict[str, str]]:
+        from api.models import WashLock
+
+        rows = (
+            self.session.query(WashLock)
+            .order_by(WashLock.unlock_date, WashLock.ticker)
+            .all()
+        )
+        return [
+            {"ticker": str(row.ticker), "unlock_date": str(row.unlock_date)}
+            for row in rows
+        ]
+
+    def get_recent_ledger(self, limit: int = 20) -> List[Dict[str, Any]]:
+        from api.models import LedgerEntry
+
+        if not isinstance(limit, int) or limit <= 0:
+            raise ValueError("limit must be a positive integer")
+        capped_limit = min(limit, 500)
+        rows = (
+            self.session.query(LedgerEntry)
+            .order_by(LedgerEntry.id.desc())
+            .limit(capped_limit)
+            .all()
+        )
+        return [
+            {
+                "id": int(row.id),
+                "ts": str(row.ts or ""),
+                "kind": str(row.kind or ""),
+                "ticker": str(row.ticker or ""),
+                "engine": str(row.engine or ""),
+                "usd": _parse_money(row.usd, "ledger.usd"),
+                "shares": _parse_decimal(row.shares, "ledger.shares"),
+                "pnl": _parse_money(row.pnl, "ledger.pnl"),
+                "ref_id": str(row.ref_id or ""),
             }
             for row in rows
         ]

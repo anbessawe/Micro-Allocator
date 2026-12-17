@@ -6,6 +6,12 @@ Modes:
   * normal operation (default): sync activities, allocate, run radar, scorecard.
   * --simulate-deposit AMOUNT: record a simulated deposit.
   * --replay DATE: apply recorded events from fixtures/DATE.json.
+
+Backends:
+  * SQLite (default): the paper/live ledger files used by the engine tests.
+  * --use-app-db: the API's database (PostgreSQL in production), honoring the
+    persisted ``kv_state.trading_mode`` (paper/live/off) so the scheduled
+    runner trades on — and writes to — the same ledger the web app displays.
 """
 
 import argparse
@@ -18,8 +24,8 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core.db import VaultDB
 from core.broker import get_broker
+from core.db import VaultDB
 from core.ledger import (
     record_deposit,
     record_buy,
@@ -30,9 +36,25 @@ from core.ledger import (
 from engines.allocation import run_shield_and_core
 from engines.sec_radar import run_radar
 from ops.config import load_config
-from ops.scorecard import build_scorecard
 from ops.notify import send_email
+from ops.scorecard import build_scorecard
 from ai.gate import ask_risk_gate
+
+
+TRADING_MODES = ("paper", "live", "off")
+
+# Deterministic fallback prices (must mirror api.services.ledger).
+SIMULATED_PRICES = {
+    "VOO": Decimal("540.00"),
+    "QQQ": Decimal("480.00"),
+    "SPY": Decimal("580.00"),
+    "SGOV": Decimal("100.50"),
+}
+
+
+def _has_alpaca_keys() -> bool:
+    """True when both Alpaca credentials are present in the environment."""
+    return bool(os.getenv("ALPACA_API_KEY") and os.getenv("ALPACA_SECRET_KEY"))
 
 
 def _parse_decimal(raw: str, name: str) -> Decimal:
@@ -43,6 +65,75 @@ def _parse_decimal(raw: str, name: str) -> Decimal:
     if not value.is_finite():
         raise argparse.ArgumentTypeError(f"{name} must be finite")
     return value
+
+
+def _make_gate_fn(cfg: dict):
+    """Build the AI risk-gate callback from config (fail-safe VETO)."""
+
+    def gate_fn(context_type: str, summary: str):
+        return ask_risk_gate(
+            context_type,
+            summary,
+            model=cfg.get("ollama_model", "qwen3-coder:30b"),
+            timeout=float(cfg.get("ollama_timeout", 10.0)),
+        )
+
+    return gate_fn
+
+
+def _open_db(use_postgres: bool):
+    """
+    Open the ledger database the runner should operate on.
+
+    Returns ``(db, commit)`` where ``commit`` finalizes a run. ``db`` is a
+    ``SQLAlchemyVaultDB`` over the API's session when ``use_postgres`` is set,
+    otherwise a SQLite ``VaultDB`` (paper/live ledger files).
+    """
+    if use_postgres:
+        from api.database import SessionLocal, init_db
+        from api.models import KVState  # register ORM models
+        from core.db import SQLAlchemyVaultDB
+
+        init_db()  # create tables + seed defaults; safe to re-run
+        session = SessionLocal()
+        # Ensure the trading_mode key exists so the runner honors the mode
+        # even on a database that predates the seeding.
+        if session.get(KVState, "trading_mode") is None:
+            session.add(KVState(key="trading_mode", value="paper"))
+            session.commit()
+        return SQLAlchemyVaultDB(session), session.commit
+
+    db = VaultDB(None)
+    return db, db.close
+
+
+def _resolve_mode(db, cfg: dict) -> str:
+    """
+    Resolve the persisted trading mode and stamp it into the broker config.
+
+    ``off`` skips trading entirely; ``live`` without Alpaca credentials is a
+    hard error. The mode always overrides ``ALPACA_PAPER`` so the UI toggle
+    is the single source of truth for the scheduled runner.
+    """
+    mode = str(db.get_state("trading_mode") or "paper").strip().lower()
+    if mode not in TRADING_MODES:
+        mode = "paper"
+    cfg["trading_mode"] = mode
+    return mode
+
+
+def _apply_simulated_prices(cfg: dict, mode: str) -> None:
+    """
+    Seed deterministic fallback prices for paper/off mode without Alpaca
+    credentials, mirroring the API's simulated price map so the engine and
+    dashboard never value positions at an arbitrary flat 100.00.
+    """
+    if mode == "live" or _has_alpaca_keys():
+        return
+    broker_prices = dict(cfg.get("prices") or {})
+    for ticker, price in SIMULATED_PRICES.items():
+        broker_prices.setdefault(ticker, price)
+    cfg["prices"] = broker_prices
 
 
 def _resolve_prices(db: VaultDB, broker, tickers) -> dict:
@@ -56,10 +147,9 @@ def _resolve_prices(db: VaultDB, broker, tickers) -> dict:
     return prices
 
 
-def _held_tickers(db: VaultDB):
-    conn = db._get_connection()
-    rows = conn.execute("SELECT DISTINCT ticker FROM positions").fetchall()
-    return [row[0] for row in rows if row[0]]
+def _held_tickers(db) -> list:
+    """Distinct tickers with an open tracked position (engine-agnostic)."""
+    return db.get_held_tickers()
 
 
 def _run_replay(db: VaultDB, cfg: dict, replay_date: str) -> int:
@@ -135,10 +225,31 @@ def main() -> int:
     parser.add_argument("--voo-price", type=str, help="VOO price to use for a simulated deposit")
     parser.add_argument("--replay", type=str, help="Replay fixtures for a date (YYYY-MM-DD)")
     parser.add_argument("--config", type=str, default="config.yaml", help="Path to config YAML")
+    parser.add_argument(
+        "--use-app-db",
+        action="store_true",
+        help=(
+            "Operate on the API's database (PostgreSQL via DATABASE_URL) instead "
+            "of the SQLite paper/live ledger files, and honor the persisted "
+            "kv_state.trading_mode (paper/live/off)."
+        ),
+    )
     args = parser.parse_args()
 
     cfg = load_config(args.config)
-    db = VaultDB(None)
+    db, commit = _open_db(args.use_app_db)
+
+    try:
+        return _run(args, cfg, db, commit)
+    finally:
+        commit()
+
+
+def _run(args: argparse.Namespace, cfg: dict, db, commit) -> int:
+    # Resolve the trading mode first so the broker config (and any simulated
+    # fallback prices) is available to every code path below.
+    mode = _resolve_mode(db, cfg)
+    _apply_simulated_prices(cfg, mode)
 
     if args.simulate_deposit is not None:
         amount = _parse_decimal(args.simulate_deposit, "deposit amount")
@@ -165,7 +276,11 @@ def main() -> int:
     if args.replay:
         return _run_replay(db, cfg, args.replay)
 
-    print("Running micro-allocator in normal mode...")
+    print(f"Running micro-allocator in normal mode (trading mode: {mode})...")
+
+    if mode == "off":
+        print("Trading mode is off; the engine is idle.")
+        return 0
 
     if db.get_state("paused").lower() == "true":
         print("System is paused; no orders will be placed.")
@@ -177,13 +292,7 @@ def main() -> int:
         print(f"Cannot initialize broker: {exc}")
         return 1
 
-    def gate_fn(context_type: str, summary: str):
-        return ask_risk_gate(
-            context_type,
-            summary,
-            model=cfg.get("ollama_model", "qwen3-coder:30b"),
-            timeout=float(cfg.get("ollama_timeout", 10.0)),
-        )
+    gate_fn = _make_gate_fn(cfg)
 
     try:
         synced = broker.sync_activities(db, date.today().isoformat())

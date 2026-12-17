@@ -191,6 +191,13 @@ Paper/live isolation is preserved for the core ledger: paper mode
 live mode (`ALPACA_PAPER=false`) uses `data/live_ledger.db`. The PostgreSQL
 store is the primary web application database.
 
+The scheduled runner (`runner.py --use-app-db`, wired into the `scheduler`
+service) operates on the **same PostgreSQL ledger the web app displays** and
+honors the persisted `kv_state.trading_mode` (paper/live/off): `off` leaves
+the engine idle, `live` forces a live Alpaca client, and `paper` simulates
+with virtual capital. The SQLite paper/live files remain available for the
+plain `python runner.py` cycle and the engine tests.
+
 ## Setup and run
 
 ### Backend
@@ -219,9 +226,11 @@ The FastAPI app serves `frontend/dist` when present.
 ### Core CLI runner
 
 ```sh
-python runner.py                      # normal cycle
+python runner.py                      # normal cycle (SQLite ledger)
 python runner.py --simulate-deposit 100
 python runner.py --replay 2026-12-01
+python runner.py --use-app-db         # normal cycle on the API's PostgreSQL
+                                      # ledger, honoring kv_state.trading_mode
 ```
 
 ## Tests
