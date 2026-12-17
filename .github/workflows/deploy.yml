@@ -30,6 +30,19 @@ jobs:
           pip install -r requirements.txt
           pip install pytest
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
       - name: Run tests
         run: python -m pytest tests/ -q
 
@@ -82,6 +95,9 @@ jobs:
           OLLAMA_HOST: ${{ secrets.OLLAMA_HOST || 'http://host.docker.internal:11434' }}
           APP_USERNAME: ${{ secrets.APP_USERNAME }}
           APP_PASSWORD_HASH: ${{ secrets.APP_PASSWORD_HASH }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+          COOKIE_SECURE: ${{ secrets.COOKIE_SECURE || 'false' }}
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
@@ -91,10 +107,11 @@ jobs:
           chmod 600 "$HOME/.ssh/known_hosts"
 
           SHA="$(git rev-parse --short HEAD)"
-          ENV_B64=$(printf 'ALPACA_API_KEY=%s\nALPACA_SECRET_KEY=%s\nALPACA_PAPER=%s\nALERT_EMAIL_TO=%s\nALERT_EMAIL_FROM=%s\nGMAIL_APP_PASSWORD=%s\nOLLAMA_HOST=%s\nAPP_USERNAME=%s\nAPP_PASSWORD_HASH=%s\n' \
+          ENV_B64=$(printf 'ALPACA_API_KEY=%s\nALPACA_SECRET_KEY=%s\nALPACA_PAPER=%s\nALERT_EMAIL_TO=%s\nALERT_EMAIL_FROM=%s\nGMAIL_APP_PASSWORD=%s\nOLLAMA_HOST=%s\nAPP_USERNAME=%s\nAPP_PASSWORD_HASH=%s\nPOSTGRES_PASSWORD=%s\nSESSION_SECRET=%s\nCOOKIE_SECURE=%s\n' \
             "$ALPACA_API_KEY" "$ALPACA_SECRET_KEY" "$ALPACA_PAPER" "$ALERT_EMAIL_TO" \
             "$ALERT_EMAIL_FROM" "$GMAIL_APP_PASSWORD" "$OLLAMA_HOST" \
-            "$APP_USERNAME" "$APP_PASSWORD_HASH" | base64 -w0)
+            "$APP_USERNAME" "$APP_PASSWORD_HASH" "$POSTGRES_PASSWORD" \
+            "$SESSION_SECRET" "$COOKIE_SECURE" | base64 -w0)
 
           SCRIPT=$(cat <<EOF
           set -e

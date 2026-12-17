@@ -1,0 +1,153 @@
+"""SQLAlchemy ORM models for the ledger and financial tracker."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Optional
+
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from api.database import Base, MoneyColumn, SharesColumn
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class KVState(Base):
+    __tablename__ = "kv_state"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, nullable=False, default="")
+
+
+class RefRegistry(Base):
+    __tablename__ = "ref_registry"
+
+    ref_id: Mapped[str] = mapped_column(String(160), primary_key=True)
+    ts: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+
+
+class LedgerEntry(Base):
+    __tablename__ = "ledger"
+    __table_args__ = (
+        Index("idx_ledger_ref", "ref_id"),
+        Index("idx_ledger_ts", "ts"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    ticker: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    engine: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    usd: Mapped[object] = mapped_column(MoneyColumn, nullable=False)
+    shares: Mapped[object] = mapped_column(SharesColumn, nullable=False)
+    pnl: Mapped[object] = mapped_column(MoneyColumn, nullable=False)
+    ref_id: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+
+
+class Position(Base):
+    __tablename__ = "positions"
+
+    ticker: Mapped[str] = mapped_column(String(16), primary_key=True)
+    engine: Mapped[str] = mapped_column(String(16), primary_key=True)
+    shares: Mapped[object] = mapped_column(SharesColumn, nullable=False)
+    basis: Mapped[object] = mapped_column(MoneyColumn, nullable=False)
+    stop_price: Mapped[Optional[object]] = mapped_column(MoneyColumn, nullable=True)
+
+
+class WashLock(Base):
+    __tablename__ = "wash_locks"
+
+    ticker: Mapped[str] = mapped_column(String(16), primary_key=True)
+    unlock_date: Mapped[str] = mapped_column(String(10), nullable=False)
+
+
+class FinancialCategory(Base):
+    __tablename__ = "financial_categories"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(80), unique=True, nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    is_income: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    parent_category: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class Transaction(Base):
+    __tablename__ = "transactions"
+    __table_args__ = (
+        Index("idx_transactions_date", "date"),
+        Index("idx_transactions_category", "category"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    date: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    amount: Mapped[object] = mapped_column(MoneyColumn, nullable=False)
+    category: Mapped[str] = mapped_column(String(80), nullable=False)
+    subcategory: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    is_child_support: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    source: Mapped[str] = mapped_column(String(40), nullable=False, default="Manual")
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class ChildSupportPayment(Base):
+    __tablename__ = "child_support_payments"
+    __table_args__ = (Index("idx_child_support_date", "date"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    amount: Mapped[object] = mapped_column(MoneyColumn, nullable=False)
+    payer: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    recipient: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    case_number: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class AppSetting(Base):
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+
+class RecurringEntry(Base):
+    __tablename__ = "recurring_entries"
+    __table_args__ = (
+        Index("idx_recurring_kind", "kind"),
+        Index("idx_recurring_start", "start_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str] = mapped_column(String(80), nullable=False)
+    amount: Mapped[object] = mapped_column(MoneyColumn, nullable=False)
+    start_date: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    duration_months: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )

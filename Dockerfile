@@ -1,4 +1,12 @@
-# Dockerfile for micro-allocator
+# Dockerfile for micro-allocator: FastAPI backend + React frontend
+
+FROM node:20-alpine AS frontend-build
+
+WORKDIR /app/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
 
 FROM python:3.12-slim
 
@@ -17,12 +25,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 ENV PYTHONPATH="/app:${PYTHONPATH}"
 
 COPY . .
+COPY --from=frontend-build /app/frontend/dist /app/frontend/dist
 
 RUN mkdir -p data
 
-EXPOSE 8501
+EXPOSE 8000
 
-# Bind to all interfaces inside the container; publishing to the host is
-# handled by docker-compose and fronted by either Tailscale Serve or the
-# Cloudflare Tunnel.
-CMD ["streamlit", "run", "ui/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]

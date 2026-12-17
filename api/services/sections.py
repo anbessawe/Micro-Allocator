@@ -1,0 +1,758 @@
+"""Section report, forecast and settings services (strict Decimal math).
+
+The application is organized into four sections — Overall, Investments,
+Incomes and Payments — each exposing a deterministic report, a projection
+built from persisted assumptions (with optional what-if overrides), and
+persisted settings.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Type
+
+from pydantic import BaseModel, ValidationError
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from api.database import money, parse_decimal
+from api.models import AppSetting, LedgerEntry, Transaction
+from api.schemas import (
+    IncomeForecastPoint,
+    IncomeReportResponse,
+    IncomesSettings,
+    InvestmentsSettings,
+    InvestmentForecastPoint,
+    MonthlyCashFlowPoint,
+    OverallForecastPoint,
+    OverallReportResponse,
+    OverallSettings,
+    PaymentForecastPoint,
+    PaymentReportResponse,
+    PaymentsSettings,
+)
+from api.services import ledger as ledger_service
+from api.services import tracker as tracker_service
+
+CENT = Decimal("0.01")
+ZERO = Decimal("0.00")
+HUNDRED = Decimal("100")
+
+SECTION_MODELS: Dict[str, Type[BaseModel]] = {
+    "overall": OverallSettings,
+    "investments": InvestmentsSettings,
+    "incomes": IncomesSettings,
+    "payments": PaymentsSettings,
+}
+
+INVESTMENT_OVERRIDE_FIELDS = {
+    "expected_annual_return",
+    "monthly_deposit",
+    "tax_rate",
+    "contribution_months",
+}
+
+INCOME_QUERY_OVERRIDE_FIELDS = {
+    "history_months",
+    "monthly_growth_percent",
+    "recurring_monthly_income",
+}
+PAYMENT_QUERY_OVERRIDE_FIELDS = {
+    "history_months",
+    "monthly_inflation_percent",
+    "recurring_monthly_payments",
+}
+
+
+# ---------------------------------------------------------------------------
+# Settings persistence
+# ---------------------------------------------------------------------------
+
+
+def _setting_key(section: str) -> str:
+    if section not in SECTION_MODELS:
+        raise ValueError(f"Unknown section: {section}")
+    return f"section:{section}"
+
+
+def get_section_settings(db: Session, section: str) -> Any:
+    model_cls = SECTION_MODELS.get(section)
+    if model_cls is None:
+        raise ValueError(f"Unknown section: {section}")
+    row = db.get(AppSetting, _setting_key(section))
+    if row is None or not row.value:
+        return model_cls()
+    try:
+        raw = json.loads(row.value)
+        if not isinstance(raw, dict):
+            return model_cls()
+        return model_cls.model_validate(raw)
+    except (ValueError, ValidationError):
+        return model_cls()
+
+
+def save_section_settings(db: Session, section: str, payload: BaseModel) -> Any:
+    model_cls = SECTION_MODELS.get(section)
+    if model_cls is None:
+        raise ValueError(f"Unknown section: {section}")
+    if not isinstance(payload, model_cls):
+        raise TypeError(f"Expected {model_cls.__name__} for section {section}")
+    key = _setting_key(section)
+    row = db.get(AppSetting, key)
+    serialized = payload.model_dump_json()
+    if row is None:
+        db.add(AppSetting(key=key, value=serialized))
+    else:
+        row.value = serialized
+    db.commit()
+    return payload
+
+
+def _apply_overrides(
+    db: Session,
+    section: str,
+    overrides: Optional[Mapping[str, object]],
+    allowed: set[str],
+) -> Any:
+    settings = get_section_settings(db, section)
+    if not overrides:
+        return settings
+    cleaned: Dict[str, object] = {}
+    for key, value in overrides.items():
+        if value is None:
+            continue
+        if key not in allowed:
+            raise ValueError(f"Unsupported forecast override: {key}")
+        cleaned[key] = value
+    if not cleaned:
+        return settings
+    model_cls = SECTION_MODELS[section]
+    return model_cls.model_validate({**settings.model_dump(), **cleaned})
+
+
+def effective_investment_config(
+    db: Session, cfg: Mapping[str, Any]
+) -> Dict[str, Any]:
+    """Merge persisted investment settings over the YAML runtime config."""
+    settings: InvestmentsSettings = get_section_settings(db, "investments")
+    merged: Dict[str, Any] = dict(cfg)
+    merged.update(
+        {
+            "expected_annual_return": settings.expected_annual_return,
+            "monthly_deposit": settings.monthly_deposit,
+            "tax_rate": settings.tax_rate,
+            "min_order": settings.min_order,
+            "splits": dict(settings.splits),
+            "core_weights": dict(settings.core_weights),
+            "shield_ticker": settings.shield_ticker,
+            "watchlist": list(settings.watchlist),
+        }
+    )
+    return merged
+
+
+# ---------------------------------------------------------------------------
+# Shared date / aggregation helpers
+# ---------------------------------------------------------------------------
+
+
+def _month_key(value: datetime) -> str:
+    return f"{value.year:04d}-{value.month:02d}"
+
+
+def _next_month_labels(count: int, start: Optional[date] = None) -> List[str]:
+    if count < 1 or count > 120:
+        raise ValueError("Forecast months must be between 1 and 120")
+    base = start or date.today()
+    year, month = base.year, base.month
+    labels: List[str] = []
+    for _ in range(count):
+        month += 1
+        if month > 12:
+            month = 1
+            year += 1
+        labels.append(f"{year:04d}-{month:02d}")
+    return labels
+
+
+def _period(days: int) -> Tuple[datetime, datetime]:
+    if days < 1 or days > 3650:
+        raise ValueError("Days must be between 1 and 3650")
+    end = datetime.now()
+    return end - timedelta(days=days), end
+
+
+def _transactions(db: Session, start: datetime, end: datetime) -> List[Transaction]:
+    rows = tracker_service.list_transactions(db, start, end)
+    return sorted(rows, key=lambda row: (row.date, row.id))
+
+
+def _percent(part: Decimal, total: Decimal) -> Decimal:
+    if total <= ZERO:
+        return ZERO
+    return ((part / total) * HUNDRED).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _split(
+    transactions: Iterable[Transaction],
+) -> Tuple[
+    Decimal,
+    Dict[str, Decimal],
+    Decimal,
+    Dict[str, Decimal],
+]:
+    total_income = ZERO
+    total_payments = ZERO
+    income_by_category: Dict[str, Decimal] = defaultdict(lambda: ZERO)
+    payments_by_category: Dict[str, Decimal] = defaultdict(lambda: ZERO)
+    for transaction in transactions:
+        amount = parse_decimal(transaction.amount, field="transactions.amount")
+        if amount > ZERO:
+            total_income += amount
+            income_by_category[transaction.category] += amount
+        elif amount < ZERO:
+            payment = -amount
+            total_payments += payment
+            payments_by_category[transaction.category] += payment
+    return (
+        money(total_income),
+        {key: money(value) for key, value in income_by_category.items()},
+        money(total_payments),
+        {key: money(value) for key, value in payments_by_category.items()},
+    )
+
+
+def _health_score(total_income: Decimal, total_payments: Decimal) -> int:
+    if total_income <= ZERO:
+        return 0
+    ratio = (total_payments / total_income) * HUNDRED
+    score = HUNDRED - ratio
+    if score < ZERO:
+        return 0
+    if score > HUNDRED:
+        return 100
+    return int(score.to_integral_value(rounding=ROUND_HALF_UP))
+
+
+def _ts_in_period(ts: str, start: datetime, end: datetime) -> bool:
+    if not ts:
+        return False
+    try:
+        parsed = datetime.fromisoformat(ts)
+    except ValueError:
+        try:
+            parsed = datetime.fromisoformat(ts[:10])
+        except ValueError:
+            return False
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    return start <= parsed <= end
+
+
+def _investment_period_flows(
+    db: Session, start: datetime, end: datetime
+) -> Tuple[Decimal, Decimal]:
+    contributions = ZERO
+    payouts = ZERO
+    entries = db.scalars(select(LedgerEntry)).all()
+    for entry in entries:
+        if entry.kind not in ("DEPOSIT", "PAYOUT"):
+            continue
+        if not _ts_in_period(entry.ts, start, end):
+            continue
+        amount = parse_decimal(entry.usd, field="ledger.usd")
+        if entry.kind == "DEPOSIT":
+            contributions += amount
+        elif entry.kind == "PAYOUT":
+            payouts += amount
+    return money(contributions), money(payouts)
+
+
+# ---------------------------------------------------------------------------
+# Overall section
+# ---------------------------------------------------------------------------
+
+
+def overall_report(
+    db: Session, cfg: Mapping[str, Any], days: int = 90
+) -> Dict[str, Any]:
+    start, end = _period(days)
+    transactions = _transactions(db, start, end)
+    total_income, income_by_category, total_payments, payments_by_category = _split(
+        transactions
+    )
+    net_cash_flow = money(total_income - total_payments)
+    savings_rate = _percent(net_cash_flow, total_income)
+    settings: OverallSettings = get_section_settings(db, "overall")
+
+    dashboard = ledger_service.get_dashboard_data(db, dict(cfg))
+    buckets = dashboard["buckets"]
+    principal = money(parse_decimal(buckets["principal"]))
+    unrealized = money(parse_decimal(buckets["unrealized"]))
+    tax_escrow = money(parse_decimal(buckets["tax_escrow"]))
+    safe_to_pocket = money(parse_decimal(buckets["safe_to_pocket"]))
+    investment_value = money(principal + unrealized + safe_to_pocket)
+
+    contributions, payouts = _investment_period_flows(db, start, end)
+    total_resources = money(total_income + payouts)
+    free_cash_flow = money(total_resources - total_payments - contributions)
+    net_worth = money(investment_value + free_cash_flow)
+
+    monthly: Dict[str, Dict[str, Decimal]] = {}
+    for transaction in transactions:
+        key = _month_key(transaction.date)
+        bucket = monthly.setdefault(key, {"income": ZERO, "payments": ZERO})
+        amount = parse_decimal(transaction.amount, field="transactions.amount")
+        if amount > ZERO:
+            bucket["income"] += amount
+        elif amount < ZERO:
+            bucket["payments"] += -amount
+    monthly_points = [
+        MonthlyCashFlowPoint(
+            month=key,
+            income=money(values["income"]),
+            payments=money(values["payments"]),
+            net=money(values["income"] - values["payments"]),
+        )
+        for key, values in sorted(monthly.items())
+    ]
+
+    child_support = tracker_service._child_support_impact(
+        db, start, end, transactions
+    )
+    income_percentages = {
+        category: _percent(amount, total_income)
+        for category, amount in income_by_category.items()
+    }
+    payment_percentages = {
+        category: _percent(amount, total_payments)
+        for category, amount in payments_by_category.items()
+    }
+
+    return {
+        "period_start": start,
+        "period_end": end,
+        "total_income": total_income,
+        "total_payments": total_payments,
+        "net_cash_flow": net_cash_flow,
+        "total_resources": total_resources,
+        "free_cash_flow": free_cash_flow,
+        "savings_rate": savings_rate,
+        "health_score": _health_score(total_income, total_payments),
+        "savings_target_percent": parse_decimal(
+            settings.savings_target_percent, field="savings_target_percent"
+        ),
+        "investment_value": investment_value,
+        "investment_principal": principal,
+        "investment_unrealized": unrealized,
+        "investment_tax_escrow": tax_escrow,
+        "safe_to_pocket": safe_to_pocket,
+        "investment_contributions": contributions,
+        "investment_payouts": payouts,
+        "net_worth": net_worth,
+        "child_support_paid": money(
+            child_support["total_child_support_paid"]
+        ),
+        "mortgage_paid": money(payments_by_category.get("Mortgage", ZERO)),
+        "income_by_category": income_by_category,
+        "income_percentages": income_percentages,
+        "payments_by_category": payments_by_category,
+        "payment_percentages": payment_percentages,
+        "monthly_cash_flow": monthly_points,
+        "child_support_payments": child_support["child_support_payments"],
+        "recent_ledger": dashboard["recent_ledger"],
+        "scorecard_verdict": dashboard["scorecard"]["verdict"],
+        "scorecard_exit_signal": dashboard["scorecard"]["exit_signal"],
+        "mode": dashboard["mode"],
+        "paused": dashboard["paused"],
+        "price_warnings": dashboard["price_warnings"],
+    }
+
+
+def _forecast_series(
+    db: Session,
+    section: str,
+    months: Optional[int],
+    overrides: Optional[Mapping[str, object]],
+    allowed: set[str],
+) -> Tuple[Any, int, List[str], Decimal]:
+    """Compute the trailing monthly average and month labels for a section."""
+    settings: Any = _apply_overrides(db, section, overrides, allowed)
+    count = months if months is not None else int(settings.forecast_months)
+    if count < 1 or count > 120:
+        raise ValueError("Forecast months must be between 1 and 120")
+    history_months = int(settings.history_months)
+    today = date.today()
+    first_month_index = today.year * 12 + (today.month - 1)
+    start_index = first_month_index - (history_months - 1)
+    start_year, start_month0 = divmod(start_index, 12)
+    start = datetime(start_year, start_month0 + 1, 1)
+    end = datetime.now()
+    transactions = _transactions(db, start, end)
+    total_income, _, total_payments, _ = _split(transactions)
+    is_income = section == "incomes"
+    total = total_income if is_income else total_payments
+    average = money(total / Decimal(history_months))
+    labels = _next_month_labels(count)
+    return settings, count, labels, average
+
+
+def _project_months(
+    base: Decimal,
+    monthly_rate: Decimal,
+    labels: List[str],
+) -> List[Tuple[str, Decimal]]:
+    value = money(base)
+    factor = Decimal("1") + monthly_rate
+    points: List[Tuple[str, Decimal]] = []
+    for label in labels:
+        points.append((label, value))
+        value = money(value * factor)
+    return points
+
+
+def _month_offset(start: date, label: str) -> int:
+    year_str, month_str = label.split("-")
+    return (int(year_str) - start.year) * 12 + (int(month_str) - start.month)
+
+
+def _schedule_values(entries: Iterable[Any], labels: List[str]) -> List[Decimal]:
+    values = [ZERO for _ in labels]
+    for entry in entries:
+        raw_start = entry.start_date
+        start = raw_start.date() if isinstance(raw_start, datetime) else raw_start
+        if not isinstance(start, date):
+            raise ValueError("Recurring entry start_date must be a date")
+        duration = int(entry.duration_months or 0)
+        amount = parse_decimal(entry.amount, field="recurring.amount")
+        for idx, label in enumerate(labels):
+            offset = _month_offset(start, label)
+            if offset < 0:
+                continue
+            if duration > 0 and offset >= duration:
+                continue
+            values[idx] += amount
+    return values
+
+
+def _apply_growth(
+    values: List[Tuple[str, Decimal]],
+    monthly_rate: Decimal,
+) -> List[Tuple[str, Decimal]]:
+    factor = Decimal("1")
+    factor_step = Decimal("1") + monthly_rate
+    projected: List[Tuple[str, Decimal]] = []
+    for idx, (label, value) in enumerate(values):
+        if idx > 0:
+            factor = factor * factor_step
+        projected.append((label, money(value * factor)))
+    return projected
+
+
+def income_forecast(
+    db: Session,
+    months: Optional[int] = None,
+    overrides: Optional[Mapping[str, object]] = None,
+    scenario_entries: Optional[List[Any]] = None,
+) -> Dict[str, Any]:
+    settings, count, labels, average = _forecast_series(
+        db, "incomes", months, overrides, INCOME_QUERY_OVERRIDE_FIELDS
+    )
+    assert isinstance(settings, IncomesSettings)
+    growth = parse_decimal(
+        settings.monthly_growth_percent, field="monthly_growth_percent"
+    ) / HUNDRED
+    entries = (
+        list(scenario_entries)
+        if scenario_entries is not None
+        else tracker_service.list_recurring_entries(db, "income")
+    )
+    schedule_count = len(entries)
+    if schedule_count > 0:
+        schedule = _schedule_values(entries, labels)
+        projected = _apply_growth(list(zip(labels, schedule)), growth)
+    else:
+        override = money(parse_decimal(settings.recurring_monthly_income))
+        base = override if override > ZERO else average
+        projected = _project_months(base, growth, labels)
+    cumulative = ZERO
+    points: List[IncomeForecastPoint] = []
+    for label, value in projected:
+        cumulative = money(cumulative + value)
+        points.append(
+            IncomeForecastPoint(
+                month=label,
+                projected_income=value,
+                cumulative_income=cumulative,
+            )
+        )
+    assumptions = settings.model_copy(update={"forecast_months": count})
+    return {
+        "assumptions": assumptions,
+        "history_monthly_average": average,
+        "recurring_schedule_count": schedule_count,
+        "points": points,
+    }
+
+
+def payment_forecast(
+    db: Session,
+    months: Optional[int] = None,
+    overrides: Optional[Mapping[str, object]] = None,
+    scenario_entries: Optional[List[Any]] = None,
+) -> Dict[str, Any]:
+    settings, count, labels, average = _forecast_series(
+        db, "payments", months, overrides, PAYMENT_QUERY_OVERRIDE_FIELDS
+    )
+    assert isinstance(settings, PaymentsSettings)
+    inflation = parse_decimal(
+        settings.monthly_inflation_percent, field="monthly_inflation_percent"
+    ) / HUNDRED
+    entries = (
+        list(scenario_entries)
+        if scenario_entries is not None
+        else tracker_service.list_recurring_entries(db, "payment")
+    )
+    schedule_count = len(entries)
+    if schedule_count > 0:
+        schedule = _schedule_values(entries, labels)
+        projected = _apply_growth(list(zip(labels, schedule)), inflation)
+    else:
+        override = money(parse_decimal(settings.recurring_monthly_payments))
+        base = override if override > ZERO else average
+        projected = _project_months(base, inflation, labels)
+    cumulative = ZERO
+    points: List[PaymentForecastPoint] = []
+    for label, value in projected:
+        cumulative = money(cumulative + value)
+        points.append(
+            PaymentForecastPoint(
+                month=label,
+                projected_payments=value,
+                cumulative_payments=cumulative,
+            )
+        )
+    assumptions = settings.model_copy(update={"forecast_months": count})
+    return {
+        "assumptions": assumptions,
+        "history_monthly_average": average,
+        "recurring_schedule_count": schedule_count,
+        "points": points,
+    }
+
+
+def investment_forecast(
+    db: Session,
+    cfg: Mapping[str, Any],
+    months: Optional[int] = None,
+    overrides: Optional[Mapping[str, object]] = None,
+) -> Dict[str, Any]:
+    settings: InvestmentsSettings = _apply_overrides(
+        db, "investments", overrides, INVESTMENT_OVERRIDE_FIELDS
+    )
+    count = months if months is not None else int(settings.forecast_months)
+    if count < 1 or count > 120:
+        raise ValueError("Forecast months must be between 1 and 120")
+    expected_annual = parse_decimal(
+        settings.expected_annual_return, field="expected_annual_return"
+    )
+    if expected_annual < ZERO or expected_annual > Decimal("1"):
+        raise ValueError("Expected annual return must be between 0 and 1")
+    monthly_deposit = money(parse_decimal(settings.monthly_deposit))
+    if monthly_deposit < ZERO:
+        raise ValueError("Monthly deposit must be non-negative")
+    tax_rate = parse_decimal(settings.tax_rate, field="tax_rate")
+    if tax_rate < ZERO or tax_rate > Decimal("1"):
+        raise ValueError("Tax rate must be between 0 and 1")
+
+    buckets = ledger_service.get_buckets(db, {})
+    starting_principal = money(parse_decimal(buckets["principal"]))
+    starting_unrealized = money(parse_decimal(buckets["unrealized"]))
+    starting_safe = money(parse_decimal(buckets["safe_to_pocket"]))
+    starting_value = money(starting_principal + starting_unrealized + starting_safe)
+    monthly_rate = expected_annual / Decimal("12")
+    contribution_months = int(settings.contribution_months)
+    labels = _next_month_labels(count)
+
+    value = starting_value
+    cumulative_contributions = ZERO
+    points: List[InvestmentForecastPoint] = []
+    for index, label in enumerate(labels):
+        if contribution_months == 0 or index < contribution_months:
+            contribution = monthly_deposit
+        else:
+            contribution = ZERO
+        cumulative_contributions = money(
+            cumulative_contributions + contribution
+        )
+        value = money((value + contribution) * (Decimal("1") + monthly_rate))
+        projected_gain = money(
+            value - starting_value - cumulative_contributions
+        )
+        tax_escrow = money(max(ZERO, projected_gain * tax_rate))
+        points.append(
+            InvestmentForecastPoint(
+                month=label,
+                contributions=contribution,
+                projected_value=value,
+                projected_gain=projected_gain,
+                projected_tax_escrow=tax_escrow,
+                after_tax_value=money(value - tax_escrow),
+            )
+        )
+    assumptions = settings.model_copy(update={"forecast_months": count})
+    return {
+        "assumptions": assumptions,
+        "starting_value": starting_value,
+        "starting_principal": starting_principal,
+        "points": points,
+    }
+
+
+def overall_forecast(
+    db: Session, cfg: Mapping[str, Any], months: Optional[int] = None
+) -> Dict[str, Any]:
+    settings: OverallSettings = get_section_settings(db, "overall")
+    count = months if months is not None else int(settings.forecast_months)
+    if count < 1 or count > 120:
+        raise ValueError("Forecast months must be between 1 and 120")
+
+    income = income_forecast(db, months=count)
+    payments = payment_forecast(db, months=count)
+    investments = investment_forecast(db, cfg, months=count)
+
+    starting_investment_value = money(
+        parse_decimal(investments["starting_value"])
+    )
+    starting_net_worth = starting_investment_value
+    cumulative_net = ZERO
+    points: List[OverallForecastPoint] = []
+    for idx in range(count):
+        income_point = income["points"][idx]
+        payment_point = payments["points"][idx]
+        investment_point = investments["points"][idx]
+        net = money(
+            parse_decimal(income_point.projected_income)
+            - parse_decimal(payment_point.projected_payments)
+        )
+        cumulative_net = money(cumulative_net + net)
+        projected_value = money(
+            parse_decimal(investment_point.projected_value)
+        )
+        points.append(
+            OverallForecastPoint(
+                month=income_point.month,
+                projected_income=parse_decimal(
+                    income_point.projected_income
+                ),
+                projected_payments=parse_decimal(
+                    payment_point.projected_payments
+                ),
+                projected_net_cash_flow=net,
+                cumulative_net_cash_flow=cumulative_net,
+                projected_investment_value=projected_value,
+                projected_tax_escrow=parse_decimal(
+                    investment_point.projected_tax_escrow
+                ),
+                projected_net_worth=money(projected_value + cumulative_net),
+            )
+        )
+    assumptions = settings.model_copy(update={"forecast_months": count})
+    return {
+        "assumptions": assumptions,
+        "starting_investment_value": starting_investment_value,
+        "starting_net_worth": starting_net_worth,
+        "points": points,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Incomes section
+# ---------------------------------------------------------------------------
+
+
+def income_report(db: Session, days: int = 90) -> Dict[str, Any]:
+    start, end = _period(days)
+    transactions = [
+        tx
+        for tx in _transactions(db, start, end)
+        if parse_decimal(tx.amount, field="transactions.amount") > ZERO
+    ]
+    total_income, income_by_category, _, _ = _split(transactions)
+    percentages = {
+        category: _percent(amount, total_income)
+        for category, amount in income_by_category.items()
+    }
+    monthly: Dict[str, Decimal] = defaultdict(lambda: ZERO)
+    for transaction in transactions:
+        monthly[_month_key(transaction.date)] += parse_decimal(
+            transaction.amount, field="transactions.amount"
+        )
+    monthly_points = [
+        {
+            "month": key,
+            "income": money(value),
+        }
+        for key, value in sorted(monthly.items())
+    ]
+    return {
+        "period_start": start,
+        "period_end": end,
+        "total_income": total_income,
+        "income_by_category": income_by_category,
+        "income_percentages": percentages,
+        "monthly": monthly_points,
+        "transactions": transactions,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Payments section
+# ---------------------------------------------------------------------------
+
+
+def payment_report(db: Session, days: int = 90) -> Dict[str, Any]:
+    start, end = _period(days)
+    all_transactions = _transactions(db, start, end)
+    transactions = [
+        tx
+        for tx in all_transactions
+        if parse_decimal(tx.amount, field="transactions.amount") < ZERO
+    ]
+    _, _, total_payments, payments_by_category = _split(transactions)
+    percentages = {
+        category: _percent(amount, total_payments)
+        for category, amount in payments_by_category.items()
+    }
+    monthly: Dict[str, Decimal] = defaultdict(lambda: ZERO)
+    for transaction in transactions:
+        monthly[_month_key(transaction.date)] += -parse_decimal(
+            transaction.amount, field="transactions.amount"
+        )
+    monthly_points = [
+        {
+            "month": key,
+            "payments": money(value),
+        }
+        for key, value in sorted(monthly.items())
+    ]
+    child_support = tracker_service._child_support_impact(
+        db, start, end, all_transactions
+    )
+    return {
+        "period_start": start,
+        "period_end": end,
+        "total_payments": total_payments,
+        "payments_by_category": payments_by_category,
+        "payment_percentages": percentages,
+        "child_support_paid": money(
+            child_support["total_child_support_paid"]
+        ),
+        "mortgage_paid": money(payments_by_category.get("Mortgage", ZERO)),
+        "child_support_payments": child_support["child_support_payments"],
+        "monthly": monthly_points,
+        "transactions": transactions,
+    }

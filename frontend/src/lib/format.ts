@@ -1,0 +1,230 @@
+const MONEY_PATTERN = /^[+-]?\d+(\.\d+)?$/;
+const POSITIVE_MONEY_PATTERN = /^\d+(\.\d{1,2})?$/;
+
+function groupThousands(integerPart: string): string {
+  return integerPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+/** Format a decimal string as currency without converting money to a JS float. */
+export function formatMoney(value: string | null | undefined): string {
+  if (value === null || value === undefined || value === "") return "—";
+  const raw = String(value).trim();
+  if (!MONEY_PATTERN.test(raw)) return raw;
+  const negative = raw.startsWith("-");
+  const unsigned = raw.replace(/^[+-]/, "");
+  const [whole, fraction = ""] = unsigned.split(".");
+  const cents = (fraction + "00").slice(0, 2);
+  return `${negative ? "-" : ""}$${groupThousands(whole)}.${cents}`;
+}
+
+export function formatSignedMoney(value: string | null | undefined): string {
+  if (value === null || value === undefined || value === "") return "—";
+  const raw = String(value).trim();
+  if (!MONEY_PATTERN.test(raw)) return raw;
+  if (raw.startsWith("-")) return formatMoney(raw);
+  if (raw.startsWith("+")) return `+${formatMoney(raw.slice(1))}`;
+  return formatMoney(raw);
+}
+
+export function formatQuantity(
+  value: string | null | undefined,
+  maxDecimals = 6,
+): string {
+  if (value === null || value === undefined || value === "") return "—";
+  const raw = String(value).trim();
+  if (!MONEY_PATTERN.test(raw)) return raw;
+  const negative = raw.startsWith("-");
+  const unsigned = raw.replace(/^[+-]/, "");
+  const [whole, fraction = ""] = unsigned.split(".");
+  const trimmed = fraction.slice(0, maxDecimals).replace(/0+$/, "");
+  return `${negative ? "-" : ""}${groupThousands(whole)}${trimmed ? `.${trimmed}` : ""}`;
+}
+
+export function formatPercent(value: string | null | undefined): string {
+  if (value === null || value === undefined || value === "") return "—";
+  const raw = String(value).trim();
+  if (!MONEY_PATTERN.test(raw)) return raw;
+  const [whole, fraction = ""] = raw.replace(/^[+-]/, "").split(".");
+  const decimals = fraction.slice(0, 2);
+  const sign = raw.startsWith("-") ? "-" : "";
+  return `${sign}${groupThousands(whole)}${decimals ? `.${decimals}` : ".00"}%`;
+}
+
+export function formatDateTime(value: string | null | undefined): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export function formatDate(value: string | null | undefined): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleDateString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "2-digit",
+  });
+}
+
+export function todayIsoDate(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Validate a user-entered positive amount as a decimal string with at most
+ * two decimal places. Returns null when invalid; no float math is performed.
+ */
+export function validatePositiveAmount(raw: string): string | null {
+  const value = raw.trim();
+  if (!POSITIVE_MONEY_PATTERN.test(value)) return null;
+  const digits = value.replace(".", "").replace(/^0+/, "");
+  if (!digits || /^0*$/.test(digits)) return null;
+  return value;
+}
+
+export function safeErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return "Something went wrong. Please try again.";
+}
+
+function parseMoneyParts(raw: string): {
+  negative: boolean;
+  whole: bigint;
+  cents: bigint;
+} {
+  const negative = raw.startsWith("-");
+  const unsigned = raw.replace(/^[+-]/, "");
+  const [whole = "0", fraction = ""] = unsigned.split(".");
+  const cents = (fraction + "00").slice(0, 2);
+  return {
+    negative,
+    whole: BigInt(whole || "0"),
+    cents: BigInt(cents || "0"),
+  };
+}
+
+/** Sum signed money strings exactly using BigInt cents (never JS floats). */
+export function addMoneyStrings(...values: Array<string | null | undefined>): string {
+  let total = BigInt(0);
+  for (const value of values) {
+    if (value === null || value === undefined) continue;
+    const raw = String(value).trim();
+    if (!MONEY_PATTERN.test(raw)) continue;
+    const parsed = parseMoneyParts(raw);
+    const magnitude = parsed.whole * BigInt(100) + parsed.cents;
+    total += parsed.negative ? -magnitude : magnitude;
+  }
+  const negative = total < BigInt(0);
+  const absolute = negative ? -total : total;
+  const dollars = absolute / BigInt(100);
+  const cents = String(absolute % BigInt(100)).padStart(2, "0");
+  return `${negative ? "-" : ""}${dollars}.${cents}`;
+}
+
+export function subtractMoneyStrings(a: string, b: string): string {
+  const parsed = parseMoneyParts(b.trim());
+  const negated = `${parsed.negative ? "" : "-"}${parsed.whole}.${String(
+    parsed.cents,
+  ).padStart(2, "0")}`;
+  return addMoneyStrings(a, negated);
+}
+
+export function toIsoDateTime(dateValue: string): string {
+  const date = dateValue.trim();
+  if (date === todayIsoDate()) {
+    const now = new Date();
+    const hours = String(now.getHours()).padStart(2, "0");
+    const minutes = String(now.getMinutes()).padStart(2, "0");
+    const seconds = String(now.getSeconds()).padStart(2, "0");
+    return `${date}T${hours}:${minutes}:${seconds}`;
+  }
+  return `${date}T12:00:00`;
+}
+
+const DECIMAL_PATTERN = /^-?\d+(\.\d+)?$/;
+
+/** Parse a decimal string into a scaled BigInt, returning null when invalid. */
+export function decimalToScaled(
+  raw: string,
+  decimals = 6,
+): bigint | null {
+  const value = raw.trim();
+  if (!DECIMAL_PATTERN.test(value)) return null;
+  const negative = value.startsWith("-");
+  const unsigned = value.replace(/^[+-]/, "");
+  const [whole = "0", fraction = ""] = unsigned.split(".");
+  if (fraction.length > decimals) return null;
+  const scale = BigInt(10) ** BigInt(decimals);
+  const padded = (fraction + "0".repeat(decimals)).slice(0, decimals);
+  const magnitude = BigInt(whole || "0") * scale + BigInt(padded || "0");
+  return negative ? -magnitude : magnitude;
+}
+
+export function scaledSumEqualsOne(values: string[]): boolean {
+  let total = BigInt(0);
+  for (const value of values) {
+    const scaled = decimalToScaled(value, 4);
+    if (scaled === null || scaled < BigInt(0)) return false;
+    total += scaled;
+  }
+  return total === BigInt(10000);
+}
+
+export function isNonNegativeDecimal(raw: string, maxDecimals = 6): boolean {
+  const scaled = decimalToScaled(raw, maxDecimals);
+  return scaled !== null && scaled >= BigInt(0);
+}
+
+export function isPositiveDecimal(raw: string, maxDecimals = 6): boolean {
+  const scaled = decimalToScaled(raw, maxDecimals);
+  return scaled !== null && scaled > BigInt(0);
+}
+
+export function isDecimalInRange(
+  raw: string,
+  min: string,
+  max: string,
+): boolean {
+  const value = decimalToScaled(raw, 6);
+  const lower = decimalToScaled(min, 6);
+  const upper = decimalToScaled(max, 6);
+  if (value === null || lower === null || upper === null) return false;
+  return value >= lower && value <= upper;
+}
+
+export function isIsoDateString(raw: string): boolean {
+  const value = raw.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parts = value.split("-").map((part) => Number.parseInt(part, 10));
+  const [year, month, day] = parts;
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return (
+    parsed.getUTCFullYear() === year &&
+    parsed.getUTCMonth() === month - 1 &&
+    parsed.getUTCDate() === day
+  );
+}
+
+/** Validate a positive money string and return its negated form for payment rows. */
+export function negatePositiveAmount(raw: string): string | null {
+  const amount = validatePositiveAmount(raw);
+  return amount === null ? null : `-${amount}`;
+}
+
+export function isIntegerInRange(raw: string, min: number, max: number): boolean {
+  if (!/^\d+$/.test(raw.trim())) return false;
+  const value = Number.parseInt(raw.trim(), 10);
+  return value >= min && value <= max;
+}

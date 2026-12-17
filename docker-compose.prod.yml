@@ -1,28 +1,42 @@
 version: "3.8"
 
 services:
-  micro-allocator:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-micro_allocator}
+      # Required for production; use a URL-safe secret so it can be placed in DATABASE_URL.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-micro_allocator}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  web:
     build: .
     image: micro-allocator:${IMAGE_TAG:-latest}
     restart: unless-stopped
     env_file:
       - .env
-    volumes:
-      - ./data:/app/data
-      - ./exports:/app/exports
-      - ./fixtures:/app/fixtures
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-micro_allocator}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-micro_allocator}
+      ALPACA_PAPER: ${ALPACA_PAPER:-true}
+      OLLAMA_HOST: ${OLLAMA_HOST:-http://host.docker.internal:11434}
+      TZ: America/New_York
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "8501:8501"
-    environment:
-      - ALPACA_PAPER=${ALPACA_PAPER:-true}
-      - OLLAMA_HOST=http://host.docker.internal:11434
-      - TZ=America/New_York
-    command: >
-      streamlit run ui/app.py --server.port=8501 --server.address=0.0.0.0
+      - "8000:8000"
 
-  # Runs the runner every day at 09:35 America/New_York.
+  # Runs the legacy deterministic runner every day at 09:35 America/New_York.
   scheduler:
     build: .
     image: micro-allocator:${IMAGE_TAG:-latest}
@@ -44,3 +58,6 @@ services:
         echo '35 9 * * * cd /app && python runner.py >> /app/exports/runner.log 2>&1' | crontab - &&
         cron -f
       "
+
+volumes:
+  pgdata:

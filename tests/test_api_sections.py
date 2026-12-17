@@ -1,0 +1,304 @@
+"""API integration tests for authentication and section endpoints.
+
+Runs against an in-memory SQLite database so tests stay fast and isolated from
+any local PostgreSQL server. Money still travels exclusively as decimal
+strings.
+"""
+
+from __future__ import annotations
+
+import os
+from datetime import date, timedelta
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from ops.security import hash_password
+
+PASSWORD = "correct horse battery staple"
+os.environ["DATABASE_URL"] = "sqlite+pysqlite:///:memory:"
+os.environ["APP_USERNAME"] = "owner"
+os.environ["APP_PASSWORD_HASH"] = hash_password(
+    PASSWORD, iterations=100_000, salt=b"0123456789abcdef"
+)
+os.environ["SESSION_SECRET"] = "test-session-secret"
+os.environ["ALPACA_PAPER"] = "true"
+os.environ["CONFIG_PATH"] = str(
+    Path(__file__).resolve().parent.parent / "config.yaml"
+)
+
+from api import models  # noqa: E402,F401  (register ORM models)
+from api.database import Base, engine, init_db  # noqa: E402
+from api.main import app  # noqa: E402
+
+
+@pytest.fixture()
+def client():
+    Base.metadata.drop_all(bind=engine)
+    init_db()
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+def _login(client: TestClient) -> None:
+    response = client.post(
+        "/api/auth/login", json={"username": "owner", "password": PASSWORD}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["authenticated"] is True
+
+
+def _next_month_start() -> str:
+    today = date.today()
+    if today.month == 12:
+        return date(today.year + 1, 1, 1).isoformat()
+    return date(today.year, today.month + 1, 1).isoformat()
+
+
+def test_section_endpoints_require_auth(client: TestClient) -> None:
+    for path in (
+        "/api/overall/report",
+        "/api/investments/report",
+        "/api/incomes/report",
+        "/api/payments/report",
+        "/api/payments/forecast",
+        "/api/overall/settings",
+    ):
+        response = client.get(path)
+        assert response.status_code == 401, path
+
+
+def test_sections_end_to_end(client: TestClient) -> None:
+    _login(client)
+    past_date = (date.today() - timedelta(days=5)).isoformat()
+    tx_date = f"{past_date}T12:00:00"
+
+    # --- Recorded income, payments, and structured child support ----------
+    response = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": tx_date,
+            "description": "Salary",
+            "amount": "5000.00",
+            "category": "Salary",
+        },
+    )
+    assert response.status_code == 201, response.text
+
+    response = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": tx_date,
+            "description": "Mortgage payment",
+            "amount": "-1500.00",
+            "category": "Mortgage",
+        },
+    )
+    assert response.status_code == 201, response.text
+
+    response = client.post(
+        "/api/tracker/child-support",
+        json={
+            "date": tx_date,
+            "amount": "300.00",
+            "payer": "Owner",
+            "recipient": "Recipient",
+            "case_number": "CS-1",
+            "notes": "",
+        },
+    )
+    assert response.status_code == 201, response.text
+
+    income_report = client.get("/api/incomes/report?days=90")
+    assert income_report.status_code == 200, income_report.text
+    assert income_report.json()["total_income"] == "5000.00"
+    assert income_report.json()["income_by_category"] == {"Salary": "5000.00"}
+    assert income_report.json()["income_percentages"] == {"Salary": "100.00"}
+
+    payment_report = client.get("/api/payments/report?days=90")
+    assert payment_report.status_code == 200, payment_report.text
+    payment_data = payment_report.json()
+    assert payment_data["total_payments"] == "1800.00"
+    assert payment_data["child_support_paid"] == "300.00"
+    assert payment_data["mortgage_paid"] == "1500.00"
+    assert payment_data["payments_by_category"] == {
+        "Mortgage": "1500.00",
+        "Child Support": "300.00",
+    }
+    assert payment_data["payment_percentages"] == {
+        "Mortgage": "83.33",
+        "Child Support": "16.67",
+    }
+    assert len(payment_data["child_support_payments"]) == 1
+
+    # --- Recurring schedules drive projections and honour duration --------
+    start_date = _next_month_start()
+    response = client.post(
+        "/api/tracker/recurring",
+        json={
+            "kind": "income",
+            "description": "Salary",
+            "category": "Salary",
+            "amount": "4000.00",
+            "start_date": start_date,
+            "duration_months": 2,
+            "notes": "",
+        },
+    )
+    assert response.status_code == 201, response.text
+    income_schedule_id = response.json()["id"]
+
+    response = client.put(
+        f"/api/tracker/recurring/{income_schedule_id}",
+        json={"amount": "4500.00", "duration_months": 1},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["amount"] == "4500.00"
+    assert response.json()["duration_months"] == 1
+
+    response = client.post(
+        "/api/tracker/recurring",
+        json={
+            "kind": "payment",
+            "description": "Mortgage",
+            "category": "Mortgage",
+            "amount": "1500.00",
+            "start_date": start_date,
+            "duration_months": 3,
+            "notes": "",
+        },
+    )
+    assert response.status_code == 201, response.text
+    payment_schedule_id = response.json()["id"]
+
+    # Category sign validation protects the recurring ledger representation.
+    response = client.post(
+        "/api/tracker/recurring",
+        json={
+            "kind": "income",
+            "description": "Bad",
+            "category": "Mortgage",
+            "amount": "100.00",
+            "start_date": start_date,
+            "duration_months": 1,
+        },
+    )
+    assert response.status_code == 400, response.text
+
+    forecast = client.get("/api/incomes/forecast?months=3")
+    assert forecast.status_code == 200, forecast.text
+    forecast_data = forecast.json()
+    assert forecast_data["recurring_schedule_count"] == 1
+    assert forecast_data["points"][0]["projected_income"] == "4500.00"
+    assert forecast_data["points"][1]["projected_income"] == "0.00"
+    assert forecast_data["points"][2]["projected_income"] == "0.00"
+
+    preview = client.post(
+        "/api/incomes/forecast/preview",
+        json={
+            "months": 3,
+            "monthly_growth_percent": "10.00",
+            "recurring_entries": [
+                {
+                    "amount": "3000.00",
+                    "start_date": start_date,
+                    "duration_months": 2,
+                }
+            ],
+        },
+    )
+    assert preview.status_code == 200, preview.text
+    preview_data = preview.json()
+    assert preview_data["recurring_schedule_count"] == 1
+    assert preview_data["points"][0]["projected_income"] == "3000.00"
+    assert preview_data["points"][1]["projected_income"] == "3300.00"
+    assert preview_data["points"][2]["projected_income"] == "0.00"
+    assert preview_data["points"][1]["cumulative_income"] == "6300.00"
+
+    payment_forecast = client.get("/api/payments/forecast?months=4")
+    assert payment_forecast.status_code == 200, payment_forecast.text
+    pay_points = payment_forecast.json()["points"]
+    assert payment_forecast.json()["recurring_schedule_count"] == 1
+    assert pay_points[0]["projected_payments"] == "1500.00"
+    assert pay_points[2]["projected_payments"] == "1500.00"
+    assert pay_points[3]["projected_payments"] == "0.00"
+
+    # --- Investment settings override runtime config ----------------------
+    response = client.put(
+        "/api/investments/settings",
+        json={
+            "expected_annual_return": "0.09",
+            "monthly_deposit": "150.00",
+            "tax_rate": "0.27",
+            "min_order": "10.00",
+            "forecast_months": 12,
+            "contribution_months": 6,
+            "splits": {"core": "0.70", "radar": "0.20", "shield": "0.10"},
+            "core_weights": {"VOO": "0.80", "QQQ": "0.20"},
+            "shield_ticker": "SGOV",
+            "watchlist": ["VOO", "QQQ"],
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    report = client.get("/api/investments/report")
+    assert report.status_code == 200, report.text
+    config = report.json()["config"]
+    assert config["monthly_deposit"] == "150.00"
+    assert config["splits"] == {"core": "0.70", "radar": "0.20", "shield": "0.10"}
+    assert config["core_weights"] == {"VOO": "0.80", "QQQ": "0.20"}
+
+    response = client.post(
+        "/api/deposit", json={"amount": "100.00", "voo_price": "50.00"}
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["recorded"] is True
+
+    investment_preview = client.post(
+        "/api/investments/forecast/preview",
+        json={
+            "months": 3,
+            "expected_annual_return": "0.12",
+            "monthly_deposit": "100.00",
+            "tax_rate": "0.27",
+            "contribution_months": 2,
+        },
+    )
+    assert investment_preview.status_code == 200, investment_preview.text
+    inv_points = investment_preview.json()["points"]
+    assert inv_points[0]["contributions"] == "100.00"
+    assert inv_points[1]["contributions"] == "100.00"
+    assert inv_points[2]["contributions"] == "0.00"
+    assert investment_preview.json()["starting_value"] == "100.00"
+
+    # --- Overall report decomposes investment, income and payment flows ---
+    overall = client.get("/api/overall/report?days=90")
+    assert overall.status_code == 200, overall.text
+    overall_data = overall.json()
+    assert overall_data["total_income"] == "5000.00"
+    assert overall_data["total_payments"] == "1800.00"
+    assert overall_data["investment_contributions"] == "100.00"
+    assert overall_data["investment_payouts"] == "0.00"
+    assert overall_data["total_resources"] == "5000.00"
+    assert overall_data["free_cash_flow"] == "3100.00"
+    assert overall_data["investment_value"] == "100.00"
+    assert overall_data["net_worth"] == "3200.00"
+    assert overall_data["income_percentages"] == {"Salary": "100.00"}
+    assert overall_data["payment_percentages"] == {
+        "Mortgage": "83.33",
+        "Child Support": "16.67",
+    }
+    assert overall_data["child_support_paid"] == "300.00"
+    assert overall_data["mortgage_paid"] == "1500.00"
+    assert overall_data["savings_rate"] == "64.00"
+
+    overall_forecast = client.get("/api/overall/forecast?months=2")
+    assert overall_forecast.status_code == 200, overall_forecast.text
+    assert len(overall_forecast.json()["points"]) == 2
+
+    # --- Delete recurring entries ----------------------------------------
+    for entry_id in (income_schedule_id, payment_schedule_id):
+        response = client.delete(f"/api/tracker/recurring/{entry_id}")
+        assert response.status_code == 200, response.text
+    assert client.get("/api/tracker/recurring").json() == []

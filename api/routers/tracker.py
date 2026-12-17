@@ -1,0 +1,241 @@
+"""Financial tracker endpoints."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy.orm import Session
+
+from api.auth import require_user
+from api.database import get_db
+from api.schemas import (
+    CategoryResponse,
+    ChildSupportCreate,
+    ChildSupportResponse,
+    MonthlyReportResponse,
+    RecurringEntryCreate,
+    RecurringEntryResponse,
+    RecurringEntryUpdate,
+    TrackerSummaryResponse,
+    TransactionCreate,
+    TransactionResponse,
+)
+from api.services import tracker as tracker_service
+
+router = APIRouter(prefix="/api/tracker", tags=["tracker"])
+
+
+@router.get("/categories", response_model=List[CategoryResponse])
+def get_categories(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> List[CategoryResponse]:
+    return tracker_service.list_categories(db)
+
+
+@router.get("/transactions", response_model=List[TransactionResponse])
+def get_transactions(
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+    category: Optional[str] = None,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> List[TransactionResponse]:
+    try:
+        rows = tracker_service.list_transactions(db, start, end, category)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return [TransactionResponse.model_validate(row) for row in rows]
+
+
+@router.post(
+    "/transactions",
+    response_model=TransactionResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_transaction(
+    payload: TransactionCreate,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> TransactionResponse:
+    try:
+        transaction = tracker_service.create_transaction(db, payload)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return TransactionResponse.model_validate(transaction)
+
+
+@router.delete("/transactions/{transaction_id}")
+def delete_transaction(
+    transaction_id: int,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> dict:
+    if not tracker_service.delete_transaction(db, transaction_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Transaction not found",
+        )
+    return {"deleted": True}
+
+
+@router.get("/child-support", response_model=List[ChildSupportResponse])
+def get_child_support(
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> List[ChildSupportResponse]:
+    rows = tracker_service.list_child_support_payments(db, start, end)
+    return [ChildSupportResponse.model_validate(row) for row in rows]
+
+
+@router.post(
+    "/child-support",
+    response_model=ChildSupportResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_child_support(
+    payload: ChildSupportCreate,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> ChildSupportResponse:
+    try:
+        payment = tracker_service.create_child_support_payment(db, payload)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return ChildSupportResponse.model_validate(payment)
+
+
+@router.get("/summary", response_model=TrackerSummaryResponse)
+def get_summary(
+    days: int = Query(default=30, ge=1, le=3650),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> TrackerSummaryResponse:
+    end = datetime.now()
+    start = end - timedelta(days=days)
+    summary = tracker_service.get_tracker_summary(db, start, end)
+    return TrackerSummaryResponse.model_validate(summary)
+
+
+@router.get("/reports/monthly", response_model=MonthlyReportResponse)
+def get_monthly_report(
+    year: int = Query(ge=1900, le=2200),
+    month: int = Query(ge=1, le=12),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> MonthlyReportResponse:
+    try:
+        report = tracker_service.monthly_report(db, year, month)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return MonthlyReportResponse.model_validate(report)
+
+
+@router.get("/export/transactions.csv")
+def export_transactions(
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> Response:
+    csv_text = tracker_service.transactions_csv(db, start, end)
+    return Response(
+        content=csv_text,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="transactions.csv"'
+        },
+    )
+
+
+def _recurring_response(entry: object) -> RecurringEntryResponse:
+    return RecurringEntryResponse(
+        id=entry.id,  # type: ignore[attr-defined]
+        kind=entry.kind,  # type: ignore[attr-defined]
+        description=entry.description,  # type: ignore[attr-defined]
+        category=entry.category,  # type: ignore[attr-defined]
+        amount=entry.amount,  # type: ignore[attr-defined]
+        start_date=entry.start_date.date(),  # type: ignore[attr-defined]
+        duration_months=entry.duration_months,  # type: ignore[attr-defined]
+        notes=entry.notes,  # type: ignore[attr-defined]
+    )
+
+
+@router.get("/recurring", response_model=List[RecurringEntryResponse])
+def get_recurring_entries(
+    kind: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> List[RecurringEntryResponse]:
+    try:
+        rows = tracker_service.list_recurring_entries(db, kind)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return [_recurring_response(row) for row in rows]
+
+
+@router.post(
+    "/recurring",
+    response_model=RecurringEntryResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_recurring_entry(
+    payload: RecurringEntryCreate,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> RecurringEntryResponse:
+    try:
+        entry = tracker_service.create_recurring_entry(db, payload)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return _recurring_response(entry)
+
+
+@router.put("/recurring/{entry_id}", response_model=RecurringEntryResponse)
+def update_recurring_entry(
+    entry_id: int,
+    payload: RecurringEntryUpdate,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> RecurringEntryResponse:
+    try:
+        entry = tracker_service.update_recurring_entry(db, entry_id, payload)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    if entry is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Recurring entry not found",
+        )
+    return _recurring_response(entry)
+
+
+@router.delete("/recurring/{entry_id}")
+def delete_recurring_entry(
+    entry_id: int,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> dict:
+    if not tracker_service.delete_recurring_entry(db, entry_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Recurring entry not found",
+        )
+    return {"deleted": True}

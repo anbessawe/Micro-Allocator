@@ -1,0 +1,382 @@
+"""Section endpoints for Overall, Investments, Incomes and Payments."""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.orm import Session
+
+from api.auth import require_user
+from api.config import get_settings
+from api.database import get_db
+from api.schemas import (
+    DashboardResponse,
+    IncomeForecastPreviewRequest,
+    IncomeForecastResponse,
+    IncomeReportResponse,
+    InvestmentForecastPreviewRequest,
+    InvestmentsForecastResponse,
+    InvestmentsSettings,
+    OverallForecastResponse,
+    OverallReportResponse,
+    OverallSettings,
+    PaymentForecastPreviewRequest,
+    PaymentForecastResponse,
+    PaymentReportResponse,
+    PaymentsSettings,
+    IncomesSettings,
+)
+from api.services import ledger as ledger_service
+from api.services import sections as sections_service
+from ops.config import load_config
+
+router = APIRouter(prefix="/api", tags=["sections"])
+
+
+def _runtime_config(db: Session) -> dict:
+    settings = get_settings()
+    try:
+        cfg = load_config(settings.config_path)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Invalid configuration: {exc}",
+        ) from exc
+    cfg["_paper_mode"] = "true" if settings.alpaca_paper else "false"
+    return sections_service.effective_investment_config(db, cfg)
+
+
+def _days(days: int) -> int:
+    if days < 1 or days > 3650:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Days must be between 1 and 3650",
+        )
+    return days
+
+
+def _months(months: Optional[int]) -> Optional[int]:
+    if months is not None and (months < 1 or months > 120):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Months must be between 1 and 120",
+        )
+    return months
+
+
+# ---------------------------------------------------------------------------
+# Overall
+# ---------------------------------------------------------------------------
+
+
+@router.get("/overall/report", response_model=OverallReportResponse)
+def overall_report(
+    days: int = Query(default=90, ge=1, le=3650),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> OverallReportResponse:
+    try:
+        data = sections_service.overall_report(db, _runtime_config(db), _days(days))
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return OverallReportResponse.model_validate(data)
+
+
+@router.get("/overall/forecast", response_model=OverallForecastResponse)
+def overall_forecast(
+    months: Optional[int] = Query(default=None, ge=1, le=120),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> OverallForecastResponse:
+    try:
+        data = sections_service.overall_forecast(
+            db, _runtime_config(db), _months(months)
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return OverallForecastResponse.model_validate(data)
+
+
+@router.get("/overall/settings", response_model=OverallSettings)
+def overall_settings(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> OverallSettings:
+    return sections_service.get_section_settings(db, "overall")
+
+
+@router.put("/overall/settings", response_model=OverallSettings)
+def update_overall_settings(
+    payload: OverallSettings,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> OverallSettings:
+    return sections_service.save_section_settings(db, "overall", payload)
+
+
+# ---------------------------------------------------------------------------
+# Investments
+# ---------------------------------------------------------------------------
+
+
+@router.get("/investments/report", response_model=DashboardResponse)
+def investments_report(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> DashboardResponse:
+    try:
+        data = ledger_service.get_dashboard_data(db, _runtime_config(db))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Unable to load investments report: {exc}",
+        ) from exc
+    return DashboardResponse.model_validate(data)
+
+
+@router.get("/investments/forecast", response_model=InvestmentsForecastResponse)
+def investments_forecast(
+    months: Optional[int] = Query(default=None, ge=1, le=120),
+    expected_annual_return: Optional[str] = Query(default=None),
+    monthly_deposit: Optional[str] = Query(default=None),
+    tax_rate: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> InvestmentsForecastResponse:
+    overrides = {
+        "expected_annual_return": expected_annual_return,
+        "monthly_deposit": monthly_deposit,
+        "tax_rate": tax_rate,
+    }
+    try:
+        data = sections_service.investment_forecast(
+            db, _runtime_config(db), _months(months), overrides
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return InvestmentsForecastResponse.model_validate(data)
+
+
+@router.post(
+    "/investments/forecast/preview",
+    response_model=InvestmentsForecastResponse,
+)
+def investments_forecast_preview(
+    payload: InvestmentForecastPreviewRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> InvestmentsForecastResponse:
+    overrides = {
+        "expected_annual_return": payload.expected_annual_return,
+        "monthly_deposit": payload.monthly_deposit,
+        "tax_rate": payload.tax_rate,
+        "contribution_months": payload.contribution_months,
+    }
+    try:
+        data = sections_service.investment_forecast(
+            db, _runtime_config(db), payload.months, overrides
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return InvestmentsForecastResponse.model_validate(data)
+
+
+@router.get("/investments/settings", response_model=InvestmentsSettings)
+def investments_settings(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> InvestmentsSettings:
+    return sections_service.get_section_settings(db, "investments")
+
+
+@router.put("/investments/settings", response_model=InvestmentsSettings)
+def update_investments_settings(
+    payload: InvestmentsSettings,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> InvestmentsSettings:
+    return sections_service.save_section_settings(db, "investments", payload)
+
+
+# ---------------------------------------------------------------------------
+# Incomes
+# ---------------------------------------------------------------------------
+
+
+@router.get("/incomes/report", response_model=IncomeReportResponse)
+def incomes_report(
+    days: int = Query(default=90, ge=1, le=3650),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> IncomeReportResponse:
+    try:
+        data = sections_service.income_report(db, _days(days))
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return IncomeReportResponse.model_validate(data)
+
+
+@router.get("/incomes/forecast", response_model=IncomeForecastResponse)
+def incomes_forecast(
+    months: Optional[int] = Query(default=None, ge=1, le=120),
+    history_months: Optional[int] = Query(default=None, ge=1, le=60),
+    monthly_growth_percent: Optional[str] = Query(default=None),
+    recurring_monthly_income: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> IncomeForecastResponse:
+    overrides = {
+        "history_months": history_months,
+        "monthly_growth_percent": monthly_growth_percent,
+        "recurring_monthly_income": recurring_monthly_income,
+    }
+    try:
+        data = sections_service.income_forecast(db, _months(months), overrides)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return IncomeForecastResponse.model_validate(data)
+
+
+@router.post(
+    "/incomes/forecast/preview",
+    response_model=IncomeForecastResponse,
+)
+def incomes_forecast_preview(
+    payload: IncomeForecastPreviewRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> IncomeForecastResponse:
+    overrides = {
+        "history_months": payload.history_months,
+        "monthly_growth_percent": payload.monthly_growth_percent,
+        "recurring_monthly_income": payload.recurring_monthly_income,
+    }
+    scenario = (
+        list(payload.recurring_entries)
+        if payload.recurring_entries is not None
+        else None
+    )
+    try:
+        data = sections_service.income_forecast(
+            db, payload.months, overrides, scenario
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return IncomeForecastResponse.model_validate(data)
+
+
+@router.get("/incomes/settings", response_model=IncomesSettings)
+def incomes_settings(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> IncomesSettings:
+    return sections_service.get_section_settings(db, "incomes")
+
+
+@router.put("/incomes/settings", response_model=IncomesSettings)
+def update_incomes_settings(
+    payload: IncomesSettings,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> IncomesSettings:
+    return sections_service.save_section_settings(db, "incomes", payload)
+
+
+# ---------------------------------------------------------------------------
+# Payments
+# ---------------------------------------------------------------------------
+
+
+@router.get("/payments/report", response_model=PaymentReportResponse)
+def payments_report(
+    days: int = Query(default=90, ge=1, le=3650),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> PaymentReportResponse:
+    try:
+        data = sections_service.payment_report(db, _days(days))
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return PaymentReportResponse.model_validate(data)
+
+
+@router.get("/payments/forecast", response_model=PaymentForecastResponse)
+def payments_forecast(
+    months: Optional[int] = Query(default=None, ge=1, le=120),
+    history_months: Optional[int] = Query(default=None, ge=1, le=60),
+    monthly_inflation_percent: Optional[str] = Query(default=None),
+    recurring_monthly_payments: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> PaymentForecastResponse:
+    overrides = {
+        "history_months": history_months,
+        "monthly_inflation_percent": monthly_inflation_percent,
+        "recurring_monthly_payments": recurring_monthly_payments,
+    }
+    try:
+        data = sections_service.payment_forecast(db, _months(months), overrides)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return PaymentForecastResponse.model_validate(data)
+
+
+@router.post(
+    "/payments/forecast/preview",
+    response_model=PaymentForecastResponse,
+)
+def payments_forecast_preview(
+    payload: PaymentForecastPreviewRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> PaymentForecastResponse:
+    overrides = {
+        "history_months": payload.history_months,
+        "monthly_inflation_percent": payload.monthly_inflation_percent,
+        "recurring_monthly_payments": payload.recurring_monthly_payments,
+    }
+    scenario = (
+        list(payload.recurring_entries)
+        if payload.recurring_entries is not None
+        else None
+    )
+    try:
+        data = sections_service.payment_forecast(
+            db, payload.months, overrides, scenario
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return PaymentForecastResponse.model_validate(data)
+
+
+@router.get("/payments/settings", response_model=PaymentsSettings)
+def payments_settings(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> PaymentsSettings:
+    return sections_service.get_section_settings(db, "payments")
+
+
+@router.put("/payments/settings", response_model=PaymentsSettings)
+def update_payments_settings(
+    payload: PaymentsSettings,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> PaymentsSettings:
+    return sections_service.save_section_settings(db, "payments", payload)

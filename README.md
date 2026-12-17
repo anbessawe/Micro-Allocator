@@ -1,28 +1,206 @@
 # micro-allocator
 
-A deterministic micro-investing allocator with a strict Decimal ledger,
-paper/live isolation, an AI risk gate that fails safe to VETO, and a Streamlit
-dashboard.
+A deterministic personal-finance and micro-investing workspace:
 
-## Architecture
+- **Investments** — a strict `Decimal` ledger, paper/live isolation, tax escrow,
+  wash-sale lockouts, a risk scorecard, and deterministic portfolio forecasts.
+- **Overall** — a combined financial view showing what comes from investments,
+  what comes from income, what goes out as payments, and how those flows change
+  overall financial standing.
+- **Incomes** — income reporting, transaction entry, and growth projections.
+- **Payments** — outflow reporting (including child support and mortgage),
+  transaction entry, and inflation projections.
 
-- `core/` — deterministic financial engine (no AI/network imports). Handles the
-  SQLite ledger, paper vs. live isolation, tax escrow and wash-sale lockouts.
-- `ai/` — Ollama risk gate. Defaults to `VETO` on any failure.
-- `engines/` — allocation and security-radar engines.
-- `ops/` — configuration loader, scorecard and notifications.
-- `ui/` — Streamlit dashboard.
-- `runner.py` — CLI entry point.
+The legacy Streamlit dashboard, CLI runner, `core/` engine, and Python tests are
+kept intact while the primary application moves to a React + FastAPI +
+PostgreSQL stack.
 
-## Setup
+## Goals
+
+1. **Make the numbers explainable.** Every summary figure has a clear formula
+   and underlying records viewable in AG Grid tables.
+2. **Keep money exact.** All money, share, price, and tax calculations use
+   `decimal.Decimal` with `ROUND_HALF_UP`. JavaScript never performs money math
+   with floats; display helpers use BigInt cents.
+3. **Separate current facts from projections.** Report tabs show recorded data;
+   Forecast tabs show deterministic projections with visible assumptions.
+4. **Lead with overall standing.** Users land on `/overall/report` to see how
+   investment flows, income and payments combine into their net financial
+   position, then drill into **Investments** to review the ledger, scorecard,
+   projections and strategy settings.
+5. **Respect the accounting air-gap.** `core/` stays deterministic Python and
+   never imports `ai`, `ollama`, `httpx`, `requests`, or `edgar`. AI calls use
+   Pydantic schemas, `temperature=0.0`, and fail safe to `VETO`.
+
+## Information architecture
+
+Primary navigation order: **Overall → Investments → Incomes → Payments**.
+Each section has three URL-addressable tabs:
+
+| Section | Routes | Tabs |
+| --- | --- | --- |
+| Overall (default) | `/overall/report`, `/overall/forecast`, `/overall/settings` | Consolidated flows and standing, combined projection, targets |
+| Investments | `/investments/report`, `/investments/forecast`, `/investments/settings` | Current portfolio, what-if forecast, persisted strategy settings |
+| Incomes | `/incomes/report`, `/incomes/forecast`, `/incomes/settings` | Income summary and transactions, income projection, assumptions |
+| Payments | `/payments/report`, `/payments/forecast`, `/payments/settings` | Outflow summary and transactions, payment projection, assumptions |
+
+Notes:
+
+- The root route redirects to `/overall/report`.
+- Child support and mortgage are **Payments** categories, not separate sections
+  or sub-tabs. Child support retains a structured record (payer, recipient, case
+  number) and is listed with payment records.
+- Forecast what-ifs are temporary scenario overrides in the Forecast tab. Saving
+  them is an explicit action; durable assumptions live in Settings.
+
+## Section assumptions and formulas
+
+### Investments
+
+- Report data comes from the ledger tables: `ledger`, `positions`, `wash_locks`,
+  `ref_registry`, and `kv_state`.
+- Account/bucket formulas follow the deterministic ledger contract:
+  - `tax_escrow = max(0, net_taxable * tax_rate)`
+  - `safe_to_pocket = max(0, net_taxable - tax_escrow - payouts)`
+  - A realized loss creates a 31-day wash-sale lockout for that ticker.
+- Forecast assumptions (persisted in `app_settings` under `section:investments`):
+  - `expected_annual_return` — decimal annual return, default `0.10`
+  - `monthly_deposit` — planned monthly contribution, default `100.00`
+  - `tax_rate` — tax escrow rate, default `0.27`
+  - `min_order` — minimum order size, default `10.00`
+  - `forecast_months` — default `12`, allowed `1..120`
+  - `splits` — engine weights for `core`, `radar`, `shield`, must sum to `1.0`
+  - `core_weights` — ticker weights, must be non-empty, non-negative, sum to `1.0`
+  - `shield_ticker` — default `SGOV`
+  - `watchlist` — ticker list
+- **Settings precedence:** persisted PostgreSQL investment settings override the
+  YAML runtime config for reports, deposits, payouts, and forecasts. `config.yaml`
+  remains the fallback/default source.
+
+### Overall
+
+The Overall report decomposes flows for the selected period (30/90/365 days):
+
+- **From investments:** period contribution deposits (`DEPOSIT`) and payouts
+  taken out (`PAYOUT`), plus current investment value
+  (`principal + unrealized + safe_to_pocket`), tax escrow, and safe-to-pocket.
+- **From income:** total income and category breakdown from positive-amount
+  transactions.
+- **Payments:** total outflows and category breakdown from negative-amount
+  transactions, with child support and mortgage highlighted separately.
+- **Combined standing:**
+  - `total_resources = total_income + investment_payouts`
+  - `free_cash_flow = total_resources - total_payments - investment_contributions`
+  - `net_worth = investment_value + free_cash_flow`
+
+The Overall forecast chains the Incomes, Payments, and Investments projections
+and reports monthly projected income, payments, net cash flow, investment value,
+tax escrow, and projected net worth.
+
+### Incomes
+
+- Income = transactions with `amount > 0`; categories are seeded as income
+  categories.
+- Forecast uses a trailing monthly average over `history_months` (default 6) of
+  recorded income, or `recurring_monthly_income` as an explicit override.
+- Recurring income schedules are persisted in `recurring_entries` with
+  description, category, amount, start date and duration in months (`0` means
+  ongoing/open-ended). When at least one recurring schedule exists it takes
+  precedence over the history average and monthly override.
+- `monthly_growth_percent` compounds monthly starting from month 1's base value.
+- Forecast what-ifs can override `history_months`, `monthly_growth_percent`,
+  `recurring_monthly_income` and the recurring schedule rows (`amount`,
+  `start_date`, `duration_months`) without saving. Saved schedules are edited in
+  the Incomes Report tab.
+
+### Payments
+
+- Payments = outflows with `amount < 0`; stored amounts remain negative so the
+  ledger stays signed. Reports display payment totals as positive magnitudes.
+- Child support creates a `child_support_payments` record plus a linked negative
+  `Child Support` transaction. Mortgage is a standard payment category.
+- Forecast uses the trailing monthly average or `recurring_monthly_payments`
+  override, inflated by `monthly_inflation_percent`. Saved recurring payment
+  schedules (with editable amount, start date and duration months) take
+  precedence over both when present.
+- Forecast what-ifs can override `history_months`, `monthly_inflation_percent`,
+  `recurring_monthly_payments` and the recurring schedule rows without saving.
+  Saved schedules are edited in the Payments Report tab.
+
+## Stack
+
+- **Backend:** FastAPI + SQLAlchemy 2 + Pydantic v2, PostgreSQL via
+  `postgresql+psycopg://`. SQLite is supported only for tests/local fallback and
+  stores decimals as TEXT.
+- **Database:** money columns are `NUMERIC(18, 2)`, share columns
+  `NUMERIC(28, 9)` on PostgreSQL; Decimal values are bound as Python `Decimal`.
+- **Frontend:** React 19 + Vite + TypeScript, Tailwind CSS v4, shadcn/ui-style
+  components (Radix primitives), AG Grid Community for all grids, sonner toasts.
+- **Auth:** signed HttpOnly session cookie via `SessionMiddleware`, PBKDF2
+  password hashes from `ops/security.py`, and in-process login rate limiting.
+- **Legacy:** `core/`, `ai/`, `engines/`, `ops/`, `runner.py`, `ui/` (Streamlit),
+  and `tests/` remain available.
+
+## Configuration
+
+Environment variables (`.env`):
+
+```sh
+POSTGRES_USER=micro_allocator
+POSTGRES_PASSWORD=use-a-url-safe-secret
+POSTGRES_DB=micro_allocator
+DATABASE_URL=postgresql+psycopg://micro_allocator:micro_allocator@localhost:5432/micro_allocator
+APP_USERNAME=owner
+APP_PASSWORD_HASH=...        # generate with: python -m ops.security
+SESSION_SECRET=change-me
+COOKIE_SECURE=false
+ALPACA_PAPER=true
+ALPACA_API_KEY=
+ALPACA_SECRET_KEY=
+OLLAMA_HOST=http://localhost:11434
+OLLAMA_MODEL=qwen3-coder:30b
+CONFIG_PATH=config.yaml
+CORS_ORIGINS=
+```
+
+For Docker Compose, `web` connects to the bundled PostgreSQL service using
+`DATABASE_URL` built from `POSTGRES_USER`, `POSTGRES_PASSWORD`, and
+`POSTGRES_DB`. Keep `POSTGRES_PASSWORD` URL-safe because it is embedded in the
+database URL. The FastAPI app is published on port `8000`; the legacy daily
+runner remains in the `scheduler` service. `POSTGRES_PASSWORD` and
+`SESSION_SECRET` should be configured as deployment secrets.
+
+Paper/live isolation is preserved: paper mode (`ALPACA_PAPER=true`) uses
+`data/paper_ledger.db` for the legacy core ledger and enforces `virtual_cap`;
+live mode (`ALPACA_PAPER=false`) uses `data/live_ledger.db`. The new PostgreSQL
+store is the primary web application database.
+
+## Setup and run
+
+### Backend
 
 ```sh
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env   # then fill in credentials
+cp .env.example .env   # fill in DB/auth values
+uvicorn api.main:app --reload --port 8000
 ```
 
-## Usage
+API docs: `http://localhost:8000/api/docs`
+Health check: `GET /api/health`
+
+### Frontend
+
+```sh
+cd frontend
+npm install
+npm run dev      # http://localhost:5173, proxies /api to :8000
+npm run build    # typecheck + production build to frontend/dist
+```
+
+The FastAPI app serves `frontend/dist` when present.
+
+### Legacy CLI and Streamlit
 
 ```sh
 python runner.py                      # normal cycle
@@ -31,12 +209,31 @@ python runner.py --replay 2026-12-01
 streamlit run ui/app.py
 ```
 
-Paper mode (`ALPACA_PAPER=true`) uses `data/paper_ledger.db`. Live mode
-(`ALPACA_PAPER=false`) uses `data/live_ledger.db` and requires Alpaca
-credentials; live trading is never simulated.
-
 ## Tests
 
 ```sh
 python -m pytest tests/ -q
+cd frontend && npm run build
 ```
+
+## Key API routes
+
+- `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`
+- `GET /api/investments/report|forecast|settings`,
+  `PUT /api/investments/settings`
+- `GET /api/overall/report|forecast|settings`, `PUT /api/overall/settings`
+- `GET /api/incomes/report|forecast|settings`, `PUT /api/incomes/settings`
+- `GET /api/payments/report|forecast|settings`, `PUT /api/payments/settings`
+- `PUT /api/pause`, `POST /api/deposit`, `POST /api/payout`
+- `GET|POST /api/tracker/transactions`,
+  `DELETE /api/tracker/transactions/{id}`
+- `GET|POST /api/tracker/child-support`
+- `GET|POST /api/tracker/recurring`, `PUT|DELETE /api/tracker/recurring/{id}`
+- `GET /api/tracker/categories`, `GET /api/tracker/export/transactions.csv`
+- `GET /api/tracker/summary`, `GET /api/tracker/reports/monthly`
+
+Forecast endpoints accept an optional `months` query parameter. Section
+forecast endpoints also accept temporary what-if query overrides matching their
+assumption fields. `POST /api/{investments,incomes,payments}/forecast/preview`
+accepts JSON what-if bodies; income and payment previews additionally accept a
+temporary `recurring_entries` array (`amount`, `start_date`, `duration_months`).

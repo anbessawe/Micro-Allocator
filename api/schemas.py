@@ -1,0 +1,812 @@
+"""Pydantic request/response schemas for the FastAPI service."""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any, Dict, List, Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+def _strict_decimal(value: object, field_name: str = "value") -> Decimal:
+    """Reject JSON floats so money always arrives as an exact decimal string."""
+    if isinstance(value, bool):
+        raise ValueError(f"{field_name} must be a decimal number")
+    if isinstance(value, float):
+        raise ValueError(f"{field_name} must be sent as a decimal string")
+    try:
+        parsed = Decimal(str(value).strip())
+    except Exception as exc:  # Decimal raises InvalidOperation
+        raise ValueError(f"{field_name} must be a decimal number") from exc
+    if not parsed.is_finite():
+        raise ValueError(f"{field_name} must be finite")
+    return parsed
+
+
+class LoginRequest(BaseModel):
+    username: str = ""
+    password: str
+
+
+class UserResponse(BaseModel):
+    authenticated: bool
+    username: str = ""
+    configured: bool = True
+
+
+class PayoutRequest(BaseModel):
+    amount: Decimal
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def _validate_amount(cls, value: object) -> Decimal:
+        parsed = _strict_decimal(value, "amount")
+        if parsed <= Decimal("0.00"):
+            raise ValueError("Payout amount must be positive")
+        return parsed
+
+
+class PauseRequest(BaseModel):
+    paused: bool
+
+
+class DepositRequest(BaseModel):
+    amount: Decimal
+    voo_price: Optional[Decimal] = None
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def _validate_amount(cls, value: object) -> Decimal:
+        parsed = _strict_decimal(value, "amount")
+        if parsed <= Decimal("0.00"):
+            raise ValueError("Deposit amount must be positive")
+        return parsed
+
+    @field_validator("voo_price", mode="before")
+    @classmethod
+    def _validate_voo_price(cls, value: object) -> Optional[Decimal]:
+        if value is None:
+            return None
+        parsed = _strict_decimal(value, "voo_price")
+        if parsed <= Decimal("0.00"):
+            raise ValueError("VOO price must be positive")
+        return parsed
+
+
+class BucketsResponse(BaseModel):
+    principal: Decimal
+    net_taxable: Decimal
+    tax_escrow: Decimal
+    safe_to_pocket: Decimal
+    unrealized: Decimal
+
+
+class ScorecardPoint(BaseModel):
+    month: str
+    principal_floor: Decimal
+    expected_target: Decimal
+    blind_voo: Decimal
+    actual_after_tax_net: Decimal
+
+
+class ScorecardResponse(BaseModel):
+    verdict: str
+    exit_signal: Optional[str] = None
+    actual_net: Decimal
+    blind_voo: Decimal
+    monthly: List[ScorecardPoint]
+
+
+class PositionView(BaseModel):
+    ticker: str
+    engine: str
+    shares: Decimal
+    basis: Decimal
+    stop_price: Optional[Decimal] = None
+    price: Optional[Decimal] = None
+    current_value: Optional[Decimal] = None
+    unrealized: Optional[Decimal] = None
+
+
+class EngineBalance(BaseModel):
+    engine: str
+    cash: Decimal
+
+
+class WashLockView(BaseModel):
+    ticker: str
+    unlock_date: str
+    active: bool
+
+
+class LedgerEntryView(BaseModel):
+    id: int
+    ts: str
+    kind: str
+    ticker: str
+    engine: str
+    usd: Decimal
+    shares: Decimal
+    pnl: Decimal
+    ref_id: str
+
+
+class DashboardConfig(BaseModel):
+    splits: Dict[str, Decimal]
+    core_weights: Dict[str, Decimal]
+    min_order: Decimal
+    tax_rate: Decimal
+    monthly_deposit: Decimal
+    shield_ticker: str
+    watchlist: List[str]
+
+
+class DashboardResponse(BaseModel):
+    mode: Literal["paper", "live"]
+    paused: bool
+    regime: str
+    buckets: BucketsResponse
+    scorecard: ScorecardResponse
+    positions: List[PositionView]
+    engine_balances: List[EngineBalance]
+    wash_locks: List[WashLockView]
+    recent_ledger: List[LedgerEntryView]
+    price_warnings: List[str]
+    config: DashboardConfig
+
+
+class StrategyUpdateRequest(BaseModel):
+    core_weights: Dict[str, Decimal]
+
+    @field_validator("core_weights")
+    @classmethod
+    def _validate_weights(cls, value: Dict[str, Decimal]) -> Dict[str, Decimal]:
+        if not value:
+            raise ValueError("core_weights must not be empty")
+        cleaned: Dict[str, Decimal] = {}
+        total = Decimal("0")
+        for raw_ticker, weight in value.items():
+            ticker = raw_ticker.strip().upper()
+            if not ticker:
+                raise ValueError("Ticker symbols must not be empty")
+            if weight < Decimal("0"):
+                raise ValueError("Weights must be non-negative")
+            cleaned[ticker] = weight
+            total += weight
+        if abs(total - Decimal("1")) > Decimal("0.0001"):
+            raise ValueError("Core weights must sum to 1.0")
+        return cleaned
+
+
+class CategoryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    description: str
+    is_income: bool
+    parent_category: Optional[str] = None
+
+
+class TransactionCreate(BaseModel):
+    date: datetime
+    description: str = Field(min_length=1, max_length=300)
+    amount: Decimal
+    category: str = Field(min_length=1, max_length=80)
+    subcategory: str = Field(default="", max_length=120)
+    is_child_support: bool = False
+    source: str = Field(default="Manual", max_length=40)
+    notes: str = Field(default="", max_length=2000)
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def _validate_amount(cls, value: object) -> Decimal:
+        parsed = _strict_decimal(value, "amount")
+        if parsed == Decimal("0.00"):
+            raise ValueError("Transaction amount must not be zero")
+        return parsed
+
+    @field_validator("description", "category", "subcategory", "source", "notes")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+
+class TransactionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    date: datetime
+    description: str
+    amount: Decimal
+    category: str
+    subcategory: str
+    is_child_support: bool
+    source: str
+    notes: str
+
+
+class ChildSupportCreate(BaseModel):
+    date: datetime
+    amount: Decimal
+    payer: str = Field(default="", max_length=160)
+    recipient: str = Field(default="", max_length=160)
+    case_number: str = Field(default="", max_length=120)
+    notes: str = Field(default="", max_length=2000)
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def _validate_amount(cls, value: object) -> Decimal:
+        parsed = _strict_decimal(value, "amount")
+        if parsed <= Decimal("0.00"):
+            raise ValueError("Child support amount must be positive")
+        return parsed
+
+    @field_validator("payer", "recipient", "case_number", "notes")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+
+class ChildSupportResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    date: datetime
+    amount: Decimal
+    payer: str
+    recipient: str
+    case_number: str
+    notes: str
+
+
+class ChildSupportImpact(BaseModel):
+    total_child_support_paid: Decimal
+    child_support_percentage_of_income: Decimal
+    number_of_child_support_payments: int
+    child_support_payments: List[ChildSupportResponse]
+
+
+class TrackerSummaryResponse(BaseModel):
+    period_start: datetime
+    period_end: datetime
+    total_income: Decimal
+    total_expenses: Decimal
+    net_income: Decimal
+    savings_rate: Decimal
+    health_score: int
+    income_by_category: Dict[str, Decimal]
+    expenses_by_category: Dict[str, Decimal]
+    income_percentages: Dict[str, Decimal]
+    expense_percentages: Dict[str, Decimal]
+    child_support: ChildSupportImpact
+
+
+class MonthlyReportResponse(BaseModel):
+    report_period: str
+    total_income: Decimal
+    total_expenses: Decimal
+    net_income: Decimal
+    savings_rate: Decimal
+    health_score: int
+    income_by_category: Dict[str, Decimal]
+    expenses_by_category: Dict[str, Decimal]
+    income_percentages: Dict[str, Decimal]
+    expense_percentages: Dict[str, Decimal]
+    child_support_analysis: ChildSupportImpact
+
+
+class MessageResponse(BaseModel):
+    message: str
+    detail: Optional[Dict[str, Any]] = None
+
+
+# ---------------------------------------------------------------------------
+# Recurring income / payment schedules
+# ---------------------------------------------------------------------------
+
+
+class RecurringEntryCreate(BaseModel):
+    kind: Literal["income", "payment"]
+    description: str = Field(min_length=1, max_length=200)
+    category: str = Field(min_length=1, max_length=80)
+    amount: Decimal
+    start_date: date
+    duration_months: int = Field(default=0, ge=0, le=600)
+    notes: str = Field(default="", max_length=2000)
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def _validate_amount(cls, value: object) -> Decimal:
+        parsed = _strict_decimal(value, "amount")
+        if parsed <= Decimal("0.00"):
+            raise ValueError("Recurring amount must be positive")
+        return parsed
+
+    @field_validator("description", "category", "notes")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+
+class RecurringEntryUpdate(BaseModel):
+    kind: Optional[Literal["income", "payment"]] = None
+    description: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    category: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    amount: Optional[Decimal] = None
+    start_date: Optional[date] = None
+    duration_months: Optional[int] = Field(default=None, ge=0, le=600)
+    notes: Optional[str] = Field(default=None, max_length=2000)
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def _validate_amount(cls, value: object) -> Optional[Decimal]:
+        if value is None:
+            return None
+        parsed = _strict_decimal(value, "amount")
+        if parsed <= Decimal("0.00"):
+            raise ValueError("Recurring amount must be positive")
+        return parsed
+
+    @field_validator("description", "category", "notes")
+    @classmethod
+    def _strip_optional(cls, value: Optional[str]) -> Optional[str]:
+        return value.strip() if isinstance(value, str) else value
+
+
+class RecurringEntryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    kind: Literal["income", "payment"]
+    description: str
+    category: str
+    amount: Decimal
+    start_date: date
+    duration_months: int
+    notes: str
+
+
+class RecurringScenarioEntry(BaseModel):
+    """What-if recurring schedule item that is not persisted."""
+
+    amount: Decimal
+    start_date: date
+    duration_months: int = Field(default=0, ge=0, le=600)
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def _validate_amount(cls, value: object) -> Decimal:
+        parsed = _strict_decimal(value, "amount")
+        if parsed <= Decimal("0.00"):
+            raise ValueError("Recurring amount must be positive")
+        return parsed
+
+
+class IncomeForecastPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    months: Optional[int] = Field(default=None, ge=1, le=120)
+    history_months: Optional[int] = Field(default=None, ge=1, le=60)
+    monthly_growth_percent: Optional[Decimal] = None
+    recurring_monthly_income: Optional[Decimal] = None
+    recurring_entries: Optional[List[RecurringScenarioEntry]] = None
+
+    @field_validator("monthly_growth_percent", mode="before")
+    @classmethod
+    def _validate_growth(cls, value: object) -> Optional[Decimal]:
+        if value is None:
+            return None
+        return _strict_decimal(value, "monthly_growth_percent")
+
+    @field_validator("recurring_monthly_income", mode="before")
+    @classmethod
+    def _validate_recurring(cls, value: object) -> Optional[Decimal]:
+        if value is None:
+            return None
+        return _strict_decimal(value, "recurring_monthly_income")
+
+
+class PaymentForecastPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    months: Optional[int] = Field(default=None, ge=1, le=120)
+    history_months: Optional[int] = Field(default=None, ge=1, le=60)
+    monthly_inflation_percent: Optional[Decimal] = None
+    recurring_monthly_payments: Optional[Decimal] = None
+    recurring_entries: Optional[List[RecurringScenarioEntry]] = None
+
+    @field_validator("monthly_inflation_percent", mode="before")
+    @classmethod
+    def _validate_inflation(cls, value: object) -> Optional[Decimal]:
+        if value is None:
+            return None
+        return _strict_decimal(value, "monthly_inflation_percent")
+
+    @field_validator("recurring_monthly_payments", mode="before")
+    @classmethod
+    def _validate_recurring(cls, value: object) -> Optional[Decimal]:
+        if value is None:
+            return None
+        return _strict_decimal(value, "recurring_monthly_payments")
+
+
+class InvestmentForecastPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    months: Optional[int] = Field(default=None, ge=1, le=120)
+    expected_annual_return: Optional[Decimal] = None
+    monthly_deposit: Optional[Decimal] = None
+    tax_rate: Optional[Decimal] = None
+    contribution_months: Optional[int] = Field(default=None, ge=0, le=600)
+
+    @field_validator(
+        "expected_annual_return", "monthly_deposit", "tax_rate", mode="before"
+    )
+    @classmethod
+    def _validate_decimals(cls, value: object) -> Optional[Decimal]:
+        if value is None:
+            return None
+        return _strict_decimal(value, "assumption")
+
+
+# ---------------------------------------------------------------------------
+# Section settings
+# ---------------------------------------------------------------------------
+
+
+def _coerce_decimal(value: object, field_name: str) -> Decimal:
+    return _strict_decimal(value, field_name)
+
+
+class OverallSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    forecast_months: int = Field(default=12, ge=1, le=120)
+    savings_target_percent: Decimal = Field(
+        default=Decimal("20.00"), ge=Decimal("0"), le=Decimal("100")
+    )
+
+    @field_validator("savings_target_percent", mode="before")
+    @classmethod
+    def _validate_target(cls, value: object) -> Decimal:
+        return _coerce_decimal(value, "savings_target_percent")
+
+
+class InvestmentsSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_annual_return: Decimal = Field(
+        default=Decimal("0.10"), ge=Decimal("0"), le=Decimal("1")
+    )
+    monthly_deposit: Decimal = Field(
+        default=Decimal("100.00"), ge=Decimal("0")
+    )
+    tax_rate: Decimal = Field(
+        default=Decimal("0.27"), ge=Decimal("0"), le=Decimal("1")
+    )
+    min_order: Decimal = Field(default=Decimal("10.00"), ge=Decimal("0"))
+    forecast_months: int = Field(default=12, ge=1, le=120)
+    contribution_months: int = Field(default=0, ge=0, le=600)
+    splits: Dict[str, Decimal] = Field(
+        default_factory=lambda: {
+            "core": Decimal("0.65"),
+            "radar": Decimal("0.20"),
+            "shield": Decimal("0.15"),
+        }
+    )
+    core_weights: Dict[str, Decimal] = Field(
+        default_factory=lambda: {
+            "VOO": Decimal("0.75"),
+            "QQQ": Decimal("0.25"),
+        }
+    )
+    shield_ticker: str = Field(default="SGOV", min_length=1, max_length=16)
+    watchlist: List[str] = Field(default_factory=list)
+
+    @field_validator("expected_annual_return", mode="before")
+    @classmethod
+    def _validate_return(cls, value: object) -> Decimal:
+        return _coerce_decimal(value, "expected_annual_return")
+
+    @field_validator("monthly_deposit", mode="before")
+    @classmethod
+    def _validate_deposit(cls, value: object) -> Decimal:
+        return _coerce_decimal(value, "monthly_deposit")
+
+    @field_validator("tax_rate", mode="before")
+    @classmethod
+    def _validate_tax_rate(cls, value: object) -> Decimal:
+        return _coerce_decimal(value, "tax_rate")
+
+    @field_validator("min_order", mode="before")
+    @classmethod
+    def _validate_min_order(cls, value: object) -> Decimal:
+        return _coerce_decimal(value, "min_order")
+
+    @field_validator("splits", mode="before")
+    @classmethod
+    def _validate_splits(cls, value: object) -> Dict[str, Decimal]:
+        if not isinstance(value, dict):
+            raise ValueError("Splits must be a mapping of engine to weight")
+        cleaned: Dict[str, Decimal] = {}
+        allowed = {"core", "radar", "shield"}
+        for raw_key, raw_weight in value.items():
+            key = str(raw_key).strip().lower()
+            if key not in allowed:
+                raise ValueError(f"Unknown engine split: {raw_key}")
+            weight = _coerce_decimal(raw_weight, f"splits.{key}")
+            if weight < Decimal("0"):
+                raise ValueError("Engine split weights must be non-negative")
+            cleaned[key] = weight
+        missing = allowed - set(cleaned.keys())
+        if missing:
+            raise ValueError(
+                "Splits must define core, radar and shield weights"
+            )
+        total = sum(cleaned.values(), Decimal("0"))
+        if abs(total - Decimal("1")) > Decimal("0.0001"):
+            raise ValueError("Engine split weights must sum to 1.0")
+        return cleaned
+
+    @field_validator("core_weights", mode="before")
+    @classmethod
+    def _validate_core_weights(cls, value: object) -> Dict[str, Decimal]:
+        if not isinstance(value, dict) or not value:
+            raise ValueError("core_weights must not be empty")
+        cleaned: Dict[str, Decimal] = {}
+        total = Decimal("0")
+        for raw_ticker, raw_weight in value.items():
+            ticker = str(raw_ticker).strip().upper()
+            if not ticker:
+                raise ValueError("Ticker symbols must not be empty")
+            if ticker in cleaned:
+                raise ValueError(f"Duplicate core weight ticker: {ticker}")
+            weight = _coerce_decimal(raw_weight, f"core_weights.{ticker}")
+            if weight < Decimal("0"):
+                raise ValueError("Core weights must be non-negative")
+            cleaned[ticker] = weight
+            total += weight
+        if abs(total - Decimal("1")) > Decimal("0.0001"):
+            raise ValueError("Core weights must sum to 1.0")
+        return cleaned
+
+    @field_validator("shield_ticker", mode="before")
+    @classmethod
+    def _validate_shield_ticker(cls, value: object) -> str:
+        ticker = str(value).strip().upper()
+        if not ticker:
+            raise ValueError("Shield ticker must not be empty")
+        if len(ticker) > 16 or not all(
+            char.isalnum() or char in ".-" for char in ticker
+        ):
+            raise ValueError("Shield ticker contains invalid characters")
+        return ticker
+
+    @field_validator("watchlist", mode="before")
+    @classmethod
+    def _validate_watchlist(cls, value: object) -> List[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            items = value.split(",")
+        elif isinstance(value, list):
+            items = value
+        else:
+            raise ValueError("Watchlist must be a list of tickers")
+        cleaned: List[str] = []
+        for item in items:
+            ticker = str(item).strip().upper()
+            if not ticker:
+                continue
+            if len(ticker) > 16 or not all(
+                char.isalnum() or char in ".-" for char in ticker
+            ):
+                raise ValueError(f"Invalid watchlist ticker: {ticker}")
+            if ticker not in cleaned:
+                cleaned.append(ticker)
+        if len(cleaned) > 100:
+            raise ValueError("Watchlist cannot contain more than 100 tickers")
+        return cleaned
+
+
+class IncomesSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    forecast_months: int = Field(default=12, ge=1, le=120)
+    history_months: int = Field(default=6, ge=1, le=60)
+    monthly_growth_percent: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("-100"), le=Decimal("100")
+    )
+    recurring_monthly_income: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0")
+    )
+
+    @field_validator("monthly_growth_percent", mode="before")
+    @classmethod
+    def _validate_growth(cls, value: object) -> Decimal:
+        return _coerce_decimal(value, "monthly_growth_percent")
+
+    @field_validator("recurring_monthly_income", mode="before")
+    @classmethod
+    def _validate_recurring(cls, value: object) -> Decimal:
+        return _coerce_decimal(value, "recurring_monthly_income")
+
+
+class PaymentsSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    forecast_months: int = Field(default=12, ge=1, le=120)
+    history_months: int = Field(default=6, ge=1, le=60)
+    monthly_inflation_percent: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("-100"), le=Decimal("100")
+    )
+    recurring_monthly_payments: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0")
+    )
+
+    @field_validator("monthly_inflation_percent", mode="before")
+    @classmethod
+    def _validate_inflation(cls, value: object) -> Decimal:
+        return _coerce_decimal(value, "monthly_inflation_percent")
+
+    @field_validator("recurring_monthly_payments", mode="before")
+    @classmethod
+    def _validate_recurring(cls, value: object) -> Decimal:
+        return _coerce_decimal(value, "recurring_monthly_payments")
+
+
+# ---------------------------------------------------------------------------
+# Overall section
+# ---------------------------------------------------------------------------
+
+
+class MonthlyCashFlowPoint(BaseModel):
+    month: str
+    income: Decimal
+    payments: Decimal
+    net: Decimal
+
+
+class OverallReportResponse(BaseModel):
+    period_start: datetime
+    period_end: datetime
+    total_income: Decimal
+    total_payments: Decimal
+    net_cash_flow: Decimal
+    total_resources: Decimal
+    free_cash_flow: Decimal
+    savings_rate: Decimal
+    health_score: int
+    savings_target_percent: Decimal
+    investment_value: Decimal
+    investment_principal: Decimal
+    investment_unrealized: Decimal
+    investment_tax_escrow: Decimal
+    safe_to_pocket: Decimal
+    investment_contributions: Decimal
+    investment_payouts: Decimal
+    net_worth: Decimal
+    child_support_paid: Decimal
+    mortgage_paid: Decimal
+    income_by_category: Dict[str, Decimal]
+    income_percentages: Dict[str, Decimal]
+    payments_by_category: Dict[str, Decimal]
+    payment_percentages: Dict[str, Decimal]
+    monthly_cash_flow: List[MonthlyCashFlowPoint]
+    child_support_payments: List[ChildSupportResponse]
+    recent_ledger: List[LedgerEntryView]
+    scorecard_verdict: str
+    scorecard_exit_signal: Optional[str] = None
+    mode: Literal["paper", "live"]
+    paused: bool
+    price_warnings: List[str]
+
+
+class OverallForecastPoint(BaseModel):
+    month: str
+    projected_income: Decimal
+    projected_payments: Decimal
+    projected_net_cash_flow: Decimal
+    cumulative_net_cash_flow: Decimal
+    projected_investment_value: Decimal
+    projected_tax_escrow: Decimal
+    projected_net_worth: Decimal
+
+
+class OverallForecastResponse(BaseModel):
+    assumptions: OverallSettings
+    starting_investment_value: Decimal
+    starting_net_worth: Decimal
+    points: List[OverallForecastPoint]
+
+
+# ---------------------------------------------------------------------------
+# Investments section
+# ---------------------------------------------------------------------------
+
+
+class InvestmentForecastPoint(BaseModel):
+    month: str
+    contributions: Decimal
+    projected_value: Decimal
+    projected_gain: Decimal
+    projected_tax_escrow: Decimal
+    after_tax_value: Decimal
+
+
+class InvestmentsForecastResponse(BaseModel):
+    assumptions: InvestmentsSettings
+    starting_value: Decimal
+    starting_principal: Decimal
+    points: List[InvestmentForecastPoint]
+
+
+# ---------------------------------------------------------------------------
+# Incomes section
+# ---------------------------------------------------------------------------
+
+
+class IncomeMonthPoint(BaseModel):
+    month: str
+    income: Decimal
+
+
+class IncomeReportResponse(BaseModel):
+    period_start: datetime
+    period_end: datetime
+    total_income: Decimal
+    income_by_category: Dict[str, Decimal]
+    income_percentages: Dict[str, Decimal]
+    monthly: List[IncomeMonthPoint]
+    transactions: List[TransactionResponse]
+
+
+class IncomeForecastPoint(BaseModel):
+    month: str
+    projected_income: Decimal
+    cumulative_income: Decimal
+
+
+class IncomeForecastResponse(BaseModel):
+    assumptions: IncomesSettings
+    history_monthly_average: Decimal
+    recurring_schedule_count: int = 0
+    points: List[IncomeForecastPoint]
+
+
+# ---------------------------------------------------------------------------
+# Payments section
+# ---------------------------------------------------------------------------
+
+
+class PaymentMonthPoint(BaseModel):
+    month: str
+    payments: Decimal
+
+
+class PaymentReportResponse(BaseModel):
+    period_start: datetime
+    period_end: datetime
+    total_payments: Decimal
+    payments_by_category: Dict[str, Decimal]
+    payment_percentages: Dict[str, Decimal]
+    child_support_paid: Decimal
+    mortgage_paid: Decimal
+    child_support_payments: List[ChildSupportResponse]
+    monthly: List[PaymentMonthPoint]
+    transactions: List[TransactionResponse]
+
+
+class PaymentForecastPoint(BaseModel):
+    month: str
+    projected_payments: Decimal
+    cumulative_payments: Decimal
+
+
+class PaymentForecastResponse(BaseModel):
+    assumptions: PaymentsSettings
+    history_monthly_average: Decimal
+    recurring_schedule_count: int = 0
+    points: List[PaymentForecastPoint]

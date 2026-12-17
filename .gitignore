@@ -20,6 +20,7 @@ fixtures/
 
 # Tooling / OS
 .DS_Store
+node_modules/
 .streamlit/secrets.toml
 .streamlit/secrets.*
 .pytest_cache/
