@@ -1,6 +1,7 @@
 import {
   AllCommunityModule,
   ModuleRegistry,
+  colorSchemeDark,
   themeQuartz,
   type ColDef,
 } from "ag-grid-community";
@@ -10,7 +11,11 @@ import { cn } from "@/lib/utils";
 
 ModuleRegistry.registerModules([AllCommunityModule]);
 
-const gridTheme = themeQuartz.withParams({
+const gridTheme = (
+  document.documentElement.classList.contains("dark")
+    ? themeQuartz.withPart(colorSchemeDark)
+    : themeQuartz
+).withParams({
   accentColor: "#4f46e5",
   borderRadius: "10px",
   fontFamily: "inherit",

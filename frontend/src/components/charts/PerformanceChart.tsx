@@ -76,7 +76,7 @@ export function PerformanceChart({ data }: PerformanceChartProps) {
               x2={WIDTH - PADDING.right}
               y1={line.y}
               y2={line.y}
-              stroke="#e2e8f0"
+              stroke="var(--border)"
               strokeDasharray="3 3"
             />
             <text
