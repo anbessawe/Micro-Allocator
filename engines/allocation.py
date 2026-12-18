@@ -149,6 +149,8 @@ def run_income_engine(
         return orders
     min_order = _dec(cfg.get("min_order", "10.00"))
     cash = db.get_engine_cash("income")
+    pending = broker.pending_notional(db) if hasattr(broker, "pending_notional") else Decimal("0.00")
+    cash = max(Decimal("0.00"), cash - pending)
     if cash < min_order:
         return orders
 
@@ -230,9 +232,11 @@ def run_shield_and_core(
         except ValueError as exc:
             print(f"Skipping tax-escrow sweep: {exc}")
 
-    # Cash we may invest: engine cash, excluding the un-swept tax provision.
+    # Cash we may invest: engine cash, excluding the un-swept tax provision
+    # and notional already committed to pending orders at the broker.
     core_cash = db.get_engine_cash("core")
-    investable = max(Decimal("0.00"), core_cash - tax_escrow)
+    pending = broker.pending_notional(db) if hasattr(broker, "pending_notional") else Decimal("0.00")
+    investable = max(Decimal("0.00"), core_cash - tax_escrow - pending)
 
     if investable < min_order:
         return orders

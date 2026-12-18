@@ -86,6 +86,8 @@ def run_radar(
             approved.append((ticker, summary))
 
     radar_cash = db.get_engine_cash("radar")
+    pending = broker.pending_notional(db) if hasattr(broker, "pending_notional") else Decimal("0.00")
+    radar_cash = max(Decimal("0.00"), radar_cash - pending)
     if radar_cash < min_order:
         return orders
 
@@ -112,6 +114,12 @@ def run_radar(
                     )
                     orders.append(result["order_id"])
                     radar_cash = db.get_engine_cash("radar")
+                    radar_pending = (
+                        broker.pending_notional(db)
+                        if hasattr(broker, "pending_notional")
+                        else Decimal("0.00")
+                    )
+                    radar_cash = max(Decimal("0.00"), radar_cash - radar_pending)
                 except ValueError as exc:
                     print(f"Skipping radar ETF buy {radar_etf}: {exc}")
 
@@ -125,7 +133,11 @@ def run_radar(
         return orders
 
     for ticker, _summary in approved:
-        amount = min(per_ticker, db.get_engine_cash("radar"))
+        available = db.get_engine_cash("radar")
+        radar_pending = (
+            broker.pending_notional(db) if hasattr(broker, "pending_notional") else Decimal("0.00")
+        )
+        amount = min(per_ticker, max(Decimal("0.00"), available - radar_pending))
         if amount < min_order:
             continue
         try:

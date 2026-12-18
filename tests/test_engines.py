@@ -43,11 +43,13 @@ class FakeBroker:
         spy_price: Decimal = Decimal("500.00"),
         spy_sma: Decimal = Decimal("450.00"),
         series: dict[str, list[str]] | None = None,
+        pending: Decimal = Decimal("0.00"),
     ):
         self.prices = prices
         self.spy_price = spy_price
         self.spy_sma = spy_sma
         self.series = series or {}
+        self.pending = pending
         self.orders: list[tuple[str, str, Decimal]] = []
 
     def sma_200(self, ticker: str = "SPY"):
@@ -59,6 +61,9 @@ class FakeBroker:
     def daily_bars(self, ticker: str, limit: int = 140):
         closes = self.series.get(ticker, [])
         return [FakeBar(c) for c in closes[-limit:]]
+
+    def pending_notional(self, db) -> Decimal:
+        return self.pending
 
     def settled_cash(self, db) -> Decimal:
         return db.get_engine_cash("core") + db.get_engine_cash("radar") + db.get_engine_cash("shield") + db.get_engine_cash("income")
@@ -319,4 +324,54 @@ def test_income_engine_respects_gate(db):
         },
     )
     orders = run_income_engine(db, broker, veto_gate, __import__("datetime").date(2026, 12, 18), cfg)
+    assert orders == []
+
+
+# ---------------------------------------------------------------------------
+# Pending-order cash commitment
+# ---------------------------------------------------------------------------
+
+
+def test_pending_notional_is_subtracted_from_core_cash(db):
+    """Core cash committed to a pending order is not re-invested."""
+    # Core cash is 65.00; 50.00 is already committed to a pending VOO order,
+    # leaving 15.00 investable. VOO takes 11.25 (placed), QQQ 3.75 (< min
+    # order, skipped).
+    broker = FakeBroker(_prices(), pending=Decimal("50.00"))
+    orders = run_shield_and_core(
+        db, broker, approve_gate, __import__("datetime").date(2026, 12, 17), dict(BASE_CFG)
+    )
+    assert orders == ["core_VOO_2026-12-17"]
+    assert broker.orders[0] == ("VOO", "core", Decimal("11.25"))
+
+
+def test_pending_notional_blocks_small_cash(db):
+    """When pending notional exceeds engine cash, no new orders are placed."""
+    broker = FakeBroker(_prices(), pending=Decimal("70.00"))
+    orders = run_shield_and_core(
+        db, broker, approve_gate, __import__("datetime").date(2026, 12, 17), dict(BASE_CFG)
+    )
+    assert orders == []
+
+
+def test_income_engine_respects_pending_notional(db):
+    broker = FakeBroker(_prices(), pending=Decimal("20.00"))
+    cfg = {**BASE_CFG, "income_ticker": "JEPQ"}
+    record_deposit(
+        db,
+        Decimal("100.00"),
+        Decimal("50.00"),
+        "2026-12-18T00:00:00",
+        "ref4",
+        splits={
+            "core": Decimal("0.60"),
+            "radar": Decimal("0.15"),
+            "shield": Decimal("0.10"),
+            "income": Decimal("0.15"),
+        },
+    )
+    # Income cash is 15.00; 20.00 pending leaves nothing investable.
+    orders = run_income_engine(
+        db, broker, approve_gate, __import__("datetime").date(2026, 12, 18), cfg
+    )
     assert orders == []

@@ -263,7 +263,7 @@ class AlpacaBroker:
             print(
                 f"Order {client_order_id} pending (market closed or slow fill)"
             )
-            self._remember_pending(db, client_order_id, order, ticker, engine)
+            self._remember_pending(db, client_order_id, order, ticker, engine, usd)
             return {
                 "success": False,
                 "pending": True,
@@ -287,6 +287,9 @@ class AlpacaBroker:
             today.isoformat(),
             client_order_id,
         )
+        # If this client_order_id was left pending by an earlier run, drop it
+        # so reconcile_pending never re-records the same fill.
+        self._forget_pending(db, client_order_id)
 
         return {
             "success": True,
@@ -295,6 +298,14 @@ class AlpacaBroker:
             "order_id": client_order_id,
         }
 
+    def _forget_pending(self, db: VaultDB, client_order_id: str) -> None:
+        """Remove a client_order_id from the pending-order tracking state."""
+        pending = self.get_state_json(db, "pending_orders")
+        orders = pending.get("orders", {}) if isinstance(pending, dict) else {}
+        if client_order_id in orders:
+            del orders[client_order_id]
+            self.set_state_json(db, "pending_orders", {"orders": orders})
+
     def _remember_pending(
         self,
         db: VaultDB,
@@ -302,6 +313,7 @@ class AlpacaBroker:
         order: Any,
         ticker: str,
         engine: str,
+        usd: Decimal = Decimal("0.00"),
     ) -> None:
         """Track a pending order so a later run can record its fill."""
         pending = self.get_state_json(db, "pending_orders")
@@ -310,8 +322,29 @@ class AlpacaBroker:
             "order_id": str(order.id),
             "ticker": ticker,
             "engine": engine,
+            "notional": str(usd),
         }
         self.set_state_json(db, "pending_orders", {"orders": orders})
+
+    def pending_notional(self, db: VaultDB) -> Decimal:
+        """Total submitted-notional of orders awaiting a fill at the broker."""
+        raw = self.get_state_json(db, "pending_orders")
+        pending = raw.get("orders", {}) if isinstance(raw, dict) else {}
+        total = Decimal("0.00")
+        for meta in pending.values():
+            try:
+                total += _dec(meta.get("notional"), Decimal("0.00"))
+            except ValueError:
+                continue
+        return total
+
+    def _forget_pending(self, db: VaultDB, client_order_id: str) -> None:
+        """Remove a client_order_id from the pending-order tracking state."""
+        pending = self.get_state_json(db, "pending_orders")
+        orders = pending.get("orders", {}) if isinstance(pending, dict) else {}
+        if client_order_id in orders:
+            del orders[client_order_id]
+            self.set_state_json(db, "pending_orders", {"orders": orders})
 
     def reconcile_pending(self, db: VaultDB, today: date) -> int:
         """
