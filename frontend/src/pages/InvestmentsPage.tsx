@@ -897,10 +897,11 @@ function InvestmentsForecastContent({
             </Button>
           </div>
 
-          {isDirty && forecast ? (
+          {forecast ? (
             <InvestmentsWhatIfChart
               savedSettings={savedSettings}
               whatIfPoints={forecast.points}
+              isDirty={isDirty}
             />
           ) : null}
         </CardContent>
@@ -967,15 +968,18 @@ function InvestmentsForecastContent({
 /**
  * Investments playground chart: the saved projection versus the current
  * what-if levers, with a timeline slider that truncates both curves.
- * Only rendered while the levers differ from the saved settings, so the
- * comparison always answers "how far off the plan am I?".
+ * Always rendered so the levers always have a visible playground — when
+ * nothing is dragged the two curves overlap, which itself shows that the
+ * what-if equals the saved plan.
  */
 function InvestmentsWhatIfChart({
   savedSettings,
   whatIfPoints,
+  isDirty,
 }: {
   savedSettings: InvestmentsSettings;
   whatIfPoints: InvestmentForecastPoint[];
+  isDirty: boolean;
 }) {
   const saved = useAsyncData(
     () =>
@@ -1019,8 +1023,9 @@ function InvestmentsWhatIfChart({
       <div>
         <h4 className="text-sm font-medium">Saved plan vs your what-if</h4>
         <p className="text-xs text-muted-foreground">
-          Projected value comparison while your levers differ from the saved
-          assumptions. Nothing persists until you save.
+          {isDirty
+            ? "Projected value comparison while your levers differ from the saved assumptions. Nothing persists until you save."
+            : "Both curves overlap while your levers match the saved settings. Drag a lever above to see the gap open."}
         </p>
       </div>
       {saved.loading && !saved.data ? (
