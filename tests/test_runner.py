@@ -175,3 +175,65 @@ def test_runner_simulate_deposit_via_app_db(vault, capsys):
     assert "Deposit recorded" in capsys.readouterr().out
     vault.session.commit()
     assert vault.get_engine_cash("core") == Decimal("65.00")
+
+
+def _fake_alpaca_broker():
+    """An AlpacaBroker with a fake trading client (no SDK credentials)."""
+    from core.broker import AlpacaBroker
+
+    broker = object.__new__(AlpacaBroker)
+    broker.is_paper = True
+    broker.trading_client = SimpleNamespace(get_order_by_id=_get_order_by_id)
+    return broker
+
+
+class _FakeOrder:
+    def __init__(self, order_id, status, filled_qty=None, filled_avg_price=None):
+        self.id = order_id
+        self.status = status
+        self.filled_qty = filled_qty
+        self.filled_avg_price = filled_avg_price
+
+
+def _get_order_by_id(order_id):
+    return _ORDER_REGISTRY[order_id]
+
+
+_ORDER_REGISTRY: dict = {}
+
+
+def test_pending_orders_are_reconciled_into_the_ledger(vault):
+    """Orders left pending by a market-closed run are recorded when they fill."""
+    from datetime import date
+
+    from core.broker import AlpacaBroker
+
+    broker = _fake_alpaca_broker()
+
+    # Seed: a $100 deposit plus a pending order that will fill at 50.00.
+    record_deposit(vault, Decimal("100.00"), Decimal("50.00"), "2026-12-17T00:00:00", "ref1")
+    _ORDER_REGISTRY["alpaca-1"] = _FakeOrder(
+        "alpaca-1", "ACCEPTED", filled_qty=None, filled_avg_price=None
+    )
+    broker._remember_pending(vault, "core_VOO_2026-12-17", _FakeOrder("alpaca-1", "ACCEPTED"), "VOO", "core")
+    assert broker.reconcile_pending(vault, date(2026, 12, 17)) == 0
+    assert vault.get_position("VOO", "core") is None
+
+    # The order fills at the next open; reconcile records the fill once.
+    _ORDER_REGISTRY["alpaca-1"] = _FakeOrder(
+        "alpaca-1", "FILLED", filled_qty="0.4875", filled_avg_price="50.00"
+    )
+    assert broker.reconcile_pending(vault, date(2026, 12, 18)) == 1
+    position = vault.get_position("VOO", "core")
+    assert position is not None and position["shares"] == Decimal("0.4875")
+    # The pending entry is dropped after recording.
+    assert broker.get_state_json(vault, "pending_orders") == {"orders": {}}
+    # A second reconcile double-counts nothing.
+    assert broker.reconcile_pending(vault, date(2026, 12, 18)) == 0
+
+    # Canceled/expired orders are dropped without recording.
+    broker._remember_pending(vault, "core_QQQ_2026-12-19", _FakeOrder("alpaca-2", "CANCELED"), "QQQ", "core")
+    _ORDER_REGISTRY["alpaca-2"] = _FakeOrder("alpaca-2", "CANCELED")
+    assert broker.reconcile_pending(vault, date(2026, 12, 19)) == 0
+    assert vault.get_position("QQQ", "core") is None
+    assert broker.get_state_json(vault, "pending_orders") == {"orders": {}}

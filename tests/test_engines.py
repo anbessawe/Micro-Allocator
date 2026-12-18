@@ -63,7 +63,7 @@ class FakeBroker:
     def settled_cash(self, db) -> Decimal:
         return db.get_engine_cash("core") + db.get_engine_cash("radar") + db.get_engine_cash("shield") + db.get_engine_cash("income")
 
-    def buy_notional(self, db, ticker, usd, engine, client_order_id, today, stop_price=None):
+    def buy_notional(self, db, ticker, usd, engine, client_order_id, today, stop_price=None, fill_timeout=None):
         from core.ledger import record_buy
 
         self.orders.append((ticker, engine, usd))

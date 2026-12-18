@@ -109,6 +109,7 @@ def _buy_core_weights(
     orders: List[str],
     min_order: Decimal,
     ref_prefix: str = "core",
+    fill_timeout: Decimal = Decimal("5.0"),
 ) -> None:
     """Buy each weighted ticker with its share of ``investable``."""
     for ticker, weight in weights.items():
@@ -123,6 +124,7 @@ def _buy_core_weights(
                 engine,
                 f"{ref_prefix}_{ticker}_{today.isoformat()}",
                 today,
+                fill_timeout=float(fill_timeout),
             )
             orders.append(result["order_id"])
         except ValueError as exc:
@@ -165,6 +167,7 @@ def run_income_engine(
             "income",
             f"income_{income_ticker}_{today.isoformat()}",
             today,
+            fill_timeout=float(_dec(cfg.get("fill_timeout", "5.0"))),
         )
         orders.append(result["order_id"])
     except ValueError as exc:
@@ -220,6 +223,7 @@ def run_shield_and_core(
                 "shield",
                 f"tax_{today.isoformat()}",
                 today,
+                fill_timeout=float(_dec(cfg.get("fill_timeout", "5.0"))),
             )
             db.set_state("tax_sgov_basis", str(tax_escrow))
             orders.append(result["order_id"])
@@ -242,7 +246,17 @@ def run_shield_and_core(
         if not _gate_approves(gate_fn, "MACRO_NEWS", summary):
             return orders
 
-        _buy_core_weights(db, broker, weights, investable, "core", today, orders, min_order)
+        _buy_core_weights(
+            db,
+            broker,
+            weights,
+            investable,
+            "core",
+            today,
+            orders,
+            min_order,
+            fill_timeout=_dec(cfg.get("fill_timeout", "5.0")),
+        )
     else:
         if bear_core_dip:
             dip_amount = (investable * BEAR_CORE_SHARE).quantize(CENT)
@@ -257,7 +271,15 @@ def run_shield_and_core(
                 return orders
             if dip_amount >= min_order:
                 _buy_core_weights(
-                    db, broker, weights, dip_amount, "core", today, orders, min_order
+                    db,
+                    broker,
+                    weights,
+                    dip_amount,
+                    "core",
+                    today,
+                    orders,
+                    min_order,
+                    fill_timeout=_dec(cfg.get("fill_timeout", "5.0")),
                 )
             if shield_amount >= min_order:
                 try:
@@ -268,6 +290,7 @@ def run_shield_and_core(
                         "core",
                         f"shield_{shield_ticker}_{today.isoformat()}",
                         today,
+                        fill_timeout=float(_dec(cfg.get("fill_timeout", "5.0"))),
                     )
                     orders.append(result["order_id"])
                 except ValueError as exc:
@@ -288,6 +311,7 @@ def run_shield_and_core(
                     "core",
                     f"shield_{shield_ticker}_{today.isoformat()}",
                     today,
+                    fill_timeout=float(_dec(cfg.get("fill_timeout", "5.0"))),
                 )
                 orders.append(result["order_id"])
             except ValueError as exc:

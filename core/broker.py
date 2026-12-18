@@ -211,12 +211,17 @@ class AlpacaBroker:
         client_order_id: str,
         today: date,
         stop_price: Optional[Decimal] = None,
+        fill_timeout: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         Submit a fractional notional buy and record the actual reported fill.
 
+        When the market is closed the order stays pending; pass a short
+        ``fill_timeout`` (the runner does) and the order is left for
+        ``reconcile_pending`` to record on a later run.
+
         Raises:
-            ValueError: If the buy is not permitted or the order does not fill.
+            ValueError: If the buy is not permitted or the order fails.
         """
         usd = _dec(usd)
         settled_cash = self.settled_cash(db)
@@ -232,7 +237,24 @@ class AlpacaBroker:
             client_order_id=client_order_id,
         )
         order = self.trading_client.submit_order(order_request)
-        order = self._await_fill(order)
+        timeout = 30.0 if fill_timeout is None else fill_timeout
+        try:
+            order = self._await_fill(order, timeout=timeout)
+        except ValueError:
+            if fill_timeout is None:
+                raise
+            # Market closed (or slow fill): leave the order pending and let
+            # reconcile_pending record it once it fills.
+            print(
+                f"Order {client_order_id} pending (market closed or slow fill)"
+            )
+            self._remember_pending(db, client_order_id, order, ticker, engine)
+            return {
+                "success": False,
+                "pending": True,
+                "order_id": str(order.id),
+                "client_order_id": client_order_id,
+            }
 
         filled_shares = _dec(order.filled_qty)
         filled_price = _dec(order.filled_avg_price)
@@ -257,6 +279,89 @@ class AlpacaBroker:
             "filled_shares": filled_shares,
             "order_id": client_order_id,
         }
+
+    def _remember_pending(
+        self,
+        db: VaultDB,
+        client_order_id: str,
+        order: Any,
+        ticker: str,
+        engine: str,
+    ) -> None:
+        """Track a pending order so a later run can record its fill."""
+        pending = self.get_state_json(db, "pending_orders")
+        orders = pending.get("orders", {}) if isinstance(pending, dict) else {}
+        orders[client_order_id] = {
+            "order_id": str(order.id),
+            "ticker": ticker,
+            "engine": engine,
+        }
+        self.set_state_json(db, "pending_orders", {"orders": orders})
+
+    def reconcile_pending(self, db: VaultDB, today: date) -> int:
+        """
+        Record fills for orders left pending by earlier runs (e.g. submitted
+        while the market was closed). Each pending client order id is stored
+        in kv_state; once Alpaca reports it FILLED the fill is recorded with
+        the same idempotency key, so nothing is double-counted.
+
+        Returns the number of pending orders recorded.
+        """
+        raw = self.get_state_json(db, "pending_orders")
+        pending = raw.get("orders", {}) if isinstance(raw, dict) else {}
+        if not pending:
+            return 0
+
+        recorded = 0
+        remaining: dict[str, dict] = {}
+        for client_order_id, meta in pending.items():
+            try:
+                order = self.trading_client.get_order_by_id(meta["order_id"])
+            except Exception as exc:
+                print(f"Warning: could not fetch pending order {client_order_id}: {exc}")
+                remaining[client_order_id] = meta
+                continue
+            status = str(getattr(order, "status", "")).split(".")[-1]
+            if status == "FILLED":
+                filled_shares = _dec(order.filled_qty)
+                filled_price = _dec(order.filled_avg_price)
+                if filled_shares > Decimal("0.00") and filled_price > Decimal("0.00"):
+                    record_buy(
+                        db,
+                        str(meta["ticker"]),
+                        str(meta["engine"]),
+                        filled_price * filled_shares,
+                        filled_shares,
+                        filled_price,
+                        today.isoformat(),
+                        client_order_id,
+                    )
+                    recorded += 1
+            elif status in ("CANCELED", "REJECTED", "EXPIRED"):
+                pass  # drop: the order will never fill
+            else:
+                remaining[client_order_id] = meta
+
+        self.set_state_json(db, "pending_orders", {"orders": remaining})
+        return recorded
+
+    @staticmethod
+    def get_state_json(db: VaultDB, key: str) -> Any:
+        import json
+
+        raw = db.get_state(key)
+        if not raw:
+            return {}
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return {}
+
+    @staticmethod
+    def set_state_json(db: VaultDB, key: str, value: Any) -> None:
+        import json
+
+        db.set_state(key, json.dumps(value))
 
     def _await_fill(self, order: Any, timeout: float = 30.0) -> Any:
         """Poll an order until it reaches a terminal state or timeout."""
@@ -424,6 +529,7 @@ class SimulationBroker:
         client_order_id: str,
         today: date,
         stop_price: Optional[Decimal] = None,
+        fill_timeout: Optional[float] = None,
     ) -> Dict[str, Any]:
         usd = _dec(usd)
         price = self._price(ticker)

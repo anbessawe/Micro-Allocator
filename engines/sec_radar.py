@@ -108,6 +108,7 @@ def run_radar(
                         "radar",
                         f"radar_etf_{radar_etf}_{today.isoformat()}",
                         today,
+                        fill_timeout=float(_dec(cfg.get("fill_timeout", "5.0"))),
                     )
                     orders.append(result["order_id"])
                     radar_cash = db.get_engine_cash("radar")
@@ -135,6 +136,7 @@ def run_radar(
                 "radar",
                 f"e2_{today.isoformat()}_{ticker}",
                 today,
+                fill_timeout=float(_dec(cfg.get("fill_timeout", "5.0"))),
             )
             orders.append(result["order_id"])
         except ValueError as exc:

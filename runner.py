@@ -313,6 +313,16 @@ def _run(args: argparse.Namespace, cfg: dict, db, commit) -> int:
     except Exception as exc:
         print(f"Warning: activity sync failed: {exc}")
 
+    # Record fills for orders left pending by earlier runs (e.g. submitted
+    # while the market was closed).
+    try:
+        if hasattr(broker, "reconcile_pending"):
+            pending_recorded = broker.reconcile_pending(db, date.today())
+            if pending_recorded:
+                print(f"Recorded {pending_recorded} pending order fill(s)")
+    except Exception as exc:
+        print(f"Warning: pending-order reconciliation failed: {exc}")
+
     alloc_orders = run_shield_and_core(db, broker, gate_fn, date.today(), cfg)
     print(f"Allocation engine submitted {len(alloc_orders)} order(s)")
 
