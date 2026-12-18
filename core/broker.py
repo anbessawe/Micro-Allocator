@@ -191,7 +191,13 @@ class AlpacaBroker:
         return 0
 
     def settled_cash(self, db: VaultDB) -> Decimal:
-        """Return withdrawable cash, capped by virtual_cap in paper mode."""
+        """Return withdrawable cash, capped by virtual_cap in paper mode.
+
+        The broker balance is a ceiling, not the capital base: the engine may
+        only invest what the ledger has actually received (virtual_cap), so
+        stray broker cash (e.g. Alpaca's default $100k paper balance) never
+        leaks into engine decisions. Live mode uses the raw balance.
+        """
         account = self.trading_client.get_account()
         cash_withdrawable = _dec(
             getattr(account, "cash_withdrawable", None),

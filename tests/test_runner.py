@@ -31,19 +31,27 @@ import runner  # noqa: E402
 
 @pytest.fixture()
 def vault(tmp_path):
-    """A SQLAlchemyVaultDB over a fresh SQLite file-based app database."""
-    os.environ["DATABASE_URL"] = f"sqlite+pysqlite:///{tmp_path / 'app.db'}"
-    from api.database import SessionLocal, engine, init_db
+    """A SQLAlchemyVaultDB over a fresh SQLite file-based app database.
+
+    ``api.database`` builds its engine at import time, so each test must
+    rebind the module-level ``engine``/``SessionLocal`` to its own file —
+    otherwise every test would share the first test's database.
+    """
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'app.db'}"
+    os.environ["DATABASE_URL"] = database_url
+    import api.database as api_database
     from api.models import KVState  # noqa: F401  (register ORM models)
 
-    init_db()
-    session = SessionLocal()
+    api_database.engine = api_database.build_engine(database_url)
+    api_database.SessionLocal.configure(bind=api_database.engine)
+    api_database.init_db(api_database.engine)
+    session = api_database.SessionLocal()
     db = SQLAlchemyVaultDB(session)
     try:
         yield db
     finally:
         session.close()
-        engine.dispose()
+        api_database.engine.dispose()
 
 
 def _args(**overrides) -> argparse.Namespace:
@@ -121,6 +129,70 @@ def test_runner_simulated_prices_applied(vault):
     runner._apply_simulated_prices(cfg, "paper")
     assert cfg["prices"]["VOO"] == Decimal("600.00")
     assert cfg["prices"]["QQQ"] == Decimal("480.00")
+
+
+def test_merge_saved_settings_overrides_yaml(vault):
+    """The runner merges persisted Settings over the YAML config."""
+    from api.schemas import InvestmentsSettings
+    from api.services import sections as sections_service
+
+    sections_service.save_section_settings(
+        vault.session,
+        "investments",
+        InvestmentsSettings(
+            splits={
+                "core": Decimal("0.50"),
+                "radar": Decimal("0.20"),
+                "shield": Decimal("0.20"),
+                "income": Decimal("0.10"),
+            },
+            income_ticker="JEPQ",
+            radar_etf="QQQ",
+        ),
+    )
+    cfg: dict = {
+        "splits": {"core": Decimal("0.65"), "radar": Decimal("0.20"), "shield": Decimal("0.15")},
+        "income_ticker": "",
+        "radar_etf": "",
+    }
+    merged = runner._merge_saved_settings(vault.session, cfg)
+    assert merged["splits"]["core"] == Decimal("0.50")
+    assert merged["splits"]["income"] == Decimal("0.10")
+    assert merged["income_ticker"] == "JEPQ"
+    assert merged["radar_etf"] == "QQQ"
+
+
+def test_merge_saved_settings_without_session_is_noop():
+    """The SQLite backend (no session) leaves the YAML config untouched."""
+    cfg: dict = {"splits": {"core": Decimal("0.65")}}
+    assert runner._merge_saved_settings(None, cfg) is cfg
+
+
+def test_paper_settled_cash_capped_by_virtual_cap(monkeypatch):
+    """Paper mode never lets broker cash exceed the ledger's virtual_cap."""
+    from core.broker import AlpacaBroker
+
+    broker = object.__new__(AlpacaBroker)
+    broker.is_paper = True
+    broker.trading_client = SimpleNamespace(
+        get_account=lambda: SimpleNamespace(cash=Decimal("100000.00"), cash_withdrawable=None)
+    )
+
+    class _FakeVault:
+        def __init__(self, cap: str):
+            self._cap = cap
+
+        def get_state(self, key: str) -> str:
+            return self._cap if key == "virtual_cap" else ""
+
+    # Ledger only received $100: the broker's $100k is a ceiling, not capital.
+    assert broker.settled_cash(_FakeVault("100.00")) == Decimal("100.00")
+    # A larger ledger cap lifts the ceiling up to the broker balance.
+    assert broker.settled_cash(_FakeVault("250000.00")) == Decimal("100000.00")
+
+    # Live mode ignores virtual_cap entirely.
+    broker.is_paper = False
+    assert broker.settled_cash(_FakeVault("100.00")) == Decimal("100000.00")
 
 
 def test_runner_paper_cycle_records_into_app_db(vault, capsys, monkeypatch):

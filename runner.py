@@ -95,9 +95,11 @@ def _open_db(use_postgres: bool):
     """
     Open the ledger database the runner should operate on.
 
-    Returns ``(db, commit)`` where ``commit`` finalizes a run. ``db`` is a
-    ``SQLAlchemyVaultDB`` over the API's session when ``use_postgres`` is set,
-    otherwise a SQLite ``VaultDB`` (paper/live ledger files).
+    Returns ``(db, commit, session)`` where ``commit`` finalizes a run and
+    ``session`` is the underlying SQLAlchemy Session (``None`` for the
+    SQLite backend). ``db`` is a ``SQLAlchemyVaultDB`` over the API's
+    session when ``use_postgres`` is set, otherwise a SQLite ``VaultDB``
+    (paper/live ledger files).
     """
     if use_postgres:
         from api.database import SessionLocal, init_db
@@ -111,10 +113,29 @@ def _open_db(use_postgres: bool):
         if session.get(KVState, "trading_mode") is None:
             session.add(KVState(key="trading_mode", value="paper"))
             session.commit()
-        return SQLAlchemyVaultDB(session), session.commit
+        return SQLAlchemyVaultDB(session), session.commit, session
 
     db = VaultDB(None)
-    return db, db.close
+    return db, db.close, None
+
+
+def _merge_saved_settings(session, cfg: dict) -> dict:
+    """
+    Merge the persisted investment settings (Settings form) over the YAML
+    runtime config, mirroring the API's ``effective_investment_config``.
+
+    Without this the engine would trade on config.yaml defaults and ignore
+    the user's saved splits, weights, strategy toggles and income sleeve.
+    """
+    if session is None:
+        return cfg
+    try:
+        from api.services import sections as sections_service
+
+        return sections_service.effective_investment_config(session, cfg)
+    except Exception as exc:
+        print(f"Warning: saved settings merge failed ({exc}); using config.yaml")
+        return cfg
 
 
 def _resolve_mode(db, cfg: dict) -> str:
@@ -256,7 +277,8 @@ def main() -> int:
         cfg.setdefault("alpaca_api_key", app_settings.alpaca_api_key)
         cfg.setdefault("alpaca_secret_key", app_settings.alpaca_secret_key)
         os.environ.setdefault("ALPACA_PAPER", str(app_settings.alpaca_paper).lower())
-    db, commit = _open_db(args.use_app_db)
+    db, commit, session = _open_db(args.use_app_db)
+    cfg = _merge_saved_settings(session, cfg)
 
     try:
         return _run(args, cfg, db, commit)
