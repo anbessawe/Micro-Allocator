@@ -292,13 +292,33 @@ export interface ForecastScenarioSeries {
   key: string;
   label: string;
   expected_annual_return: string;
-  points: InvestmentForecastPoint[];
+  points: Array<Record<string, unknown>>;
 }
 
 export interface ForecastScenarios {
   assumptions: InvestmentsSettings;
   starting_value: string;
   starting_principal: string;
+  horizon_months: number;
+  scenarios: ForecastScenarioSeries[];
+}
+
+/** Rolling per-category monthly averages that seed the lever sliders. */
+export interface CategoryBaselines {
+  categories: Record<string, string>;
+  baseline_months: number;
+}
+
+export interface OverallScenarioRequest {
+  months?: number;
+  income_amounts?: Record<string, string>;
+  payment_amounts?: Record<string, string>;
+}
+
+export interface OverallScenario {
+  assumptions: OverallSettings;
+  starting_investment_value: string;
+  starting_net_worth: string;
   horizon_months: number;
   scenarios: ForecastScenarioSeries[];
 }
@@ -324,6 +344,15 @@ export interface IncomeForecastPoint {
   month: string;
   projected_income: string;
   cumulative_income: string;
+}
+
+export interface IncomeForecastPreviewRequest {
+  months?: number;
+  history_months?: number;
+  monthly_growth_percent?: string;
+  recurring_monthly_income?: string;
+  recurring_entries?: RecurringScenarioEntry[];
+  monthly_amounts?: Record<string, string>;
 }
 
 export interface IncomeForecast {

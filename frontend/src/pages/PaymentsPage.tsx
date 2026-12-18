@@ -11,6 +11,7 @@ import { useParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { CategoryBreakdownCard } from "@/components/common/CategoryBreakdown";
+import { CategoryLeversCard } from "@/components/charts/CategoryLeversCard";
 import { PeriodSelect } from "@/components/common/PeriodSelect";
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
@@ -69,6 +70,7 @@ import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import type {
   Category,
+  ForecastScenarioSeries,
   PaymentForecast,
   PaymentForecastPoint,
   PaymentMonthPoint,
@@ -666,9 +668,92 @@ function PaymentsForecastContent({
               />
             </CardContent>
           </Card>
+
+          <PaymentLeversCard
+            savedForecast={forecast}
+            months={Number.parseInt(scenario.months, 10)}
+            inflationPercent={scenario.monthly_inflation_percent.trim()}
+          />
         </>
       )}
     </div>
+  );
+}
+
+/**
+ * Payment playground: per-category levers seeded from the rolling 3-month
+ * averages, charted against the saved plan with a timeline slider. The
+ * levers replace the monthly payment base; inflation still applies on top.
+ */
+function PaymentLeversCard({
+  savedForecast,
+  months,
+  inflationPercent,
+}: {
+  savedForecast: PaymentForecast;
+  months: number;
+  inflationPercent: string;
+}) {
+  const baseline: ForecastScenarioSeries = {
+    key: "saved",
+    label: "Saved plan",
+    expected_annual_return: "0",
+    points: savedForecast.points.map((point) => ({
+      month: point.month,
+      projected_payments: point.projected_payments,
+      projected_income: "0",
+      projected_gain: "0",
+      projected_tax_escrow: "0",
+      after_tax_value: "0",
+      contributions: "0",
+      cumulative_payments: point.cumulative_payments,
+    })),
+  };
+
+  async function buildScenario(
+    levers: Array<{ category: string; amount: string }>,
+  ): Promise<ForecastScenarioSeries[]> {
+    const paymentAmounts: Record<string, string> = {};
+    for (const lever of levers) {
+      paymentAmounts[lever.category] = lever.amount.trim() || "0.00";
+    }
+    const result = await api.post<PaymentForecast>(
+      "/api/payments/forecast/preview",
+      {
+        months,
+        monthly_inflation_percent: inflationPercent,
+        monthly_amounts: paymentAmounts,
+      },
+    );
+    return [
+      {
+        key: "what-if",
+        label: "What-if",
+        expected_annual_return: "0",
+        points: result.points.map((point) => ({
+          month: point.month,
+          projected_payments: point.projected_payments,
+          projected_income: "0",
+          projected_gain: "0",
+          projected_tax_escrow: "0",
+          after_tax_value: "0",
+          contributions: "0",
+          cumulative_payments: point.cumulative_payments,
+        })),
+      },
+    ];
+  }
+
+  return (
+    <CategoryLeversCard
+      kind="payment"
+      valueKey="projected_payments"
+      valueLabel="projected payments"
+      buildScenario={buildScenario}
+      baseline={baseline}
+      maxHorizon={savedForecast.points.length}
+      leversAvailable
+    />
   );
 }
 

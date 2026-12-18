@@ -11,6 +11,7 @@ from api.auth import require_user
 from api.config import get_settings
 from api.database import get_db
 from api.schemas import (
+    CategoryBaselineResponse,
     DashboardResponse,
     ForecastScenariosResponse,
     IncomeForecastPreviewRequest,
@@ -21,6 +22,8 @@ from api.schemas import (
     InvestmentsSettings,
     OverallForecastResponse,
     OverallReportResponse,
+    OverallScenarioRequest,
+    OverallScenarioResponse,
     OverallSettings,
     PaymentForecastPreviewRequest,
     PaymentForecastResponse,
@@ -105,6 +108,31 @@ def overall_forecast(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
     return OverallForecastResponse.model_validate(data)
+
+
+@router.post("/overall/scenario", response_model=OverallScenarioResponse)
+def overall_scenario(
+    payload: OverallScenarioRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> OverallScenarioResponse:
+    """
+    Playground projection: the saved combined forecast versus a what-if
+    scenario built from per-category income/payment levers.
+    """
+    try:
+        data = sections_service.overall_scenario(
+            db,
+            _runtime_config(db),
+            _months(payload.months),
+            payload.income_amounts,
+            payload.payment_amounts,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return OverallScenarioResponse.model_validate(data)
 
 
 @router.get("/overall/settings", response_model=OverallSettings)
@@ -203,8 +231,10 @@ def investments_forecast_scenarios(
     """
     Current saved projection versus alternative return scenarios.
 
-    All curves share the saved horizon, deposit and tax settings; only the
-    expected annual return varies (±2 points plus a zero-growth floor).
+    All curves share the ledger starting value, monthly deposit, tax
+    rate and contribution duration; only the expected annual return varies
+    (±2 points plus a zero-growth floor). The horizon follows the saved
+    ``forecast_months``.
     """
     try:
         data = sections_service.investment_forecast_scenarios(
@@ -295,6 +325,18 @@ def incomes_report(
     return IncomeReportResponse.model_validate(data)
 
 
+@router.get("/incomes/category-baselines", response_model=CategoryBaselineResponse)
+def incomes_category_baselines(
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> CategoryBaselineResponse:
+    """Rolling 3-month per-category income averages that seed the levers."""
+    return CategoryBaselineResponse(
+        categories=sections_service._category_baselines(db, "income"),
+        baseline_months=sections_service.CATEGORY_BASELINE_MONTHS,
+    )
+
+
 @router.get("/incomes/forecast", response_model=IncomeForecastResponse)
 def incomes_forecast(
     months: Optional[int] = Query(default=None, ge=1, le=120),
@@ -339,7 +381,8 @@ def incomes_forecast_preview(
     )
     try:
         data = sections_service.income_forecast(
-            db, payload.months, overrides, scenario
+            db, payload.months, overrides, scenario,
+            monthly_amounts=payload.monthly_amounts,
         )
     except ValueError as exc:
         raise HTTPException(
@@ -382,6 +425,42 @@ def payments_report(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
     return PaymentReportResponse.model_validate(data)
+
+
+@router.get("/payments/category-baselines", response_model=CategoryBaselineResponse)
+def payments_category_baselines(
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> CategoryBaselineResponse:
+    """Rolling 3-month per-category payment averages that seed the levers."""
+    return CategoryBaselineResponse(
+        categories=sections_service._category_baselines(db, "payment"),
+        baseline_months=sections_service.CATEGORY_BASELINE_MONTHS,
+    )
+
+
+@router.get("/overall/category-baselines", response_model=CategoryBaselineResponse)
+def overall_category_baselines(
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> CategoryBaselineResponse:
+    """
+    Merged income + payment baselines for the combined playground.
+
+    Income categories keep their names; payment categories are prefixed with
+    ``Payment:`` so the two lever sets never collide. The client strips the
+    prefix when submitting the scenario.
+    """
+    income = sections_service._category_baselines(db, "income")
+    payments = sections_service._category_baselines(db, "payment")
+    merged = dict(income)
+    merged.update(
+        {f"Payment:{category}": amount for category, amount in payments.items()}
+    )
+    return CategoryBaselineResponse(
+        categories=merged,
+        baseline_months=sections_service.CATEGORY_BASELINE_MONTHS,
+    )
 
 
 @router.get("/payments/forecast", response_model=PaymentForecastResponse)
@@ -428,7 +507,8 @@ def payments_forecast_preview(
     )
     try:
         data = sections_service.payment_forecast(
-            db, payload.months, overrides, scenario
+            db, payload.months, overrides, scenario,
+            monthly_amounts=payload.monthly_amounts,
         )
     except ValueError as exc:
         raise HTTPException(

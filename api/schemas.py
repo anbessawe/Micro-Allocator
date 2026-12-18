@@ -370,6 +370,10 @@ class IncomeForecastPreviewRequest(BaseModel):
     monthly_growth_percent: Optional[Decimal] = None
     recurring_monthly_income: Optional[Decimal] = None
     recurring_entries: Optional[List[RecurringScenarioEntry]] = None
+    # Per-category lever amounts (the playground's sliders). When present
+    # they replace the schedule/history basis: the projection starts from
+    # the sum of the levered amounts every month, before growth.
+    monthly_amounts: Optional[Dict[str, Decimal]] = None
 
     @field_validator("monthly_growth_percent", mode="before")
     @classmethod
@@ -385,6 +389,21 @@ class IncomeForecastPreviewRequest(BaseModel):
             return None
         return _strict_decimal(value, "recurring_monthly_income")
 
+    @field_validator("monthly_amounts", mode="before")
+    @classmethod
+    def _validate_amounts(cls, value: object) -> Optional[Dict[str, Decimal]]:
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            raise ValueError("Monthly amounts must be an object")
+        cleaned: Dict[str, Decimal] = {}
+        for key, raw in value.items():
+            parsed = _strict_decimal(raw, str(key))
+            if parsed < Decimal("0.00"):
+                raise ValueError(f"{key} must be non-negative")
+            cleaned[str(key)] = parsed
+        return cleaned
+
 
 class PaymentForecastPreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -394,6 +413,10 @@ class PaymentForecastPreviewRequest(BaseModel):
     monthly_inflation_percent: Optional[Decimal] = None
     recurring_monthly_payments: Optional[Decimal] = None
     recurring_entries: Optional[List[RecurringScenarioEntry]] = None
+    # Per-category lever amounts (the playground's sliders). When present
+    # they replace the schedule/history basis: the projection starts from
+    # the sum of the levered amounts every month, before inflation.
+    monthly_amounts: Optional[Dict[str, Decimal]] = None
 
     @field_validator("monthly_inflation_percent", mode="before")
     @classmethod
@@ -408,6 +431,21 @@ class PaymentForecastPreviewRequest(BaseModel):
         if value is None:
             return None
         return _strict_decimal(value, "recurring_monthly_payments")
+
+    @field_validator("monthly_amounts", mode="before")
+    @classmethod
+    def _validate_amounts(cls, value: object) -> Optional[Dict[str, Decimal]]:
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            raise ValueError("Monthly amounts must be an object")
+        cleaned: Dict[str, Decimal] = {}
+        for key, raw in value.items():
+            parsed = _strict_decimal(raw, str(key))
+            if parsed < Decimal("0.00"):
+                raise ValueError(f"{key} must be non-negative")
+            cleaned[str(key)] = parsed
+        return cleaned
 
 
 class InvestmentForecastPreviewRequest(BaseModel):
@@ -749,18 +787,70 @@ class InvestmentsForecastResponse(BaseModel):
 
 
 class ForecastScenarioSeries(BaseModel):
-    """One projection curve for the scenario-comparison chart."""
+    """One projection curve for the scenario-comparison chart.
+
+    ``points`` holds either investment or overall forecast points; the
+    chart only reads ``month``/``projected_value``/``projected_net_worth``
+    geometry fields, so a permissive union keeps both sections reusable.
+    """
 
     key: str
     label: str
     expected_annual_return: Decimal
-    points: List[InvestmentForecastPoint]
+    points: List[Any]
 
 
 class ForecastScenariosResponse(BaseModel):
     assumptions: InvestmentsSettings
     starting_value: Decimal
     starting_principal: Decimal
+    horizon_months: int
+    scenarios: List[ForecastScenarioSeries]
+
+
+class CategoryBaselineResponse(BaseModel):
+    """Rolling per-category monthly averages that seed the lever sliders."""
+
+    categories: Dict[str, Decimal]
+    baseline_months: int
+
+
+class OverallScenarioRequest(BaseModel):
+    """What-if levers for the combined Overall playground."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    months: Optional[int] = Field(default=None, ge=1, le=120)
+    income_amounts: Optional[Dict[str, Decimal]] = None
+    payment_amounts: Optional[Dict[str, Decimal]] = None
+
+    @field_validator("income_amounts", "payment_amounts", mode="before")
+    @classmethod
+    def _validate_amounts(cls, value: object) -> Optional[Dict[str, Decimal]]:
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            raise ValueError("Category amounts must be an object")
+        cleaned: Dict[str, Decimal] = {}
+        for key, raw in value.items():
+            parsed = _strict_decimal(raw, str(key))
+            if parsed < Decimal("0.00"):
+                raise ValueError(f"{key} must be non-negative")
+            cleaned[str(key)] = parsed
+        return cleaned
+
+    @field_validator("income_amounts", "payment_amounts")
+    @classmethod
+    def _validate_amount_count(cls, value: Optional[Dict[str, Decimal]]) -> Optional[Dict[str, Decimal]]:
+        if value is not None and len(value) > 50:
+            raise ValueError("At most 50 category levers")
+        return value
+
+
+class OverallScenarioResponse(BaseModel):
+    assumptions: OverallSettings
+    starting_investment_value: Decimal
+    starting_net_worth: Decimal
     horizon_months: int
     scenarios: List[ForecastScenarioSeries]
 

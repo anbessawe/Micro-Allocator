@@ -67,6 +67,10 @@ PAYMENT_QUERY_OVERRIDE_FIELDS = {
     "recurring_monthly_payments",
 }
 
+# Trailing calendar months used to seed the forecast playground's
+# per-category lever sliders (rolling monthly average per category).
+CATEGORY_BASELINE_MONTHS = 3
+
 
 # ---------------------------------------------------------------------------
 # Settings persistence
@@ -373,6 +377,42 @@ def _health_score(total_income: Decimal, total_payments: Decimal) -> int:
     return int(score.to_integral_value(rounding=ROUND_HALF_UP))
 
 
+def _category_baselines(
+    db: Session, kind: str, months: int = CATEGORY_BASELINE_MONTHS
+) -> Dict[str, Decimal]:
+    """
+    Rolling per-category monthly averages over the trailing ``months``
+    calendar months (this month included).
+
+    These seed the forecast playground's category levers: each slider starts
+    at the category's average monthly amount so "what if Salary were $X" is
+    one drag away. Categories with no history are omitted.
+    """
+    if months < 1:
+        raise ValueError("Baseline months must be positive")
+    today = date.today()
+    first_index = today.year * 12 + (today.month - 1)
+    start_index = first_index - (months - 1)
+    start_year, start_month0 = divmod(start_index, 12)
+    start = datetime(start_year, start_month0 + 1, 1)
+    transactions = _transactions(db, start, datetime.now())
+    is_income = kind == "income"
+    per_month: Dict[str, Dict[str, Decimal]] = defaultdict(
+        lambda: defaultdict(lambda: ZERO)
+    )
+    for transaction in transactions:
+        amount = parse_decimal(transaction.amount, field="transactions.amount")
+        if is_income and amount > ZERO:
+            per_month[_month_key(transaction.date)][transaction.category] += amount
+        elif not is_income and amount < ZERO:
+            per_month[_month_key(transaction.date)][transaction.category] += -amount
+    totals: Dict[str, Decimal] = defaultdict(lambda: ZERO)
+    for values in per_month.values():
+        for category, amount in values.items():
+            totals[category] += amount
+    return {category: money(total / Decimal(months)) for category, total in totals.items()}
+
+
 def _ts_in_period(ts: str, start: datetime, end: datetime) -> bool:
     if not ts:
         return False
@@ -590,6 +630,7 @@ def income_forecast(
     months: Optional[int] = None,
     overrides: Optional[Mapping[str, object]] = None,
     scenario_entries: Optional[List[Any]] = None,
+    monthly_amounts: Optional[Mapping[str, Decimal]] = None,
 ) -> Dict[str, Any]:
     settings, count, labels, average = _forecast_series(
         db, "incomes", months, overrides, INCOME_QUERY_OVERRIDE_FIELDS
@@ -598,19 +639,29 @@ def income_forecast(
     growth = parse_decimal(
         settings.monthly_growth_percent, field="monthly_growth_percent"
     ) / HUNDRED
-    entries = (
-        list(scenario_entries)
-        if scenario_entries is not None
-        else tracker_service.list_recurring_entries(db, "income")
-    )
-    schedule_count = len(entries)
-    if schedule_count > 0:
-        schedule = _schedule_values(entries, labels)
-        projected = _apply_growth(list(zip(labels, schedule)), growth)
+    if monthly_amounts is not None:
+        # Per-category lever override: the projection starts from the sum of
+        # the levered category amounts every month (before growth). The
+        # horizon always comes from the (possibly overridden) months so the
+        # timeline slider governs the chart length.
+        labels = _next_month_labels(count)
+        total = money(sum(monthly_amounts.values(), ZERO))
+        projected = _project_months(total, growth, labels)
+        schedule_count = 0
     else:
-        override = money(parse_decimal(settings.recurring_monthly_income))
-        base = override if override > ZERO else average
-        projected = _project_months(base, growth, labels)
+        entries = (
+            list(scenario_entries)
+            if scenario_entries is not None
+            else tracker_service.list_recurring_entries(db, "income")
+        )
+        schedule_count = len(entries)
+        if schedule_count > 0:
+            schedule = _schedule_values(entries, labels)
+            projected = _apply_growth(list(zip(labels, schedule)), growth)
+        else:
+            override = money(parse_decimal(settings.recurring_monthly_income))
+            base = override if override > ZERO else average
+            projected = _project_months(base, growth, labels)
     cumulative = ZERO
     points: List[IncomeForecastPoint] = []
     for label, value in projected:
@@ -636,6 +687,7 @@ def payment_forecast(
     months: Optional[int] = None,
     overrides: Optional[Mapping[str, object]] = None,
     scenario_entries: Optional[List[Any]] = None,
+    monthly_amounts: Optional[Mapping[str, Decimal]] = None,
 ) -> Dict[str, Any]:
     settings, count, labels, average = _forecast_series(
         db, "payments", months, overrides, PAYMENT_QUERY_OVERRIDE_FIELDS
@@ -644,19 +696,29 @@ def payment_forecast(
     inflation = parse_decimal(
         settings.monthly_inflation_percent, field="monthly_inflation_percent"
     ) / HUNDRED
-    entries = (
-        list(scenario_entries)
-        if scenario_entries is not None
-        else tracker_service.list_recurring_entries(db, "payment")
-    )
-    schedule_count = len(entries)
-    if schedule_count > 0:
-        schedule = _schedule_values(entries, labels)
-        projected = _apply_growth(list(zip(labels, schedule)), inflation)
+    if monthly_amounts is not None:
+        # Per-category lever override: the projection starts from the sum of
+        # the levered category amounts every month (before inflation). The
+        # horizon always comes from the (possibly overridden) months so the
+        # timeline slider governs the chart length.
+        labels = _next_month_labels(count)
+        total = money(sum(monthly_amounts.values(), ZERO))
+        projected = _project_months(total, inflation, labels)
+        schedule_count = 0
     else:
-        override = money(parse_decimal(settings.recurring_monthly_payments))
-        base = override if override > ZERO else average
-        projected = _project_months(base, inflation, labels)
+        entries = (
+            list(scenario_entries)
+            if scenario_entries is not None
+            else tracker_service.list_recurring_entries(db, "payment")
+        )
+        schedule_count = len(entries)
+        if schedule_count > 0:
+            schedule = _schedule_values(entries, labels)
+            projected = _apply_growth(list(zip(labels, schedule)), inflation)
+        else:
+            override = money(parse_decimal(settings.recurring_monthly_payments))
+            base = override if override > ZERO else average
+            projected = _project_months(base, inflation, labels)
     cumulative = ZERO
     points: List[PaymentForecastPoint] = []
     for label, value in projected:
@@ -871,6 +933,96 @@ def overall_forecast(
         "starting_investment_value": starting_investment_value,
         "starting_net_worth": starting_net_worth,
         "points": points,
+    }
+
+
+def overall_scenario(
+    db: Session,
+    cfg: Mapping[str, Any],
+    months: Optional[int] = None,
+    income_amounts: Optional[Mapping[str, Decimal]] = None,
+    payment_amounts: Optional[Mapping[str, Decimal]] = None,
+) -> Dict[str, Any]:
+    """
+    Playground projection: the saved combined forecast versus a what-if
+    scenario built from per-category income/payment levers.
+
+    Both curves share the ledger starting values and investment assumptions;
+    the scenario curve replaces the monthly income/payments with the levered
+    category totals. The horizon is the saved ``forecast_months`` unless
+    overridden. Returns two ``OverallScenarioCurve``-shaped series.
+    """
+    settings: OverallSettings = get_section_settings(db, "overall")
+    count = months if months is not None else int(settings.forecast_months)
+    if count < 1 or count > 120:
+        raise ValueError("Forecast months must be between 1 and 120")
+
+    baseline = overall_forecast(db, cfg, months=count)
+    scenario_points: List[OverallForecastPoint] = []
+    if income_amounts is not None or payment_amounts is not None:
+        income = income_forecast(
+            db, months=count, monthly_amounts=income_amounts or {}
+        )
+        payments = payment_forecast(
+            db, months=count, monthly_amounts=payment_amounts or {}
+        )
+        investments = investment_forecast(db, cfg, months=count)
+        cumulative_net = ZERO
+        for idx in range(count):
+            income_point = income["points"][idx]
+            payment_point = payments["points"][idx]
+            investment_point = investments["points"][idx]
+            net = money(
+                parse_decimal(income_point.projected_income)
+                - parse_decimal(payment_point.projected_payments)
+            )
+            cumulative_net = money(cumulative_net + net)
+            projected_value = money(
+                parse_decimal(investment_point.projected_value)
+            )
+            scenario_points.append(
+                OverallForecastPoint(
+                    month=income_point.month,
+                    projected_income=parse_decimal(
+                        income_point.projected_income
+                    ),
+                    projected_payments=parse_decimal(
+                        payment_point.projected_payments
+                    ),
+                    projected_net_cash_flow=net,
+                    cumulative_net_cash_flow=cumulative_net,
+                    projected_investment_value=projected_value,
+                    projected_tax_escrow=parse_decimal(
+                        investment_point.projected_tax_escrow
+                    ),
+                    projected_net_worth=money(projected_value + cumulative_net),
+                )
+            )
+
+    scenarios = [
+        ForecastScenarioSeries(
+            key="saved",
+            label="Saved plan",
+            expected_annual_return=ZERO,
+            points=baseline["points"],
+        )
+    ]
+    if scenario_points:
+        scenarios.append(
+            ForecastScenarioSeries(
+                key="scenario",
+                label="What-if",
+                expected_annual_return=ZERO,
+                points=scenario_points,
+            )
+        )
+
+    return {
+        "assumptions": settings,
+        "starting_investment_value": baseline["starting_investment_value"],
+        "starting_net_worth": baseline["starting_net_worth"],
+        "horizon_months": count,
+        "scenarios": scenarios,
     }
 
 

@@ -14,6 +14,7 @@ import { Link, useParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { CategoryBreakdownCard } from "@/components/common/CategoryBreakdown";
+import { CategoryLeversCard } from "@/components/charts/CategoryLeversCard";
 import { PeriodSelect } from "@/components/common/PeriodSelect";
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
@@ -47,11 +48,13 @@ import {
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import type {
+  ForecastScenarioSeries,
   LedgerEntry,
   MonthlyCashFlowPoint,
   OverallForecast,
   OverallForecastPoint,
   OverallReport,
+  OverallScenario,
   OverallSettings,
 } from "@/types";
 
@@ -545,9 +548,61 @@ function OverallForecastTab() {
               />
             </CardContent>
           </Card>
+
+          <OverallPlaygroundCard savedForecast={data} />
         </>
       )}
     </div>
+  );
+}
+
+/**
+ * Combined playground: category income AND payment levers in one card,
+ * charting the saved combined net-worth plan versus the what-if scenario
+ * with a timeline slider. Nothing persists until assumptions are saved.
+ */
+function OverallPlaygroundCard({ savedForecast }: { savedForecast: OverallForecast }) {
+  async function buildScenario(
+    levers: Array<{ category: string; amount: string }>,
+  ): Promise<ForecastScenarioSeries[]> {
+    const incomeAmounts: Record<string, string> = {};
+    const paymentAmounts: Record<string, string> = {};
+    for (const lever of levers) {
+      if (lever.category.startsWith("Payment:")) {
+        paymentAmounts[lever.category.slice("Payment:".length)] =
+          lever.amount.trim() || "0.00";
+      } else {
+        incomeAmounts[lever.category] = lever.amount.trim() || "0.00";
+      }
+    }
+    const result = await api.post<OverallScenario>("/api/overall/scenario", {
+      months: savedForecast.assumptions.forecast_months,
+      income_amounts: incomeAmounts,
+      payment_amounts: paymentAmounts,
+    });
+    return result.scenarios.filter((item) => item.key === "scenario");
+  }
+
+  const savedCurve: ForecastScenarioSeries = {
+    key: "saved",
+    label: "Saved plan",
+    expected_annual_return: "0",
+    points: savedForecast.points.map((point) => ({
+      month: point.month,
+      projected_net_worth: point.projected_net_worth,
+    })),
+  };
+
+  return (
+    <CategoryLeversCard
+      baselinesUrl="/api/overall/category-baselines"
+      valueKey="projected_net_worth"
+      valueLabel="projected net worth"
+      buildScenario={buildScenario}
+      baseline={savedCurve}
+      maxHorizon={savedForecast.assumptions.forecast_months}
+      leversAvailable
+    />
   );
 }
 

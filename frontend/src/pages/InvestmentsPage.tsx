@@ -16,6 +16,7 @@ import { toast } from "sonner";
 
 import { PerformanceChart } from "@/components/charts/PerformanceChart";
 import { ScenarioChart } from "@/components/charts/ScenarioChart";
+import { TimelineSlider } from "@/components/charts/MultiLineChart";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { StatCard } from "@/components/common/StatCard";
 import { Field } from "@/components/forms/Field";
@@ -1020,40 +1021,13 @@ function ScenarioComparisonCard() {
           </Alert>
         )}
         <ScenarioChart scenarios={state.data.scenarios} horizonMonths={effectiveHorizon} />
-        <div className="space-y-2">
-          <div className="flex items-center justify-between text-sm">
-            <Label htmlFor="scenario-timeline">Timeline</Label>
-            <span className="text-muted-foreground tabular-nums">
-              Month {effectiveHorizon} of {maxHorizon}
-              {timeline !== null && timeline !== maxHorizon ? " (custom)" : ""}
-            </span>
-          </div>
-          <input
-            id="scenario-timeline"
-            type="range"
-            min={1}
-            max={Math.max(maxHorizon, 1)}
-            step={1}
-            value={effectiveHorizon}
-            aria-valuetext={`Month ${effectiveHorizon} of ${maxHorizon}`}
-            onChange={(event) => setTimeline(Number(event.target.value))}
-            className="h-2 w-full cursor-pointer appearance-none rounded-full bg-muted accent-indigo-600"
-          />
-          <div className="flex justify-between text-xs text-muted-foreground">
-            <span>1 month</span>
-            <span>{maxHorizon} months</span>
-          </div>
-          {timeline !== null && timeline !== maxHorizon && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setTimeline(null)}
-            >
-              Reset to full horizon
-            </Button>
-          )}
-        </div>
+        <TimelineSlider
+          id="scenario-timeline"
+          value={effectiveHorizon}
+          max={maxHorizon}
+          onChange={(next) => setTimeline(next)}
+          onReset={() => setTimeline(null)}
+        />
       </CardContent>
     </Card>
   );

@@ -231,6 +231,27 @@ def test_sections_end_to_end(client: TestClient) -> None:
     assert preview_data["points"][2]["projected_income"] == "0.00"
     assert preview_data["points"][1]["cumulative_income"] == "6300.00"
 
+    # --- Category lever preview: sliders replace the schedule basis --------
+    lever_preview = client.post(
+        "/api/incomes/forecast/preview",
+        json={
+            "months": 3,
+            "monthly_growth_percent": "10.00",
+            "monthly_amounts": {"Salary": "1000.00", "Bonus": "500.00"},
+        },
+    )
+    assert lever_preview.status_code == 200, lever_preview.text
+    lever_data = lever_preview.json()
+    assert lever_data["recurring_schedule_count"] == 0
+    assert Decimal(lever_data["points"][0]["projected_income"]) == Decimal("1500.00")
+    assert Decimal(lever_data["points"][1]["projected_income"]) == Decimal("1650.00")
+    assert Decimal(lever_data["points"][2]["projected_income"]) == Decimal("1815.00")
+    bad_lever = client.post(
+        "/api/incomes/forecast/preview",
+        json={"months": 2, "monthly_amounts": {"Salary": "-1.00"}},
+    )
+    assert bad_lever.status_code == 422, bad_lever.text
+
     payment_forecast = client.get("/api/payments/forecast?months=4")
     assert payment_forecast.status_code == 200, payment_forecast.text
     pay_points = payment_forecast.json()["points"]
@@ -357,6 +378,61 @@ def test_sections_end_to_end(client: TestClient) -> None:
     overall_forecast = client.get("/api/overall/forecast?months=2")
     assert overall_forecast.status_code == 200, overall_forecast.text
     assert len(overall_forecast.json()["points"]) == 2
+
+    # --- Category baselines seed the lever sliders (rolling 3-month avg) ---
+    income_baselines = client.get("/api/incomes/category-baselines")
+    assert income_baselines.status_code == 200, income_baselines.text
+    assert income_baselines.json()["baseline_months"] == 3
+    # One Salary transaction of 5000 in the trailing window => 5000/3 per
+    # month, rounded half-up to cents.
+    assert Decimal(income_baselines.json()["categories"]["Salary"]) == Decimal("1666.67")
+    payment_baselines = client.get("/api/payments/category-baselines")
+    assert payment_baselines.status_code == 200, payment_baselines.text
+    pay_categories = payment_baselines.json()["categories"]
+    assert Decimal(pay_categories["Mortgage"]) == Decimal("500.00")
+    assert Decimal(pay_categories["Child Support"]) == Decimal("100.00")
+
+    # The combined playground baseline merges both kinds; payment categories
+    # carry the Payment: prefix so the lever sets never collide.
+    merged_baselines = client.get("/api/overall/category-baselines")
+    assert merged_baselines.status_code == 200, merged_baselines.text
+    merged_categories = merged_baselines.json()["categories"]
+    assert Decimal(merged_categories["Salary"]) == Decimal("1666.67")
+    assert Decimal(merged_categories["Payment:Mortgage"]) == Decimal("500.00")
+    assert Decimal(merged_categories["Payment:Child Support"]) == Decimal("100.00")
+
+    # --- Overall scenario playground: saved plan vs category levers --------
+    scenario = client.post(
+        "/api/overall/scenario",
+        json={
+            "months": 2,
+            "income_amounts": {"Salary": "6000.00"},
+            "payment_amounts": {"Mortgage": "500.00"},
+        },
+    )
+    assert scenario.status_code == 200, scenario.text
+    scenario_data = scenario.json()
+    assert scenario_data["horizon_months"] == 2
+    by_key = {item["key"]: item for item in scenario_data["scenarios"]}
+    assert set(by_key) == {"saved", "scenario"}
+    # The what-if curve projects 6000 income and 500 payments per month,
+    # so net cash flow is 5500/month; the saved plan keeps its own values.
+    assert Decimal(by_key["scenario"]["points"][0]["projected_income"]) == Decimal("6000.00")
+    assert Decimal(by_key["scenario"]["points"][0]["projected_payments"]) == Decimal("500.00")
+    assert Decimal(by_key["scenario"]["points"][0]["projected_net_cash_flow"]) == Decimal("5500.00")
+    assert Decimal(by_key["scenario"]["points"][-1]["projected_net_worth"]) > Decimal(
+        by_key["saved"]["points"][-1]["projected_net_worth"]
+    )
+    # Without levers only the saved curve is returned.
+    plain = client.post("/api/overall/scenario", json={"months": 2})
+    assert plain.status_code == 200, plain.text
+    assert len(plain.json()["scenarios"]) == 1
+    # Validation: negative lever and junk payload are rejected.
+    bad = client.post(
+        "/api/overall/scenario",
+        json={"months": 2, "income_amounts": {"Salary": "-5.00"}},
+    )
+    assert bad.status_code == 422, bad.text
 
     off_response = client.put("/api/trading-mode", json={"mode": "off"})
     assert off_response.status_code == 200, off_response.text

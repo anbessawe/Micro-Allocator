@@ -11,6 +11,7 @@ import { useParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { CategoryBreakdownCard } from "@/components/common/CategoryBreakdown";
+import { CategoryLeversCard } from "@/components/charts/CategoryLeversCard";
 import { PeriodSelect } from "@/components/common/PeriodSelect";
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
@@ -71,6 +72,7 @@ import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import type {
   Category,
+  ForecastScenarioSeries,
   IncomeForecast,
   IncomeForecastPoint,
   IncomeMonthPoint,
@@ -669,9 +671,92 @@ function IncomesForecastContent({
               />
             </CardContent>
           </Card>
+
+          <IncomeLeversCard
+            savedForecast={forecast}
+            months={Number.parseInt(scenario.months, 10)}
+            growthPercent={scenario.monthly_growth_percent.trim()}
+          />
         </>
       )}
     </div>
+  );
+}
+
+/**
+ * Income playground: per-category levers seeded from the rolling 3-month
+ * averages, charted against the saved plan with a timeline slider. The
+ * levers replace the monthly income base; growth still applies on top.
+ */
+function IncomeLeversCard({
+  savedForecast,
+  months,
+  growthPercent,
+}: {
+  savedForecast: IncomeForecast;
+  months: number;
+  growthPercent: string;
+}) {
+  const baseline: ForecastScenarioSeries = {
+    key: "saved",
+    label: "Saved plan",
+    expected_annual_return: "0",
+    points: savedForecast.points.map((point) => ({
+      month: point.month,
+      projected_income: point.projected_income,
+      projected_payments: "0",
+      projected_gain: "0",
+      projected_tax_escrow: "0",
+      after_tax_value: "0",
+      contributions: "0",
+      cumulative_income: point.cumulative_income,
+    })),
+  };
+
+  async function buildScenario(
+    levers: Array<{ category: string; amount: string }>,
+  ): Promise<ForecastScenarioSeries[]> {
+    const incomeAmounts: Record<string, string> = {};
+    for (const lever of levers) {
+      incomeAmounts[lever.category] = lever.amount.trim() || "0.00";
+    }
+    const result = await api.post<IncomeForecast>(
+      "/api/incomes/forecast/preview",
+      {
+        months,
+        monthly_growth_percent: growthPercent,
+        monthly_amounts: incomeAmounts,
+      },
+    );
+    return [
+      {
+        key: "what-if",
+        label: "What-if",
+        expected_annual_return: "0",
+        points: result.points.map((point) => ({
+          month: point.month,
+          projected_income: point.projected_income,
+          projected_payments: "0",
+          projected_gain: "0",
+          projected_tax_escrow: "0",
+          after_tax_value: "0",
+          contributions: "0",
+          cumulative_income: point.cumulative_income,
+        })),
+      },
+    ];
+  }
+
+  return (
+    <CategoryLeversCard
+      kind="income"
+      valueKey="projected_income"
+      valueLabel="projected income"
+      buildScenario={buildScenario}
+      baseline={baseline}
+      maxHorizon={savedForecast.points.length}
+      leversAvailable
+    />
   );
 }
 
