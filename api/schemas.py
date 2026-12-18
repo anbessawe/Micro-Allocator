@@ -482,6 +482,15 @@ class InvestmentsSettings(BaseModel):
     )
     shield_ticker: str = Field(default="SGOV", min_length=1, max_length=16)
     watchlist: List[str] = Field(default_factory=list)
+    # Strategy toggles: diversified radar ETF, income sleeve ticker, BEAR
+    # buy-the-dip routing, and momentum-based core rotation.
+    radar_etf: str = Field(default="", max_length=16)
+    income_ticker: str = Field(default="", max_length=16)
+    bear_core_dip: bool = False
+    core_rotation: bool = False
+    rotation_floor: Decimal = Field(
+        default=Decimal("0.25"), ge=Decimal("0"), le=Decimal("1")
+    )
 
     @field_validator("expected_annual_return", mode="before")
     @classmethod
@@ -509,7 +518,7 @@ class InvestmentsSettings(BaseModel):
         if not isinstance(value, dict):
             raise ValueError("Splits must be a mapping of engine to weight")
         cleaned: Dict[str, Decimal] = {}
-        allowed = {"core", "radar", "shield"}
+        allowed = {"core", "radar", "shield", "income"}
         for raw_key, raw_weight in value.items():
             key = str(raw_key).strip().lower()
             if key not in allowed:
@@ -521,7 +530,7 @@ class InvestmentsSettings(BaseModel):
         missing = allowed - set(cleaned.keys())
         if missing:
             raise ValueError(
-                "Splits must define core, radar and shield weights"
+                "Splits must define core, radar, shield and income weights"
             )
         total = sum(cleaned.values(), Decimal("0"))
         if abs(total - Decimal("1")) > Decimal("0.0001"):
@@ -587,6 +596,25 @@ class InvestmentsSettings(BaseModel):
         if len(cleaned) > 100:
             raise ValueError("Watchlist cannot contain more than 100 tickers")
         return cleaned
+
+    @field_validator("radar_etf", "income_ticker", mode="before")
+    @classmethod
+    def _validate_optional_ticker(cls, value: object) -> str:
+        if value is None:
+            return ""
+        ticker = str(value).strip().upper()
+        if not ticker:
+            return ""
+        if len(ticker) > 16 or not all(
+            char.isalnum() or char in ".-" for char in ticker
+        ):
+            raise ValueError(f"Invalid ticker: {ticker}")
+        return ticker
+
+    @field_validator("rotation_floor", mode="before")
+    @classmethod
+    def _validate_rotation_floor(cls, value: object) -> Decimal:
+        return _coerce_decimal(value, "rotation_floor")
 
 
 class IncomesSettings(BaseModel):

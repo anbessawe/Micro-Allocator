@@ -175,6 +175,39 @@ def _claim_ref(db: Session, ref_id: str, ts: str) -> bool:
     return True
 
 
+DEFAULT_SPLITS: Dict[str, Decimal] = {
+    "core": Decimal("0.65"),
+    "radar": Decimal("0.20"),
+    "shield": Decimal("0.15"),
+}
+
+
+def _effective_splits(
+    splits: Optional[Mapping[str, Decimal]]
+) -> Dict[str, Decimal]:
+    """
+    Validate and normalize an engine splits mapping.
+
+    Unknown engines are rejected; weights must be non-negative and sum to
+    1.0 (within tolerance). ``None`` falls back to the default 65/20/15.
+    """
+    if splits is None:
+        return dict(DEFAULT_SPLITS)
+    cleaned: Dict[str, Decimal] = {}
+    for raw_engine, raw_weight in splits.items():
+        engine = str(raw_engine).strip().lower()
+        if engine not in {"core", "radar", "shield", "income"}:
+            raise ValueError(f"Unknown engine split: {raw_engine}")
+        weight = parse_decimal(raw_weight, field=f"splits.{engine}")
+        if weight < ZERO:
+            raise ValueError("Engine split weights must be non-negative")
+        cleaned[engine] = weight
+    total = sum(cleaned.values(), ZERO)
+    if abs(total - Decimal("1")) > Decimal("0.0001"):
+        raise ValueError("Engine split weights must sum to 1.0")
+    return cleaned
+
+
 def record_deposit(
     db: Session,
     amount: Decimal,
@@ -191,21 +224,16 @@ def record_deposit(
     if voo_price <= ZERO:
         raise ValueError("VOO price must be positive")
 
-    radar_pct = Decimal("0.20")
-    shield_pct = Decimal("0.15")
-    if splits is not None:
-        radar_pct = parse_decimal(splits.get("radar", radar_pct), field="splits.radar")
-        shield_pct = parse_decimal(
-            splits.get("shield", shield_pct), field="splits.shield"
-        )
-        if radar_pct < ZERO or shield_pct < ZERO or radar_pct + shield_pct > Decimal("1"):
-            raise ValueError("Invalid engine split configuration")
-
-    radar_amount = money(amount * radar_pct, field="radar_amount")
-    shield_amount = money(amount * shield_pct, field="shield_amount")
-    core_amount = money(
-        amount - radar_amount - shield_amount, field="core_amount"
-    )
+    split_map = _effective_splits(splits)
+    engine_amounts: List[Tuple[str, Decimal]] = []
+    assigned = ZERO
+    for engine in ("radar", "shield", "income"):
+        pct = split_map.get(engine, ZERO)
+        engine_amount = money(amount * pct, field=f"{engine}_amount")
+        engine_amounts.append((engine, engine_amount))
+        assigned += engine_amount
+    core_amount = money(amount - assigned, field="core_amount")
+    engine_amounts.append(("core", core_amount))
 
     if db.get(RefRegistry, ref_id) is not None:
         return False
@@ -213,11 +241,7 @@ def record_deposit(
     try:
         if not _claim_ref(db, ref_id, ts):
             return False
-        for engine, engine_amount in (
-            ("core", core_amount),
-            ("radar", radar_amount),
-            ("shield", shield_amount),
-        ):
+        for engine, engine_amount in engine_amounts:
             db.add(
                 LedgerEntry(
                     ts=ts,
@@ -749,7 +773,7 @@ def get_dashboard_data(db: Session, cfg: Dict[str, Any]) -> Dict[str, Any]:
 
     engine_balances = [
         {"engine": engine, "cash": get_engine_cash(db, engine)}
-        for engine in ("core", "radar", "shield")
+        for engine in ("core", "radar", "shield", "income")
     ]
 
     today = date.today()
@@ -793,14 +817,7 @@ def get_dashboard_data(db: Session, cfg: Dict[str, Any]) -> Dict[str, Any]:
         "recent_ledger": recent_ledger,
         "price_warnings": price_warnings,
         "config": {
-            "splits": cfg.get(
-                "splits",
-                {
-                    "core": Decimal("0.65"),
-                    "radar": Decimal("0.20"),
-                    "shield": Decimal("0.15"),
-                },
-            ),
+            "splits": cfg.get("splits", dict(DEFAULT_SPLITS)),
             "core_weights": cfg.get(
                 "core_weights", {"VOO": Decimal("0.75"), "QQQ": Decimal("0.25")}
             ),
@@ -811,6 +828,10 @@ def get_dashboard_data(db: Session, cfg: Dict[str, Any]) -> Dict[str, Any]:
             ),
             "shield_ticker": str(cfg.get("shield_ticker", "SGOV")),
             "watchlist": list(cfg.get("watchlist", []) or []),
+            "radar_etf": str(cfg.get("radar_etf", "") or ""),
+            "income_ticker": str(cfg.get("income_ticker", "") or ""),
+            "bear_core_dip": bool(cfg.get("bear_core_dip", False)),
+            "core_rotation": bool(cfg.get("core_rotation", False)),
         },
     }
 

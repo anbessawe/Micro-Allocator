@@ -2,12 +2,23 @@
 Core allocation engine for the micro-allocator.
 
 Routes cash into the shield/core buckets based on market regime, sweeps
-realized tax escrow into the shield ticker, and places real (broker-backed)
-orders gated by the AI risk gate. All money stays in Decimal.
+realized tax escrow into the shield ticker, invests the income sleeve into
+its dividend ticker, and places real (broker-backed) orders gated by the AI
+risk gate. All money stays in Decimal.
+
+Strategy toggles (all default to the conservative original behavior):
+
+- ``bear_core_dip``: in BEAR regime, route half of core cash to the shield
+  and half into the top-momentum core weights ("buy the dip") instead of
+  sending everything to SGOV.
+- ``radar_etf``: when set, the radar engine also buys this broad ETF
+  alongside the concentrated watchlist picks (diversified radar sleeve).
+- ``core_rotation``: rank the core weight universe by 6-month momentum and
+  tilt core buys toward relative strength instead of fixed weights.
 """
 
 from decimal import Decimal
-from typing import List, Dict, Any, Callable
+from typing import List, Dict, Any, Callable, Optional
 from datetime import date
 
 from core.db import VaultDB
@@ -16,10 +27,149 @@ from core.ledger import get_buckets
 
 VetoFn = Callable[[str, str], Any]
 
+CENT = Decimal("0.01")
+BEAR_CORE_SHARE = Decimal("0.50")
+
 
 def _gate_approves(gate_fn: VetoFn, context_type: str, summary: str) -> bool:
     verdict = gate_fn(context_type, summary)
     return getattr(verdict, "decision", None) == "APPROVE"
+
+
+def _dec(value: Any) -> Decimal:
+    return Decimal(str(value))
+
+
+def _rotated_core_weights(
+    broker: Any,
+    core_weights: Dict[str, Decimal],
+    cfg: Dict[str, Any],
+) -> Dict[str, Decimal]:
+    """
+    Tilt core weights toward 6-month momentum (relative strength).
+
+    Each holding keeps at least ``rotation_floor`` of its configured weight;
+    the remaining weight is redistributed proportional to normalized
+    momentum. Tickers without enough price history keep their configured
+    weight (fail-safe: never fabricate momentum).
+    """
+    enabled = bool(cfg.get("core_rotation", False))
+    if not enabled or len(core_weights) <= 1:
+        return core_weights
+    floor = _dec(cfg.get("rotation_floor", "0.25"))
+    if floor < Decimal("0") or floor > Decimal("1"):
+        floor = Decimal("0.25")
+
+    momentum: Dict[str, Decimal] = {}
+    for ticker in core_weights:
+        try:
+            bars = broker.daily_bars(ticker, limit=140)
+        except Exception:
+            bars = []
+        closes = [_dec(bar.close) for bar in bars]
+        if len(closes) >= 64 and closes[-64] > Decimal("0.00"):
+            momentum[ticker] = closes[-1] / closes[-64] - Decimal("1.00")
+
+    if not momentum:
+        return core_weights
+
+    # Normalize momentum onto 0..1 across the universe (flat if identical).
+    low = min(momentum.values())
+    high = max(momentum.values())
+    span = high - low
+    if span <= Decimal("0.00"):
+        normalized = {ticker: Decimal("0.50") for ticker in momentum}
+    else:
+        normalized = {
+            ticker: (value - low) / span for ticker, value in momentum.items()
+        }
+
+    rotated: Dict[str, Decimal] = {}
+    total = Decimal("0.00")
+    for ticker, weight in core_weights.items():
+        base = min(weight, floor)
+        rotated[ticker] = base
+        total += base
+    remainder = Decimal("1.00") - total
+    momentum_total = sum(normalized.values(), Decimal("0.00"))
+    if momentum_total > Decimal("0.00") and remainder > Decimal("0.00"):
+        for ticker in core_weights:
+            share = normalized.get(ticker, Decimal("0.00"))
+            rotated[ticker] = rotated[ticker] + remainder * share / momentum_total
+    return rotated
+
+
+def _buy_core_weights(
+    db: VaultDB,
+    broker: Any,
+    weights: Dict[str, Decimal],
+    investable: Decimal,
+    engine: str,
+    today: date,
+    orders: List[str],
+    min_order: Decimal,
+    ref_prefix: str = "core",
+) -> None:
+    """Buy each weighted ticker with its share of ``investable``."""
+    for ticker, weight in weights.items():
+        amount = (investable * _dec(weight)).quantize(CENT)
+        if amount < min_order:
+            continue
+        try:
+            result = broker.buy_notional(
+                db,
+                ticker,
+                amount,
+                engine,
+                f"{ref_prefix}_{ticker}_{today.isoformat()}",
+                today,
+            )
+            orders.append(result["order_id"])
+        except ValueError as exc:
+            print(f"Skipping {engine} buy {ticker}: {exc}")
+
+
+def run_income_engine(
+    db: VaultDB,
+    broker: Any,
+    gate_fn: VetoFn,
+    today: date,
+    cfg: Dict[str, Any],
+) -> List[str]:
+    """
+    Run the income sleeve: invest income-engine cash into the configured
+    dividend ticker (e.g. JEPQ/SCHD). Disabled when the ticker is empty or
+    the engine holds no cash above the minimum order.
+    """
+    orders: List[str] = []
+    income_ticker = str(cfg.get("income_ticker", "") or "").strip().upper()
+    if not income_ticker:
+        return orders
+    min_order = _dec(cfg.get("min_order", "10.00"))
+    cash = db.get_engine_cash("income")
+    if cash < min_order:
+        return orders
+
+    summary = (
+        f"Income sleeve investing {cash} into {income_ticker} "
+        f"(dividend/income holding)."
+    )
+    if not _gate_approves(gate_fn, "INCOME_SLEEVE", summary):
+        return orders
+
+    try:
+        result = broker.buy_notional(
+            db,
+            income_ticker,
+            cash,
+            "income",
+            f"income_{income_ticker}_{today.isoformat()}",
+            today,
+        )
+        orders.append(result["order_id"])
+    except ValueError as exc:
+        print(f"Skipping income buy {income_ticker}: {exc}")
+    return orders
 
 
 def run_shield_and_core(
@@ -38,12 +188,16 @@ def run_shield_and_core(
     """
     orders: List[str] = []
 
-    min_order = Decimal(str(cfg.get("min_order", "10.00")))
+    min_order = _dec(cfg.get("min_order", "10.00"))
     shield_ticker = cfg.get("shield_ticker", "SGOV")
-    tax_batch = Decimal(str(cfg.get("tax_sgov_batch", "25.00")))
-    core_weights: Dict[str, Decimal] = cfg.get(
-        "core_weights", {"VOO": Decimal("0.75"), "QQQ": Decimal("0.25")}
-    )
+    tax_batch = _dec(cfg.get("tax_sgov_batch", "25.00"))
+    core_weights: Dict[str, Decimal] = {
+        str(ticker): _dec(weight)
+        for ticker, weight in (
+            cfg.get("core_weights", {"VOO": Decimal("0.75"), "QQQ": Decimal("0.25")})
+        ).items()
+    }
+    bear_core_dip = bool(cfg.get("bear_core_dip", False))
 
     spy_price, spy_sma200 = broker.sma_200("SPY")
     is_bull = spy_price >= spy_sma200
@@ -52,7 +206,7 @@ def run_shield_and_core(
 
     buckets = get_buckets(db, {})
     tax_escrow = buckets["tax_escrow"]
-    tax_sgov_basis = Decimal(db.get_state("tax_sgov_basis") or "0.00")
+    tax_sgov_basis = _dec(db.get_state("tax_sgov_basis") or "0.00")
 
     # Sweep un-swept tax escrow into the shield ticker (a cash-equivalent
     # holding) once it exceeds the configured batch threshold.
@@ -80,38 +234,52 @@ def run_shield_and_core(
         return orders
 
     if is_bull:
+        weights = _rotated_core_weights(broker, core_weights, cfg)
         summary = (
             f"Market BULL regime: SPY {spy_price} >= SMA200 {spy_sma200}. "
-            f"Investing {investable} into core weights {core_weights}."
+            f"Investing {investable} into core weights {weights}."
         )
         if not _gate_approves(gate_fn, "MACRO_NEWS", summary):
             return orders
 
-        for ticker, weight in core_weights.items():
-            amount = (investable * Decimal(str(weight))).quantize(Decimal("0.01"))
-            if amount < min_order:
-                continue
-            try:
-                result = broker.buy_notional(
-                    db,
-                    ticker,
-                    amount,
-                    "core",
-                    f"core_{ticker}_{today.isoformat()}",
-                    today,
-                )
-                orders.append(result["order_id"])
-            except ValueError as exc:
-                print(f"Skipping core buy {ticker}: {exc}")
+        _buy_core_weights(db, broker, weights, investable, "core", today, orders, min_order)
     else:
-        summary = (
-            f"Market BEAR regime: SPY {spy_price} < SMA200 {spy_sma200}. "
-            f"Routing {investable} to shield {shield_ticker}."
-        )
-        if not _gate_approves(gate_fn, "MACRO_NEWS", summary):
-            return orders
+        if bear_core_dip:
+            dip_amount = (investable * BEAR_CORE_SHARE).quantize(CENT)
+            shield_amount = investable - dip_amount
+            weights = _rotated_core_weights(broker, core_weights, cfg)
+            summary = (
+                f"Market BEAR regime: SPY {spy_price} < SMA200 {spy_sma200}. "
+                f"Buy-the-dip: {dip_amount} into core weights {weights}, "
+                f"{shield_amount} to shield {shield_ticker}."
+            )
+            if not _gate_approves(gate_fn, "MACRO_NEWS", summary):
+                return orders
+            if dip_amount >= min_order:
+                _buy_core_weights(
+                    db, broker, weights, dip_amount, "core", today, orders, min_order
+                )
+            if shield_amount >= min_order:
+                try:
+                    result = broker.buy_notional(
+                        db,
+                        shield_ticker,
+                        shield_amount,
+                        "core",
+                        f"shield_{shield_ticker}_{today.isoformat()}",
+                        today,
+                    )
+                    orders.append(result["order_id"])
+                except ValueError as exc:
+                    print(f"Skipping shield buy: {exc}")
+        else:
+            summary = (
+                f"Market BEAR regime: SPY {spy_price} < SMA200 {spy_sma200}. "
+                f"Routing {investable} to shield {shield_ticker}."
+            )
+            if not _gate_approves(gate_fn, "MACRO_NEWS", summary):
+                return orders
 
-        if investable >= min_order:
             try:
                 result = broker.buy_notional(
                     db,

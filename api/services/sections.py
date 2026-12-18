@@ -149,6 +149,11 @@ def effective_investment_config(
             "core_weights": dict(settings.core_weights),
             "shield_ticker": settings.shield_ticker,
             "watchlist": list(settings.watchlist),
+            "radar_etf": settings.radar_etf,
+            "income_ticker": settings.income_ticker,
+            "bear_core_dip": settings.bear_core_dip,
+            "core_rotation": settings.core_rotation,
+            "rotation_floor": settings.rotation_floor,
         }
     )
     # Auto-apply the engine's latest suggestion on top of the saved watchlist

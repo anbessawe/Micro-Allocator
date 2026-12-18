@@ -20,6 +20,7 @@ DECIMAL_KEYS = {
     "min_order",
 }
 DECIMAL_MAP_KEYS = {"splits", "core_weights"}
+BOOL_KEYS = {"bear_core_dip", "core_rotation"}
 
 
 DEFAULT_CONFIG: Dict[str, Any] = {
@@ -40,6 +41,12 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "watchlist": [],
     "ollama_model": "qwen3-coder:30b",
     "ollama_timeout": 10.0,
+    # Strategy toggles (default to the conservative original behavior).
+    "bear_core_dip": False,
+    "core_rotation": False,
+    "rotation_floor": "0.25",
+    "radar_etf": "",
+    "income_ticker": "",
 }
 
 
@@ -75,6 +82,8 @@ def load_config(path: Optional[str] = None) -> Dict[str, Any]:
             config[key] = _to_decimal(value)
         elif key in DECIMAL_MAP_KEYS and isinstance(value, dict):
             config[key] = {str(k): _to_decimal(v) for k, v in value.items()}
+        elif key in BOOL_KEYS:
+            config[key] = bool(value)
         else:
             config[key] = value
 

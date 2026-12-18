@@ -8,7 +8,7 @@ inside an atomic transaction so idempotency and balances stay consistent.
 
 from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Dict, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from core.db import VaultDB
 
@@ -46,6 +46,9 @@ def _sum_ledger(db: VaultDB, kind: str, column: str) -> Decimal:
             continue
         total += _as_decimal(value)
     return total
+
+
+ENGINES: Tuple[str, ...] = ("core", "radar", "shield", "income")
 
 
 def _tax_buckets(db: VaultDB) -> Dict[str, Decimal]:
@@ -113,14 +116,21 @@ def get_buckets(db: VaultDB, prices: Dict[str, Decimal]) -> Dict[str, Decimal]:
 
 
 def record_deposit(
-    db: VaultDB, amount: Decimal, voo_price: Decimal, ts: str, ref_id: str
+    db: VaultDB,
+    amount: Decimal,
+    voo_price: Decimal,
+    ts: str,
+    ref_id: str,
+    splits: Optional[Dict[str, Decimal]] = None,
 ) -> bool:
     """
-    Record a deposit and split it across core/radar/shield engines atomically.
+    Record a deposit and split it across the engines atomically.
 
-    The full deposit is persisted (divided 65% / 20% / 15% with the rounding
-    residual assigned to core) so every engine receives its cash. A SHADOW_VOO
-    row is written to track the "blind VOO" benchmark.
+    The full deposit is persisted using the engine ``splits`` mapping
+    (default 65% core / 20% radar / 15% shield; an "income" key adds the
+    fourth sleeve) with the rounding residual assigned to core so every
+    engine receives its cash. A SHADOW_VOO row is written to track the
+    "blind VOO" benchmark.
 
     Returns:
         True if recorded, False if the reference was already applied.
@@ -136,9 +146,16 @@ def record_deposit(
     if voo_price <= Decimal("0.00"):
         raise ValueError("VOO price must be positive")
 
-    radar_amount = money(amount * Decimal("0.20"))
-    shield_amount = money(amount * Decimal("0.15"))
-    core_amount = money(amount - radar_amount - shield_amount)
+    split_map = _effective_splits(splits)
+    engine_amounts: List[Tuple[str, Decimal]] = []
+    assigned = Decimal("0.00")
+    for engine in ("radar", "shield", "income"):
+        pct = split_map.get(engine, Decimal("0.00"))
+        engine_amount = money(amount * pct)
+        engine_amounts.append((engine, engine_amount))
+        assigned += engine_amount
+    core_amount = money(amount - assigned)
+    engine_amounts.append(("core", core_amount))
 
     if db.has_ref(ref_id):
         return False
@@ -147,11 +164,7 @@ def record_deposit(
         with db.transaction() as conn:
             db.register_ref(conn, ref_id, ts)
 
-            for engine, engine_amount in (
-                ("core", core_amount),
-                ("radar", radar_amount),
-                ("shield", shield_amount),
-            ):
+            for engine, engine_amount in engine_amounts:
                 conn.execute(
                     """
                     INSERT INTO ledger (ts, kind, ticker, engine, usd, shares, pnl, ref_id)
@@ -196,6 +209,40 @@ def record_deposit(
         raise
 
     return True
+
+
+DEFAULT_SPLITS: Dict[str, Decimal] = {
+    "core": Decimal("0.65"),
+    "radar": Decimal("0.20"),
+    "shield": Decimal("0.15"),
+}
+
+
+def _effective_splits(
+    splits: Optional[Dict[str, Decimal]]
+) -> Dict[str, Decimal]:
+    """
+    Validate and normalize an engine splits mapping.
+
+    Unknown engines are rejected; weights must be non-negative and sum to
+    1.0 (within a cent of tolerance). ``None`` falls back to the default
+    65/20/15 split.
+    """
+    if splits is None:
+        return dict(DEFAULT_SPLITS)
+    cleaned: Dict[str, Decimal] = {}
+    for raw_engine, raw_weight in splits.items():
+        engine = str(raw_engine).strip().lower()
+        if engine not in {"core", "radar", "shield", "income"}:
+            raise ValueError(f"Unknown engine split: {raw_engine}")
+        weight = _as_decimal(raw_weight)
+        if weight < Decimal("0.00"):
+            raise ValueError("Engine split weights must be non-negative")
+        cleaned[engine] = weight
+    total = sum(cleaned.values(), Decimal("0.00"))
+    if abs(total - Decimal("1.00")) > Decimal("0.0001"):
+        raise ValueError("Engine split weights must sum to 1.0")
+    return cleaned
 
 
 def can_buy(

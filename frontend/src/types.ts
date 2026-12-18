@@ -70,6 +70,10 @@ export interface DashboardConfig {
   monthly_deposit: string;
   shield_ticker: string;
   watchlist: string[];
+  radar_etf: string;
+  income_ticker: string;
+  bear_core_dip: boolean;
+  core_rotation: boolean;
 }
 
 export interface DashboardData {
@@ -154,6 +158,11 @@ export interface InvestmentsSettings {
   core_weights: Record<string, string>;
   shield_ticker: string;
   watchlist: string[];
+  radar_etf: string;
+  income_ticker: string;
+  bear_core_dip: boolean;
+  core_rotation: boolean;
+  rotation_floor: string;
 }
 
 export interface IncomesSettings {

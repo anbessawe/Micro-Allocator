@@ -47,6 +47,11 @@ def run_radar(
     """
     Run the security radar engine.
 
+    When ``radar_etf`` is configured, a diversified broad-ETF sleeve is
+    funded first (half the radar cash, gated like any other buy) and the
+    remaining cash is split across the concentrated watchlist picks — so
+    the 20% sleeve de-risks without giving up conviction names.
+
     Returns the list of order IDs successfully submitted.
     """
     orders: List[str] = []
@@ -81,6 +86,34 @@ def run_radar(
             approved.append((ticker, summary))
 
     radar_cash = db.get_engine_cash("radar")
+    if radar_cash < min_order:
+        return orders
+
+    # Diversified sleeve: a broad ETF takes half the radar cash when
+    # configured, de-risking the concentrated picks that follow.
+    radar_etf = str(cfg.get("radar_etf", "") or "").strip().upper()
+    etf_budget = Decimal("0.00")
+    if radar_etf:
+        etf_budget = (radar_cash / Decimal("2")).quantize(
+            CENT, rounding=ROUND_HALF_UP
+        )
+        if etf_budget >= min_order:
+            summary = f"Radar diversified sleeve: {etf_budget} into broad ETF {radar_etf}."
+            if getattr(gate_fn("RADAR_ETF", summary), "decision", None) == "APPROVE":
+                try:
+                    result = broker.buy_notional(
+                        db,
+                        radar_etf,
+                        etf_budget,
+                        "radar",
+                        f"radar_etf_{radar_etf}_{today.isoformat()}",
+                        today,
+                    )
+                    orders.append(result["order_id"])
+                    radar_cash = db.get_engine_cash("radar")
+                except ValueError as exc:
+                    print(f"Skipping radar ETF buy {radar_etf}: {exc}")
+
     if not approved or radar_cash < min_order:
         return orders
 

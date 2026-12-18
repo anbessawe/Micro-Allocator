@@ -252,9 +252,23 @@ def _session_for(vault):
 
 
 def test_sections_service_merge_apply_dismiss(vault):
+    from api.schemas import InvestmentsSettings
     from api.services import sections as sections_service
 
     session = _session_for(vault)
+    # Seed valid saved settings (the schema requires a 4-way split).
+    sections_service.save_section_settings(
+        session,
+        "investments",
+        InvestmentsSettings(
+            splits={
+                "core": Decimal("0.65"),
+                "radar": Decimal("0.20"),
+                "shield": Decimal("0.15"),
+                "income": Decimal("0.00"),
+            }
+        ),
+    )
     suggestion = {
         "generated_at": "2026-12-17T09:35:00+00:00",
         "tickers": ["AAA", "BBB"],

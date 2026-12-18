@@ -53,26 +53,81 @@ def test_ast_airgap():
 
 
 def test_deposit_splits_and_idempotency():
-    """$100 splits 65/20/15 across engines, logs SHADOW_VOO, rejects duplicates."""
+    """$100 splits 65/20/15/0 across engines, logs SHADOW_VOO, rejects duplicates."""
     db = VaultDB(":memory:")
     assert record_deposit(db, Decimal("100.00"), Decimal("50.00"), "2026-12-01T00:00:00", "ref1") is True
 
     assert db.get_engine_cash("core") == Decimal("65.00")
     assert db.get_engine_cash("radar") == Decimal("20.00")
     assert db.get_engine_cash("shield") == Decimal("15.00")
+    assert db.get_engine_cash("income") == Decimal("0.00")
     assert Decimal(db.get_state("virtual_cap")) == Decimal("100.00")
 
     conn = db._get_connection()
     rows = conn.execute(
         "SELECT kind, engine, usd FROM ledger ORDER BY id"
     ).fetchall()
-    assert len(rows) == 4
-    assert {r[1] for r in rows if r[0] == "DEPOSIT"} == {"core", "radar", "shield"}
+    assert len(rows) == 5
+    assert {r[1] for r in rows if r[0] == "DEPOSIT"} == {
+        "core",
+        "radar",
+        "shield",
+        "income",
+    }
     assert sum(Decimal(r[2]) for r in rows if r[0] == "DEPOSIT") == Decimal("100.00")
     assert any(r[0] == "SHADOW_VOO" for r in rows)
 
     assert record_deposit(db, Decimal("50.00"), Decimal("50.00"), "2026-12-01T00:00:00", "ref1") is False
-    assert conn.execute("SELECT COUNT(*) FROM ledger").fetchone()[0] == 4
+    assert conn.execute("SELECT COUNT(*) FROM ledger").fetchone()[0] == 5
+
+
+def test_deposit_income_split():
+    """A 4-way split funds the income sleeve; the residual lands in core."""
+    db = VaultDB(":memory:")
+    splits = {
+        "core": Decimal("0.60"),
+        "radar": Decimal("0.15"),
+        "shield": Decimal("0.10"),
+        "income": Decimal("0.15"),
+    }
+    assert (
+        record_deposit(
+            db, Decimal("100.00"), Decimal("50.00"), "2026-12-01T00:00:00", "ref_split", splits=splits
+        )
+        is True
+    )
+    assert db.get_engine_cash("core") == Decimal("60.00")
+    assert db.get_engine_cash("radar") == Decimal("15.00")
+    assert db.get_engine_cash("shield") == Decimal("10.00")
+    assert db.get_engine_cash("income") == Decimal("15.00")
+
+    # A 3-way split summing to 1.0 is valid (income defaults to zero).
+    assert (
+        record_deposit(
+            db,
+            Decimal("100.00"),
+            Decimal("50.00"),
+            "2026-12-02T00:00:00",
+            "ref_3way",
+            splits={"core": Decimal("0.70"), "radar": Decimal("0.20"), "shield": Decimal("0.10")},
+        )
+        is True
+    )
+    assert db.get_engine_cash("income") == Decimal("15.00")
+
+    # Splits that do not sum to 1.0 are rejected.
+    try:
+        record_deposit(
+            db,
+            Decimal("100.00"),
+            Decimal("50.00"),
+            "2026-12-03T00:00:00",
+            "ref_bad",
+            splits={"core": Decimal("0.70"), "radar": Decimal("0.20"), "shield": Decimal("0.10"), "income": Decimal("0.10")},
+        )
+        raise AssertionError("expected ValueError for a split summing to 1.1")
+    except ValueError:
+        pass
 
 
 def test_odd_cent_deposit_conservation():

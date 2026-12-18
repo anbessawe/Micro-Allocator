@@ -248,7 +248,12 @@ def test_sections_end_to_end(client: TestClient) -> None:
             "min_order": "10.00",
             "forecast_months": 12,
             "contribution_months": 6,
-            "splits": {"core": "0.70", "radar": "0.20", "shield": "0.10"},
+            "splits": {
+                "core": "0.70",
+                "radar": "0.20",
+                "shield": "0.10",
+                "income": "0.00",
+            },
             "core_weights": {"VOO": "0.80", "QQQ": "0.20"},
             "shield_ticker": "SGOV",
             "watchlist": ["VOO", "QQQ"],
@@ -260,7 +265,12 @@ def test_sections_end_to_end(client: TestClient) -> None:
     assert report.status_code == 200, report.text
     config = report.json()["config"]
     assert config["monthly_deposit"] == "150.00"
-    assert config["splits"] == {"core": "0.70", "radar": "0.20", "shield": "0.10"}
+    assert config["splits"] == {
+        "core": "0.70",
+        "radar": "0.20",
+        "shield": "0.10",
+        "income": "0.00",
+    }
     assert config["core_weights"] == {"VOO": "0.80", "QQQ": "0.20"}
 
     response = client.post(

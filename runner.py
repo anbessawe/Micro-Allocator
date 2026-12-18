@@ -33,7 +33,7 @@ from core.ledger import (
     record_dividend,
     record_payout,
 )
-from engines.allocation import run_shield_and_core
+from engines.allocation import run_income_engine, run_shield_and_core
 from engines.sec_radar import run_radar
 from ops.config import load_config
 from ops.notify import send_email
@@ -280,7 +280,9 @@ def _run(args: argparse.Namespace, cfg: dict, db, commit) -> int:
 
         ts = datetime.now().isoformat()
         ref_id = f"deposit_{ts}"
-        recorded = record_deposit(db, amount, voo_price, ts, ref_id)
+        recorded = record_deposit(
+            db, amount, voo_price, ts, ref_id, splits=cfg.get("splits")
+        )
         print("Deposit recorded" if recorded else "Deposit already recorded")
         return 0
 
@@ -316,6 +318,9 @@ def _run(args: argparse.Namespace, cfg: dict, db, commit) -> int:
 
     radar_orders = run_radar(db, broker, gate_fn, date.today(), cfg)
     print(f"Security radar submitted {len(radar_orders)} order(s)")
+
+    income_orders = run_income_engine(db, broker, gate_fn, date.today(), cfg)
+    print(f"Income engine submitted {len(income_orders)} order(s)")
 
     # Engine-built watchlist suggestion (auto-apply with user override in the
     # UI). Fail-safe: a scanner error never breaks the trading cycle.

@@ -956,10 +956,15 @@ const DEFAULT_INVESTMENT_SETTINGS: InvestmentsSettings = {
   min_order: "10.00",
   forecast_months: 12,
   contribution_months: 0,
-  splits: { core: "0.65", radar: "0.20", shield: "0.15" },
+  splits: { core: "0.60", radar: "0.20", shield: "0.10", income: "0.10" },
   core_weights: { VOO: "0.75", QQQ: "0.25" },
   shield_ticker: "SGOV",
   watchlist: [],
+  radar_etf: "",
+  income_ticker: "",
+  bear_core_dip: false,
+  core_rotation: false,
+  rotation_floor: "0.25",
 };
 
 interface WeightRow {
@@ -1368,10 +1373,16 @@ function InvestmentsSettingsForm({
     contribution_months: String(initial.contribution_months),
     shield_ticker: initial.shield_ticker,
     watchlist: initial.watchlist.join(", "),
+    radar_etf: initial.radar_etf ?? "",
+    income_ticker: initial.income_ticker ?? "",
+    bear_core_dip: initial.bear_core_dip ?? false,
+    core_rotation: initial.core_rotation ?? false,
+    rotation_floor: initial.rotation_floor ?? "0.25",
     splits: {
       core: initial.splits.core ?? "0.65",
       radar: initial.splits.radar ?? "0.20",
       shield: initial.splits.shield ?? "0.15",
+      income: initial.splits.income ?? "0.00",
     },
   });
   const [weights, setWeights] = useState<WeightRow[]>(() =>
@@ -1403,7 +1414,7 @@ function InvestmentsSettingsForm({
       return "Contribution duration must be 0 or up to 600 months.";
     }
     if (!scaledSumEqualsOne(Object.values(form.splits))) {
-      return "Engine splits (core, radar, shield) must sum to 1.0.";
+      return "Engine splits (core, radar, shield, income) must sum to 1.0.";
     }
     if (weights.length === 0) {
       return "Add at least one core weight.";
@@ -1423,6 +1434,25 @@ function InvestmentsSettingsForm({
     }
     if (!form.shield_ticker.trim()) {
       return "Shield ticker is required.";
+    }
+    if (
+      form.rotation_floor.trim() &&
+      !isDecimalInRange(form.rotation_floor, "0", "1")
+    ) {
+      return "Rotation floor must be between 0 and 1.";
+    }
+    const tickerPattern = /^[A-Z0-9.\-]{1,16}$/;
+    if (
+      form.radar_etf.trim() &&
+      !tickerPattern.test(form.radar_etf.trim().toUpperCase())
+    ) {
+      return "Radar ETF must be a valid ticker (e.g. QQQ).";
+    }
+    if (
+      form.income_ticker.trim() &&
+      !tickerPattern.test(form.income_ticker.trim().toUpperCase())
+    ) {
+      return "Income ticker must be a valid ticker (e.g. JEPQ).";
     }
     return null;
   }
@@ -1458,10 +1488,16 @@ function InvestmentsSettingsForm({
             core: form.splits.core.trim(),
             radar: form.splits.radar.trim(),
             shield: form.splits.shield.trim(),
+            income: (form.splits.income ?? "0").trim(),
           },
           core_weights,
           shield_ticker: form.shield_ticker.trim().toUpperCase(),
           watchlist,
+          radar_etf: form.radar_etf.trim().toUpperCase(),
+          income_ticker: form.income_ticker.trim().toUpperCase(),
+          bear_core_dip: form.bear_core_dip,
+          core_rotation: form.core_rotation,
+          rotation_floor: form.rotation_floor.trim() || "0.25",
         },
       );
       onSaved(updated);
@@ -1485,10 +1521,16 @@ function InvestmentsSettingsForm({
       ),
       shield_ticker: DEFAULT_INVESTMENT_SETTINGS.shield_ticker,
       watchlist: DEFAULT_INVESTMENT_SETTINGS.watchlist.join(", "),
+      radar_etf: DEFAULT_INVESTMENT_SETTINGS.radar_etf,
+      income_ticker: DEFAULT_INVESTMENT_SETTINGS.income_ticker,
+      bear_core_dip: DEFAULT_INVESTMENT_SETTINGS.bear_core_dip,
+      core_rotation: DEFAULT_INVESTMENT_SETTINGS.core_rotation,
+      rotation_floor: DEFAULT_INVESTMENT_SETTINGS.rotation_floor,
       splits: {
-        core: DEFAULT_INVESTMENT_SETTINGS.splits.core ?? "0.65",
+        core: DEFAULT_INVESTMENT_SETTINGS.splits.core ?? "0.60",
         radar: DEFAULT_INVESTMENT_SETTINGS.splits.radar ?? "0.20",
-        shield: DEFAULT_INVESTMENT_SETTINGS.splits.shield ?? "0.15",
+        shield: DEFAULT_INVESTMENT_SETTINGS.splits.shield ?? "0.10",
+        income: DEFAULT_INVESTMENT_SETTINGS.splits.income ?? "0.10",
       },
     });
     setWeights(
@@ -1649,14 +1691,103 @@ function InvestmentsSettingsForm({
 
       <Card>
         <CardHeader>
-          <CardTitle>Engine splits</CardTitle>
+          <CardTitle>Strategy sleeves</CardTitle>
           <CardDescription>
-            Share of each deposit routed to core, radar and shield engines. Must
-            sum to 1.0.
+            Diversified radar ETF, income (dividend) sleeve ticker, and the
+            BEAR buy-the-dip and core-rotation toggles. All optional; empty
+            tickers disable the sleeve.
           </CardDescription>
         </CardHeader>
-        <CardContent className="grid gap-4 sm:grid-cols-3">
-          {(["core", "radar", "shield"] as const).map((engine) => (
+        <CardContent className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          <Field
+            label="Radar diversified ETF"
+            htmlFor="set-radar-etf"
+            hint="e.g. QQQ — half of radar cash"
+          >
+            <Input
+              id="set-radar-etf"
+              placeholder="QQQ"
+              value={form.radar_etf}
+              onChange={(event) =>
+                setForm((prev) => ({ ...prev, radar_etf: event.target.value }))
+              }
+              disabled={busy}
+            />
+          </Field>
+          <Field
+            label="Income sleeve ticker"
+            htmlFor="set-income"
+            hint="e.g. JEPQ or SCHD — dividend holding"
+          >
+            <Input
+              id="set-income"
+              placeholder="JEPQ"
+              value={form.income_ticker}
+              onChange={(event) =>
+                setForm((prev) => ({ ...prev, income_ticker: event.target.value }))
+              }
+              disabled={busy}
+            />
+          </Field>
+          <Field
+            label="Rotation floor"
+            htmlFor="set-rotation-floor"
+            hint="Minimum core weight per holding when rotation is on (0-1)"
+          >
+            <Input
+              id="set-rotation-floor"
+              inputMode="decimal"
+              value={form.rotation_floor}
+              onChange={(event) =>
+                setForm((prev) => ({
+                  ...prev,
+                  rotation_floor: event.target.value,
+                }))
+              }
+              disabled={busy}
+            />
+          </Field>
+          <div className="flex items-center gap-2 sm:col-span-2">
+            <Switch
+              id="set-bear-dip"
+              checked={form.bear_core_dip}
+              disabled={busy}
+              onCheckedChange={(checked) =>
+                setForm((prev) => ({ ...prev, bear_core_dip: checked }))
+              }
+            />
+            <Label htmlFor="set-bear-dip" className="text-sm">
+              BEAR buy-the-dip: route half of core cash into core weights
+              instead of all to the shield ticker
+            </Label>
+          </div>
+          <div className="flex items-center gap-2 sm:col-span-2">
+            <Switch
+              id="set-core-rotation"
+              checked={form.core_rotation}
+              disabled={busy}
+              onCheckedChange={(checked) =>
+                setForm((prev) => ({ ...prev, core_rotation: checked }))
+              }
+            />
+            <Label htmlFor="set-core-rotation" className="text-sm">
+              Core rotation: tilt core weights toward 6-month momentum
+              (relative strength) instead of fixed weights
+            </Label>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Engine splits</CardTitle>
+          <CardDescription>
+            Share of each deposit routed to core, radar, shield and income
+            engines. Must sum to 1.0.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-4 sm:grid-cols-4">
+          {(["core", "radar", "shield", "income"] as const).map((engine) => (
             <Field
               key={engine}
               label={`${engine[0].toUpperCase()}${engine.slice(1)} weight`}
@@ -1665,7 +1796,7 @@ function InvestmentsSettingsForm({
               <Input
                 id={`split-${engine}`}
                 inputMode="decimal"
-                value={form.splits[engine]}
+                value={form.splits[engine] ?? "0"}
                 onChange={(event) =>
                   setForm((prev) => ({
                     ...prev,
