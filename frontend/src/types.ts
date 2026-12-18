@@ -287,6 +287,22 @@ export interface InvestmentsForecast {
   points: InvestmentForecastPoint[];
 }
 
+/** One projection curve for the scenario-comparison chart. */
+export interface ForecastScenarioSeries {
+  key: string;
+  label: string;
+  expected_annual_return: string;
+  points: InvestmentForecastPoint[];
+}
+
+export interface ForecastScenarios {
+  assumptions: InvestmentsSettings;
+  starting_value: string;
+  starting_principal: string;
+  horizon_months: number;
+  scenarios: ForecastScenarioSeries[];
+}
+
 /* -------------------------------- Incomes --------------------------------- */
 
 export interface IncomeMonthPoint {

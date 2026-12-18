@@ -12,6 +12,7 @@ from api.config import get_settings
 from api.database import get_db
 from api.schemas import (
     DashboardResponse,
+    ForecastScenariosResponse,
     IncomeForecastPreviewRequest,
     IncomeForecastResponse,
     IncomeReportResponse,
@@ -190,6 +191,30 @@ def investments_forecast_preview(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
     return InvestmentsForecastResponse.model_validate(data)
+
+
+@router.get(
+    "/investments/forecast/scenarios", response_model=ForecastScenariosResponse
+)
+def investments_forecast_scenarios(
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> ForecastScenariosResponse:
+    """
+    Current saved projection versus alternative return scenarios.
+
+    All curves share the saved horizon, deposit and tax settings; only the
+    expected annual return varies (±2 points plus a zero-growth floor).
+    """
+    try:
+        data = sections_service.investment_forecast_scenarios(
+            db, _runtime_config(db)
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return ForecastScenariosResponse.model_validate(data)
 
 
 @router.get("/investments/settings", response_model=InvestmentsSettings)

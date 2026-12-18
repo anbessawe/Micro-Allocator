@@ -748,6 +748,23 @@ class InvestmentsForecastResponse(BaseModel):
     points: List[InvestmentForecastPoint]
 
 
+class ForecastScenarioSeries(BaseModel):
+    """One projection curve for the scenario-comparison chart."""
+
+    key: str
+    label: str
+    expected_annual_return: Decimal
+    points: List[InvestmentForecastPoint]
+
+
+class ForecastScenariosResponse(BaseModel):
+    assumptions: InvestmentsSettings
+    starting_value: Decimal
+    starting_principal: Decimal
+    horizon_months: int
+    scenarios: List[ForecastScenarioSeries]
+
+
 # ---------------------------------------------------------------------------
 # Incomes section
 # ---------------------------------------------------------------------------

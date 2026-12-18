@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from api.database import money, parse_decimal
 from api.models import AppSetting, LedgerEntry, Transaction
 from api.schemas import (
+    ForecastScenarioSeries,
     IncomeForecastPoint,
     IncomeReportResponse,
     IncomesSettings,
@@ -741,6 +742,78 @@ def investment_forecast(
         "starting_value": starting_value,
         "starting_principal": starting_principal,
         "points": points,
+    }
+
+
+# Spread of annual-return assumptions (decimal) used for the scenario
+# comparison chart: current saved settings plus conservative / optimistic
+# bands and a zero-growth floor.
+_SCENARIO_SPREAD = (
+    Decimal("-0.02"),
+    Decimal("0.00"),
+    Decimal("0.02"),
+)
+_SCENARIO_LABELS = {
+    Decimal("-0.02"): "Conservative",
+    Decimal("0.00"): "No growth",
+    Decimal("0.02"): "Optimistic",
+}
+
+
+def investment_forecast_scenarios(
+    db: Session,
+    cfg: Mapping[str, Any],
+) -> Dict[str, Any]:
+    """
+    Compare the saved-assumptions projection against alternative scenarios.
+
+    Every scenario shares the ledger starting value, monthly deposit, tax
+    rate and contribution duration; only the expected annual return varies.
+    The horizon is the saved ``forecast_months``. The current scenario is
+    always first so the UI can render it as the baseline curve.
+    """
+    settings: InvestmentsSettings = get_section_settings(db, "investments")
+    count = int(settings.forecast_months)
+    base_return = parse_decimal(
+        settings.expected_annual_return, field="expected_annual_return"
+    )
+    if base_return < ZERO or base_return > Decimal("1"):
+        raise ValueError("Expected annual return must be between 0 and 1")
+
+    base = investment_forecast(db, cfg, months=count)
+    scenarios: List[ForecastScenarioSeries] = []
+    for delta in (None, *_SCENARIO_SPREAD):
+        if delta is None:
+            rate = base_return
+            label = "Current"
+            key = "current"
+        elif delta == 0:
+            # The no-growth floor forces the return to zero regardless of
+            # the saved assumption.
+            rate = ZERO
+            label = _SCENARIO_LABELS.get(delta, "Scenario")
+            key = "no_growth"
+        else:
+            rate = min(max(base_return + delta, ZERO), Decimal("1"))
+            label = _SCENARIO_LABELS.get(delta, "Scenario")
+            key = f"delta_{int(delta * 100):+d}bp"
+        overrides: Dict[str, Any] = {"expected_annual_return": str(rate)}
+        result = investment_forecast(db, cfg, months=count, overrides=overrides)
+        scenarios.append(
+            ForecastScenarioSeries(
+                key=key,
+                label=label,
+                expected_annual_return=rate,
+                points=result["points"],
+            )
+        )
+
+    return {
+        "assumptions": settings,
+        "starting_value": base["starting_value"],
+        "starting_principal": base["starting_principal"],
+        "horizon_months": count,
+        "scenarios": scenarios,
     }
 
 

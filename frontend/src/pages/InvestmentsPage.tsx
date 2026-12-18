@@ -15,6 +15,7 @@ import { Link, useParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { PerformanceChart } from "@/components/charts/PerformanceChart";
+import { ScenarioChart } from "@/components/charts/ScenarioChart";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { StatCard } from "@/components/common/StatCard";
 import { Field } from "@/components/forms/Field";
@@ -58,6 +59,7 @@ import { cn } from "@/lib/utils";
 import type {
   DashboardData,
   EngineBalance,
+  ForecastScenarios,
   InvestmentForecastPoint,
   InvestmentsForecast,
   InvestmentsSettings,
@@ -896,6 +898,7 @@ function InvestmentsForecastContent({
         <LoadingState label="Calculating projection…" />
       ) : forecast ? (
         <>
+          <ScenarioComparisonCard />
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <StatCard
               label="Starting investment value"
@@ -946,6 +949,113 @@ function InvestmentsForecastContent({
         </>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * Scenario comparison: the saved projection versus conservative /
+ * optimistic / no-growth curves, with a timeline slider that truncates
+ * every curve to a chosen horizon. Read-only display card. The slider
+ * defaults to the full saved horizon and can only shorten it.
+ */
+function ScenarioComparisonCard() {
+  const state = useAsyncData(
+    () => api.get<ForecastScenarios>("/api/investments/forecast/scenarios"),
+    [],
+  );
+  const [timeline, setTimeline] = useState<number | null>(null);
+  const maxHorizon = state.data?.horizon_months ?? 0;
+  // The slider can only shorten the saved horizon; while the scenarios
+  // load (or if the horizon shrinks below the selection) fall back to it.
+  const effectiveHorizon =
+    timeline !== null && timeline <= maxHorizon
+      ? timeline
+      : Math.max(maxHorizon, 1);
+
+  if (state.loading && !state.data) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Projection vs scenarios</CardTitle>
+          <CardDescription>
+            Loading scenario projections…
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <LoadingState label="Calculating scenario curves…" />
+        </CardContent>
+      </Card>
+    );
+  }
+  if (state.error && !state.data) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Projection vs scenarios</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <ErrorState message={state.error} onRetry={state.reload} />
+        </CardContent>
+      </Card>
+    );
+  }
+  if (!state.data || state.data.scenarios.length === 0) return null;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Projection vs scenarios</CardTitle>
+        <CardDescription>
+          Your saved projection compared against alternative annual returns.
+          Drag the timeline to see how each curve evolves month by month.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {state.error && (
+          <Alert variant="destructive">
+            <AlertTitle>Scenario refresh failed</AlertTitle>
+            <AlertDescription>
+              {state.error} Showing the last loaded curves.
+            </AlertDescription>
+          </Alert>
+        )}
+        <ScenarioChart scenarios={state.data.scenarios} horizonMonths={effectiveHorizon} />
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-sm">
+            <Label htmlFor="scenario-timeline">Timeline</Label>
+            <span className="text-muted-foreground tabular-nums">
+              Month {effectiveHorizon} of {maxHorizon}
+              {timeline !== null && timeline !== maxHorizon ? " (custom)" : ""}
+            </span>
+          </div>
+          <input
+            id="scenario-timeline"
+            type="range"
+            min={1}
+            max={Math.max(maxHorizon, 1)}
+            step={1}
+            value={effectiveHorizon}
+            aria-valuetext={`Month ${effectiveHorizon} of ${maxHorizon}`}
+            onChange={(event) => setTimeline(Number(event.target.value))}
+            className="h-2 w-full cursor-pointer appearance-none rounded-full bg-muted accent-indigo-600"
+          />
+          <div className="flex justify-between text-xs text-muted-foreground">
+            <span>1 month</span>
+            <span>{maxHorizon} months</span>
+          </div>
+          {timeline !== null && timeline !== maxHorizon && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setTimeline(null)}
+            >
+              Reset to full horizon
+            </Button>
+          )}
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 

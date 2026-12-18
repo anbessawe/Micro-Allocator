@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -295,6 +296,37 @@ def test_sections_end_to_end(client: TestClient) -> None:
     assert inv_points[1]["contributions"] == "100.00"
     assert inv_points[2]["contributions"] == "0.00"
     assert investment_preview.json()["starting_value"] == "100.00"
+
+    # --- Forecast scenarios: current + conservative/no-growth/optimistic ---
+    scenarios = client.get("/api/investments/forecast/scenarios")
+    assert scenarios.status_code == 200, scenarios.text
+    scenario_data = scenarios.json()
+    # Saved settings: 0.09 annual return, 12-month horizon, 6 contribution
+    # months.
+    assert scenario_data["horizon_months"] == 12
+    assert scenario_data["starting_value"] == "100.00"
+    by_key = {item["key"]: item for item in scenario_data["scenarios"]}
+    assert set(by_key) == {"current", "no_growth", "delta_-2bp", "delta_+2bp"}
+    assert Decimal(by_key["current"]["expected_annual_return"]) == Decimal("0.09")
+    assert Decimal(by_key["delta_-2bp"]["expected_annual_return"]) == Decimal("0.07")
+    assert Decimal(by_key["delta_+2bp"]["expected_annual_return"]) == Decimal("0.11")
+    assert Decimal(by_key["no_growth"]["expected_annual_return"]) == Decimal("0.00")
+    assert by_key["current"]["label"] == "Current"
+    assert by_key["delta_-2bp"]["label"] == "Conservative"
+    assert by_key["delta_+2bp"]["label"] == "Optimistic"
+    assert by_key["no_growth"]["label"] == "No growth"
+    for item in scenario_data["scenarios"]:
+        assert len(item["points"]) == 12
+    # The optimistic curve must end above the current curve, and the
+    # conservative curve below it.
+    assert (
+        Decimal(by_key["delta_+2bp"]["points"][-1]["projected_value"])
+        > Decimal(by_key["current"]["points"][-1]["projected_value"])
+    )
+    assert (
+        Decimal(by_key["delta_-2bp"]["points"][-1]["projected_value"])
+        < Decimal(by_key["current"]["points"][-1]["projected_value"])
+    )
 
     # --- Trading mode: seeded paper, off zeroes the ledger -----------------
     health = client.get("/api/health")
