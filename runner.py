@@ -71,13 +71,21 @@ def _parse_decimal(raw: str, name: str) -> Decimal:
 
 def _make_gate_fn(cfg: dict):
     """Build the AI risk-gate callback from config (fail-safe VETO)."""
+    import os
+
+    # Seed the LLM endpoint env vars from config so ai.gate (which reads the
+    # environment) can reach the omlx server.
+    if cfg.get("llm_host"):
+        os.environ.setdefault("LLM_HOST", str(cfg["llm_host"]))
+    if cfg.get("llm_api_key"):
+        os.environ.setdefault("LLM_API_KEY", str(cfg["llm_api_key"]))
 
     def gate_fn(context_type: str, summary: str):
         return ask_risk_gate(
             context_type,
             summary,
-            model=cfg.get("ollama_model", "qwen3-coder:30b"),
-            timeout=float(cfg.get("ollama_timeout", 10.0)),
+            model=str(cfg.get("llm_model", "Qwen4-35B-A3B-Uncensored-oQ4e-mtp")),
+            timeout=float(cfg.get("llm_timeout", 60.0)),
         )
 
     return gate_fn

@@ -3,7 +3,7 @@ Engine-built watchlist suggestions.
 
 The scanner fetches real daily bars for a candidate universe, scores each
 ticker deterministically on momentum (1d/3mo/6mo) with a downside-volatility
-penalty, optionally enriches the summary with Ollama commentary through the
+penalty, optionally enriches the summary with LLM commentary through the
 shared risk gate (fail-safe: a VETO keeps the deterministic ranking), and
 persists the ranked proposal to ``kv_state.watchlist_suggestion``.
 
@@ -276,7 +276,7 @@ def run_watchlist_scan(
         summary_lines
     )
 
-    # Ollama commentary through the shared gate: a VETO or failure keeps the
+    # LLM commentary through the shared gate: a VETO or failure keeps the
     # deterministic ranking (notes only), never blocks the suggestion.
     notes = ""
     try:

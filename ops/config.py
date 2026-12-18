@@ -39,8 +39,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "wash_days": 31,
     "min_order": Decimal("10.00"),
     "watchlist": [],
-    "ollama_model": "qwen3-coder:30b",
-    "ollama_timeout": 10.0,
+    "llm_model": "Qwen4-35B-A3B-Uncensored-oQ4e-mtp",
+    "llm_timeout": 60.0,
     # Strategy toggles (default to the conservative original behavior).
     "bear_core_dip": False,
     "core_rotation": False,

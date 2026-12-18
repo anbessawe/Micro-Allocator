@@ -29,9 +29,11 @@ class Settings(BaseSettings):
     alpaca_api_key: str = ""
     alpaca_secret_key: str = ""
 
-    ollama_host: str = "http://localhost:11434"
-    ollama_model: str = "qwen3-coder:30b"
-    ollama_timeout: float = 10.0
+    #: OpenAI-compatible LLM endpoint (omlx server) for the AI risk gate.
+    llm_host: str = ""
+    llm_api_key: str = ""
+    llm_model: str = "Qwen4-35B-A3B-Uncensored-oQ4e-mtp"
+    llm_timeout: float = 60.0
 
     app_username: str = ""
     app_password_hash: str = ""

@@ -30,8 +30,10 @@ ledger operations and tests.
    position, then drill into **Investments** to review the ledger, scorecard,
    projections and strategy settings.
 5. **Respect the accounting air-gap.** `core/` stays deterministic Python and
-   never imports `ai`, `ollama`, `httpx`, `requests`, or `edgar`. AI calls use
-   Pydantic schemas, `temperature=0.0`, and fail safe to `VETO`.
+   never imports `ai`, `ollama`, `httpx`, `requests`, or `edgar`. AI risk-gate
+   calls go to the OpenAI-compatible omlx endpoint (`LLM_HOST`) via stdlib
+   urllib, use Pydantic schemas and `temperature=0.0`, and fail safe to
+   `VETO`.
 
 ## Information architecture
 
