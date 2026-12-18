@@ -202,6 +202,21 @@ class AlpacaBroker:
             return min(cash_withdrawable, virtual_cap)
         return cash_withdrawable
 
+    def _submit_or_reuse(self, db: VaultDB, order_request: Any, client_order_id: str) -> Any:
+        """
+        Submit an order, reusing the existing order when Alpaca rejects the
+        client_order_id as a duplicate (orders from earlier market-closed
+        runs are already live at the broker).
+        """
+        try:
+            return self.trading_client.submit_order(order_request)
+        except Exception as exc:
+            if "must be unique" not in str(exc).lower():
+                raise
+            existing = self.trading_client.get_order_by_client_id(client_order_id)
+            print(f"Reusing existing order {client_order_id} (duplicate submit)")
+            return existing
+
     def buy_notional(
         self,
         db: VaultDB,
@@ -236,7 +251,7 @@ class AlpacaBroker:
             time_in_force=TimeInForce.DAY,
             client_order_id=client_order_id,
         )
-        order = self.trading_client.submit_order(order_request)
+        order = self._submit_or_reuse(db, order_request, client_order_id)
         timeout = 30.0 if fill_timeout is None else fill_timeout
         try:
             order = self._await_fill(order, timeout=timeout)
