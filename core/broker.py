@@ -480,8 +480,14 @@ class AlpacaBroker:
         return _dec(bars[-1].close)
 
     def sma_200(self, ticker: str = "SPY") -> Tuple[Decimal, Decimal]:
-        """Return (current_price, sma_200) computed from real daily bars."""
-        bars = self._daily_bars(ticker, limit=200)
+        """Return (current_price, sma_200) computed from real daily bars.
+
+        Uses the IEX date-window fallback (``daily_bars``) because the free
+        Alpaca plan collapses ``limit`` requests on the SIP feed to a single
+        bar, which would otherwise make the SMA equal the current price and
+        pin the regime signal to a fake knife-edge.
+        """
+        bars = self.daily_bars(ticker, limit=200)
         if not bars:
             raise ValueError(f"No price data available for {ticker}")
         closes = [_dec(bar.close) for bar in bars]
