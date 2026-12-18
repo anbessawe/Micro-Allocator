@@ -15,12 +15,7 @@ import { Link, useParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { PerformanceChart } from "@/components/charts/PerformanceChart";
-import { ScenarioChart } from "@/components/charts/ScenarioChart";
-import {
-  MultiLineChart,
-  TimelineSlider,
-  toChartSeries,
-} from "@/components/charts/MultiLineChart";
+import { ForecastPlaygroundCard } from "@/components/charts/ForecastPlaygroundCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { StatCard } from "@/components/common/StatCard";
 import { Field } from "@/components/forms/Field";
@@ -64,6 +59,7 @@ import { cn } from "@/lib/utils";
 import type {
   DashboardData,
   EngineBalance,
+  ForecastScenarioSeries,
   ForecastScenarios,
   InvestmentForecastPoint,
   InvestmentsForecast,
@@ -670,6 +666,10 @@ function InvestmentsForecastContent({
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const scenarios = useAsyncData(
+    () => api.get<ForecastScenarios>("/api/investments/forecast/scenarios"),
+    [],
+  );
 
   useEffect(() => {
     setScenario(scenarioFromSettings(savedSettings));
@@ -768,26 +768,75 @@ function InvestmentsForecastContent({
     [forecast],
   );
 
+  const maxHorizon = Math.min(
+    Math.max(
+      Number.parseInt(scenario.months, 10) || 1,
+      savedSettings.forecast_months,
+    ),
+    120,
+  );
+
+  const savedCurve: ForecastScenarioSeries | null = forecast
+    ? {
+        key: "saved",
+        label: "Saved plan",
+        expected_annual_return: savedSettings.expected_annual_return,
+        points: forecast.points.map((point) => ({
+          month: point.month,
+          projected_value: point.projected_value,
+          after_tax_value: point.after_tax_value,
+        })),
+      }
+    : null;
+
+  // The ±2-point and no-growth comparison curves become toggleable overlays
+  // on the single playground chart instead of a separate card.
+  const scenarioOverlays = useMemo(() => {
+    const data = scenarios.data;
+    if (!data) return [];
+    return data.scenarios
+      .filter((item) => item.key !== "current")
+      .map((item) => ({
+        key: item.key,
+        label: item.label,
+        note: `${(Number(item.expected_annual_return) * 100).toFixed(1)}%/yr`,
+        points: item.points as unknown as Record<string, unknown>[],
+      }));
+  }, [scenarios.data]);
+
+  async function buildWhatIf(): Promise<ForecastScenarioSeries[]> {
+    if (!forecast) return [];
+    return [
+      {
+        key: "what-if",
+        label: "Your what-if",
+        expected_annual_return: "0",
+        points: forecast.points.map((point) => ({
+          month: point.month,
+          projected_value: point.projected_value,
+          after_tax_value: point.after_tax_value,
+        })),
+      },
+    ];
+  }
+
   return (
     <div className="space-y-6">
       <Alert>
         <TrendingUp className="size-4" />
-        <AlertTitle>Projection — what-if scenario</AlertTitle>
+        <AlertTitle>Forecast playground — drag the levers</AlertTitle>
         <AlertDescription>
-          These figures are deterministic estimates based on your scenario
-          inputs, not guarantees. Changes here are temporary until you save them
-          as settings. Contribution duration 0 means every month in the horizon.
+          Deterministic estimates, not guarantees. Drag return, deposit,
+          duration or tax to see the what-if curve diverge from your saved
+          plan; toggle the scenario badges to compare ±2-point and no-growth
+          projections on the same chart. Save assumptions to make a scenario
+          the new plan. Contribution duration 0 means every month in the
+          horizon.
         </AlertDescription>
       </Alert>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Scenario assumptions</CardTitle>
-          <CardDescription>
-            Adjust values to see the projected effect immediately.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
+      {(previewError || saveError) && (
+        <>
           {previewError && (
             <Alert variant="destructive">
               <AlertTitle>Check scenario inputs</AlertTitle>
@@ -800,337 +849,157 @@ function InvestmentsForecastContent({
               <AlertDescription>{saveError}</AlertDescription>
             </Alert>
           )}
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
-            <Field label="Forecast horizon (months)" htmlFor="inv-months">
-              <Input
-                id="inv-months"
-                inputMode="numeric"
-                value={scenario.months}
-                onChange={(event) =>
-                  setScenario((prev) => ({
-                    ...prev,
-                    months: event.target.value,
-                  }))
-                }
-              />
-            </Field>
-            <Field
-              label="Expected annual return"
-              htmlFor="inv-return"
-              hint="Decimal, 0 to 1 (e.g. 0.10)"
-            >
-              <Input
-                id="inv-return"
-                inputMode="decimal"
-                value={scenario.expected_annual_return}
-                onChange={(event) =>
-                  setScenario((prev) => ({
-                    ...prev,
-                    expected_annual_return: event.target.value,
-                  }))
-                }
-              />
-            </Field>
-            <Field label="Monthly deposit (USD)" htmlFor="inv-deposit">
-              <Input
-                id="inv-deposit"
-                inputMode="decimal"
-                value={scenario.monthly_deposit}
-                onChange={(event) =>
-                  setScenario((prev) => ({
-                    ...prev,
-                    monthly_deposit: event.target.value,
-                  }))
-                }
-              />
-            </Field>
-            <Field
-              label="Contribution duration (months)"
-              htmlFor="inv-duration"
-              hint="0 = entire horizon"
-            >
-              <Input
-                id="inv-duration"
-                inputMode="numeric"
-                value={scenario.contribution_months}
-                onChange={(event) =>
-                  setScenario((prev) => ({
-                    ...prev,
-                    contribution_months: event.target.value,
-                  }))
-                }
-              />
-            </Field>
-            <Field
-              label="Tax rate"
-              htmlFor="inv-tax"
-              hint="Decimal, 0 to 1 (e.g. 0.27)"
-            >
-              <Input
-                id="inv-tax"
-                inputMode="decimal"
-                value={scenario.tax_rate}
-                onChange={(event) =>
-                  setScenario((prev) => ({
-                    ...prev,
-                    tax_rate: event.target.value,
-                  }))
-                }
-              />
-            </Field>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              onClick={() => void saveScenario()}
-              disabled={saveBusy || !isDirty}
-            >
-              {saveBusy ? "Saving…" : "Save assumptions"}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setScenario(scenarioFromSettings(savedSettings))}
-              disabled={!isDirty}
-            >
-              Reset to saved
-            </Button>
-          </div>
-
-          {forecast ? (
-            <InvestmentsWhatIfChart
-              savedSettings={savedSettings}
-              whatIfPoints={forecast.points}
-              isDirty={isDirty}
-            />
-          ) : null}
-        </CardContent>
-      </Card>
-
-      {loading && !forecast ? (
-        <LoadingState label="Calculating projection…" />
-      ) : forecast ? (
-        <>
-          <ScenarioComparisonCard />
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <StatCard
-              label="Starting investment value"
-              value={formatMoney(forecast.starting_value)}
-              hint={`Principal ${formatMoney(forecast.starting_principal)}`}
-            />
-            <StatCard
-              label="Total planned contributions"
-              value={formatMoney(totalContributions)}
-              hint={
-                Number(forecast.assumptions.contribution_months) === 0
-                  ? "Every month in horizon"
-                  : `${forecast.assumptions.contribution_months} month(s)`
-              }
-            />
-            <StatCard
-              label="Projected value at horizon"
-              value={formatMoney(lastPoint?.projected_value)}
-              hint={lastPoint ? `As of ${lastPoint.month}` : undefined}
-              tone={
-                lastPoint?.projected_gain.startsWith("-") ? "negative" : "positive"
-              }
-            />
-            <StatCard
-              label="After-tax value at horizon"
-              value={formatMoney(lastPoint?.after_tax_value)}
-              hint={`Tax escrow ${formatMoney(lastPoint?.projected_tax_escrow)}`}
-            />
-          </div>
-          <Card>
-            <CardHeader>
-              <CardTitle>Monthly projection</CardTitle>
-              <CardDescription>
-                Recurring contributions applied for the chosen duration, growing
-                at the monthly equivalent of the expected annual return.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <DataGrid<InvestmentForecastPoint>
-                rowData={forecast.points}
-                columnDefs={forecastColumns}
-                height={400}
-                loading={loading}
-                emptyMessage="No projection months."
-              />
-            </CardContent>
-          </Card>
         </>
+      )}
+
+      <ForecastPlaygroundCard
+        title="Investment forecast playground"
+        description="Sliders for every lever, one chart comparing your what-if against the saved plan plus toggleable scenario curves."
+        globalLevers={[
+          {
+            id: "inv-horizon",
+            label: "Projection horizon (months)",
+            value: scenario.months,
+            onChange: (months: string) =>
+              setScenario((prev) => ({ ...prev, months })),
+            min: 1,
+            max: 120,
+            baseline: String(savedSettings.forecast_months),
+            onReset: () =>
+              setScenario((prev) => ({
+                ...prev,
+                months: String(savedSettings.forecast_months),
+              })),
+            formatValue: (value: string) => `${value || "?"} mo`,
+          },
+          {
+            id: "inv-return",
+            label: "Expected annual return",
+            value: scenario.expected_annual_return,
+            onChange: (value: string) =>
+              setScenario((prev) => ({ ...prev, expected_annual_return: value })),
+            min: 0,
+            max: 0.3,
+            step: 0.005,
+            baseline: savedSettings.expected_annual_return,
+            onReset: () =>
+              setScenario((prev) => ({
+                ...prev,
+                expected_annual_return: savedSettings.expected_annual_return,
+              })),
+            formatValue: (value: string) =>
+              `${(Number(value || 0) * 100).toFixed(1)}% / yr`,
+          },
+          {
+            id: "inv-deposit",
+            label: "Monthly deposit (USD)",
+            value: scenario.monthly_deposit,
+            onChange: (value: string) =>
+              setScenario((prev) => ({ ...prev, monthly_deposit: value })),
+            min: 0,
+            max: 2000,
+            step: 5,
+            baseline: savedSettings.monthly_deposit,
+            onReset: () =>
+              setScenario((prev) => ({
+                ...prev,
+                monthly_deposit: savedSettings.monthly_deposit,
+              })),
+          },
+          {
+            id: "inv-duration",
+            label: "Contribution duration (months)",
+            value: scenario.contribution_months,
+            onChange: (value: string) =>
+              setScenario((prev) => ({ ...prev, contribution_months: value })),
+            min: 0,
+            max: 120,
+            baseline: String(savedSettings.contribution_months),
+            onReset: () =>
+              setScenario((prev) => ({
+                ...prev,
+                contribution_months: String(savedSettings.contribution_months),
+              })),
+            formatValue: (value: string) =>
+              value === "0" ? "whole horizon" : `${value || "?"} mo`,
+          },
+          {
+            id: "inv-tax",
+            label: "Tax rate",
+            value: scenario.tax_rate,
+            onChange: (value: string) =>
+              setScenario((prev) => ({ ...prev, tax_rate: value })),
+            min: 0,
+            max: 0.5,
+            step: 0.01,
+            baseline: savedSettings.tax_rate,
+            onReset: () =>
+              setScenario((prev) => ({
+                ...prev,
+                tax_rate: savedSettings.tax_rate,
+              })),
+            formatValue: (value: string) =>
+              `${(Number(value || 0) * 100).toFixed(0)}%`,
+          },
+        ]}
+        valueKey="projected_value"
+        valueLabel="portfolio value"
+        baseline={savedCurve}
+        overlays={scenarioOverlays}
+        buildWhatIf={buildWhatIf}
+        onSave={() => void saveScenario()}
+        saveBusy={saveBusy}
+        onResetAll={() => setScenario(scenarioFromSettings(savedSettings))}
+        isDirty={isDirty}
+        maxHorizon={maxHorizon}
+        table={
+          forecast ? (
+            <DataGrid<InvestmentForecastPoint>
+              rowData={forecast.points}
+              columnDefs={forecastColumns}
+              height={360}
+              loading={loading}
+              emptyMessage="No projection months."
+            />
+          ) : null
+        }
+      />
+
+      {forecast ? (
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <StatCard
+            label="Starting investment value"
+            value={formatMoney(forecast.starting_value)}
+            hint={`Principal ${formatMoney(forecast.starting_principal)}`}
+          />
+          <StatCard
+            label="Total planned contributions"
+            value={formatMoney(totalContributions)}
+            hint={
+              Number(forecast.assumptions.contribution_months) === 0
+                ? "Every month in horizon"
+                : `${forecast.assumptions.contribution_months} month(s)`
+            }
+          />
+          <StatCard
+            label="Projected value at horizon"
+            value={formatMoney(lastPoint?.projected_value)}
+            hint={lastPoint ? `As of ${lastPoint.month}` : undefined}
+            tone={
+              lastPoint?.projected_gain.startsWith("-") ? "negative" : "positive"
+            }
+          />
+          <StatCard
+            label="After-tax value at horizon"
+            value={formatMoney(lastPoint?.after_tax_value)}
+            hint={`Tax escrow ${formatMoney(lastPoint?.projected_tax_escrow)}`}
+          />
+        </div>
       ) : null}
     </div>
   );
 }
 
-/**
- * Investments playground chart: the saved projection versus the current
- * what-if levers, with a timeline slider that truncates both curves.
- * Always rendered so the levers always have a visible playground — when
- * nothing is dragged the two curves overlap, which itself shows that the
- * what-if equals the saved plan.
- */
-function InvestmentsWhatIfChart({
-  savedSettings,
-  whatIfPoints,
-  isDirty,
-}: {
-  savedSettings: InvestmentsSettings;
-  whatIfPoints: InvestmentForecastPoint[];
-  isDirty: boolean;
-}) {
-  const saved = useAsyncData(
-    () =>
-      api.post<InvestmentsForecast>("/api/investments/forecast/preview", {
-        months: savedSettings.forecast_months,
-        expected_annual_return: savedSettings.expected_annual_return,
-        monthly_deposit: savedSettings.monthly_deposit,
-        tax_rate: savedSettings.tax_rate,
-        contribution_months: savedSettings.contribution_months,
-      }),
-    [savedSettings],
-  );
-
-  const maxHorizon = Math.max(savedSettings.forecast_months, whatIfPoints.length);
-  const [timeline, setTimeline] = useState<number | null>(null);
-  const effectiveHorizon =
-    timeline !== null && timeline <= maxHorizon
-      ? timeline
-      : Math.max(maxHorizon, 1);
-
-  const series = toChartSeries(
-    [
-      {
-        key: "saved",
-        label: "Saved plan",
-        expected_annual_return: savedSettings.expected_annual_return,
-        points: (saved.data?.points ?? []) as unknown as Record<string, unknown>[],
-      },
-      {
-        key: "what-if",
-        label: "Your what-if",
-        expected_annual_return: "0",
-        points: whatIfPoints as unknown as Record<string, unknown>[],
-      },
-    ],
-    "projected_value",
-  );
-
-  return (
-    <div className="space-y-3 border-t pt-4">
-      <div>
-        <h4 className="text-sm font-medium">Saved plan vs your what-if</h4>
-        <p className="text-xs text-muted-foreground">
-          {isDirty
-            ? "Projected value comparison while your levers differ from the saved assumptions. Nothing persists until you save."
-            : "Both curves overlap while your levers match the saved settings. Drag a lever above to see the gap open."}
-        </p>
-      </div>
-      {saved.loading && !saved.data ? (
-        <LoadingState label="Calculating saved baseline…" />
-      ) : saved.error && !saved.data ? (
-        <ErrorState message={saved.error} onRetry={saved.reload} />
-      ) : (
-        <>
-          <MultiLineChart
-            series={series}
-            horizonMonths={effectiveHorizon}
-            ariaLabel={`Saved plan versus what-if investment projection over ${effectiveHorizon} months`}
-          />
-          <TimelineSlider
-            id="whatif-timeline"
-            value={effectiveHorizon}
-            max={maxHorizon}
-            onChange={(next) => setTimeline(next)}
-            onReset={() => setTimeline(null)}
-          />
-        </>
-      )}
-    </div>
-  );
-}
-
-/**
- * Scenario comparison: the saved projection versus conservative /
- * optimistic / no-growth curves, with a timeline slider that truncates
- * every curve to a chosen horizon. Read-only display card. The slider
- * defaults to the full saved horizon and can only shorten it.
- */
-function ScenarioComparisonCard() {
-  const state = useAsyncData(
-    () => api.get<ForecastScenarios>("/api/investments/forecast/scenarios"),
-    [],
-  );
-  const [timeline, setTimeline] = useState<number | null>(null);
-  const maxHorizon = state.data?.horizon_months ?? 0;
-  // The slider can only shorten the saved horizon; while the scenarios
-  // load (or if the horizon shrinks below the selection) fall back to it.
-  const effectiveHorizon =
-    timeline !== null && timeline <= maxHorizon
-      ? timeline
-      : Math.max(maxHorizon, 1);
-
-  if (state.loading && !state.data) {
-    return (
-      <Card>
-        <CardHeader>
-          <CardTitle>Projection vs scenarios</CardTitle>
-          <CardDescription>
-            Loading scenario projections…
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <LoadingState label="Calculating scenario curves…" />
-        </CardContent>
-      </Card>
-    );
-  }
-  if (state.error && !state.data) {
-    return (
-      <Card>
-        <CardHeader>
-          <CardTitle>Projection vs scenarios</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <ErrorState message={state.error} onRetry={state.reload} />
-        </CardContent>
-      </Card>
-    );
-  }
-  if (!state.data || state.data.scenarios.length === 0) return null;
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Projection vs scenarios</CardTitle>
-        <CardDescription>
-          Your saved projection compared against alternative annual returns.
-          Drag the timeline to see how each curve evolves month by month.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        {state.error && (
-          <Alert variant="destructive">
-            <AlertTitle>Scenario refresh failed</AlertTitle>
-            <AlertDescription>
-              {state.error} Showing the last loaded curves.
-            </AlertDescription>
-          </Alert>
-        )}
-        <ScenarioChart scenarios={state.data.scenarios} horizonMonths={effectiveHorizon} />
-        <TimelineSlider
-          id="scenario-timeline"
-          value={effectiveHorizon}
-          max={maxHorizon}
-          onChange={(next) => setTimeline(next)}
-          onReset={() => setTimeline(null)}
-        />
-      </CardContent>
-    </Card>
-  );
-}
 
 const DEFAULT_INVESTMENT_SETTINGS: InvestmentsSettings = {
   expected_annual_return: "0.10",

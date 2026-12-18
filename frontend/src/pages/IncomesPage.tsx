@@ -11,7 +11,7 @@ import { useParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { CategoryBreakdownCard } from "@/components/common/CategoryBreakdown";
-import { CategoryLeversCard } from "@/components/charts/CategoryLeversCard";
+import { ForecastPlaygroundCard } from "@/components/charts/ForecastPlaygroundCard";
 import { PeriodSelect } from "@/components/common/PeriodSelect";
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
@@ -36,7 +36,6 @@ import {
 } from "@/components/recurring/ScenarioScheduleEditor";
 import { SectionTabs } from "@/components/section/SectionTabs";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -62,7 +61,6 @@ import {
   isIntegerInRange,
   isIsoDateString,
   isNonNegativeDecimal,
-  isPositiveDecimal,
   safeErrorMessage,
   todayIsoDate,
   toIsoDateTime,
@@ -434,6 +432,14 @@ function IncomesForecastContent({
     scenario.recurring_monthly_income !==
       savedSettings.recurring_monthly_income;
 
+  const maxHorizon = Math.min(
+    Math.max(
+      Number.parseInt(scenario.months, 10) || 1,
+      savedSettings.forecast_months,
+    ),
+    120,
+  );
+
   async function saveAssumptions() {
     const validation = validateIncomeScenario(scenario);
     if (validation) {
@@ -459,30 +465,66 @@ function IncomesForecastContent({
     }
   }
 
-  const lastPoint = forecast?.points[forecast.points.length - 1];
+  const savedCurve: ForecastScenarioSeries | null = forecast
+    ? {
+        key: "saved",
+        label: "Saved plan",
+        expected_annual_return: "0",
+        points: forecast.points.map((point) => ({
+          month: point.month,
+          projected_income: point.projected_income,
+          cumulative_income: point.cumulative_income,
+        })),
+      }
+    : null;
+
+  async function buildWhatIf(
+    levers: Array<{ category: string; amount: string }>,
+  ): Promise<ForecastScenarioSeries[]> {
+    const incomeAmounts: Record<string, string> = {};
+    for (const lever of levers) {
+      incomeAmounts[lever.category] = lever.amount.trim() || "0.00";
+    }
+    const result = await api.post<IncomeForecast>(
+      "/api/incomes/forecast/preview",
+      {
+        months: maxHorizon,
+        monthly_growth_percent: scenario.monthly_growth_percent.trim(),
+        monthly_amounts: incomeAmounts,
+      },
+    );
+    return [
+      {
+        key: "what-if",
+        label: "Your what-if",
+        expected_annual_return: "0",
+        points: result.points.map((point) => ({
+          month: point.month,
+          projected_income: point.projected_income,
+          cumulative_income: point.cumulative_income,
+        })),
+      },
+    ];
+  }
+
+  const savedIncome = savedSettings.recurring_monthly_income.trim();
 
   return (
     <div className="space-y-6">
       <Alert>
         <TrendingUp className="size-4" />
-        <AlertTitle>Projection — what-if scenario</AlertTitle>
+        <AlertTitle>Forecast playground — drag the levers</AlertTitle>
         <AlertDescription>
-          Deterministic estimate, not a guarantee. When recurring schedules
-          exist, they drive monthly amounts (with growth applied) and take
-          precedence over the recurring monthly override and history average.
-          Scenario edits are temporary until saved; saved schedules are managed
-          in the Settings tab.
+          Deterministic estimates, not guarantees. Category sliders start at
+          each category&apos;s rolling 3-month average; drag them (or the
+          growth lever) to see the what-if curve diverge from your saved plan.
+          Save assumptions to make a scenario the new plan. Recurring
+          schedules (below the levers) drive the saved projection when present.
         </AlertDescription>
       </Alert>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Scenario assumptions</CardTitle>
-          <CardDescription>
-            Adjust values to see the projected income effect immediately.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-5">
+      {(previewError || saveError) && (
+        <>
           {previewError && (
             <Alert variant="destructive">
               <AlertTitle>Check scenario inputs</AlertTitle>
@@ -495,69 +537,83 @@ function IncomesForecastContent({
               <AlertDescription>{saveError}</AlertDescription>
             </Alert>
           )}
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
-            <Field label="Forecast horizon (months)" htmlFor="inc-months">
-              <Input
-                id="inc-months"
-                inputMode="numeric"
-                value={scenario.months}
-                onChange={(event) =>
-                  setScenario((prev) => ({
-                    ...prev,
-                    months: event.target.value,
-                  }))
-                }
-              />
-            </Field>
-            <Field label="History window (months)" htmlFor="inc-history">
-              <Input
-                id="inc-history"
-                inputMode="numeric"
-                value={scenario.history_months}
-                onChange={(event) =>
-                  setScenario((prev) => ({
-                    ...prev,
-                    history_months: event.target.value,
-                  }))
-                }
-              />
-            </Field>
-            <Field
-              label="Monthly growth (%)"
-              htmlFor="inc-growth"
-              hint="-100 to 100"
-            >
-              <Input
-                id="inc-growth"
-                inputMode="decimal"
-                value={scenario.monthly_growth_percent}
-                onChange={(event) =>
-                  setScenario((prev) => ({
-                    ...prev,
-                    monthly_growth_percent: event.target.value,
-                  }))
-                }
-              />
-            </Field>
-            <Field
-              label="Recurring monthly override (USD)"
-              htmlFor="inc-override"
-              hint="Used only when no schedules exist"
-            >
-              <Input
-                id="inc-override"
-                inputMode="decimal"
-                value={scenario.recurring_monthly_income}
-                onChange={(event) =>
-                  setScenario((prev) => ({
-                    ...prev,
-                    recurring_monthly_income: event.target.value,
-                  }))
-                }
-              />
-            </Field>
-          </div>
+        </>
+      )}
 
+      <ForecastPlaygroundCard
+        title="Income forecast playground"
+        description="Sliders for every lever, one chart comparing your what-if against the saved plan."
+        baselinesUrl="/api/incomes/category-baselines"
+        leversEnabled
+        globalLevers={[
+          {
+            id: "inc-horizon",
+            label: "Projection horizon (months)",
+            value: scenario.months,
+            onChange: (months) =>
+              setScenario((prev) => ({ ...prev, months })),
+            min: 1,
+            max: 120,
+            baseline: String(savedSettings.forecast_months),
+            onReset: () =>
+              setScenario((prev) => ({
+                ...prev,
+                months: String(savedSettings.forecast_months),
+              })),
+            formatValue: (value) => `${value || "?"} mo`,
+          },
+          {
+            id: "inc-history",
+            label: "History window (months)",
+            value: scenario.history_months,
+            onChange: (history) =>
+              setScenario((prev) => ({ ...prev, history_months: history })),
+            min: 1,
+            max: 60,
+            baseline: String(savedSettings.history_months),
+            onReset: () =>
+              setScenario((prev) => ({
+                ...prev,
+                history_months: String(savedSettings.history_months),
+              })),
+            formatValue: (value) => `${value || "?"} mo`,
+          },
+          {
+            id: "inc-growth",
+            label: "Monthly growth",
+            value: scenario.monthly_growth_percent,
+            onChange: (growth) =>
+              setScenario((prev) => ({ ...prev, monthly_growth_percent: growth })),
+            min: -10,
+            max: 10,
+            step: 0.1,
+            baseline: savedSettings.monthly_growth_percent,
+            onReset: () =>
+              setScenario((prev) => ({
+                ...prev,
+                monthly_growth_percent: savedSettings.monthly_growth_percent,
+              })),
+            formatValue: (value) => `${value || "?"}% / mo`,
+          },
+          {
+            id: "inc-override",
+            label: "Recurring monthly override (USD)",
+            value: scenario.recurring_monthly_income,
+            onChange: (override) =>
+              setScenario((prev) => ({ ...prev, recurring_monthly_income: override })),
+            min: 0,
+            max: 20000,
+            step: 50,
+            hint: "Used only when no schedules exist",
+            baseline: savedIncome,
+            onReset: () =>
+              setScenario((prev) => ({
+                ...prev,
+                recurring_monthly_income: savedSettings.recurring_monthly_income,
+              })),
+          },
+        ]}
+        extraControls={
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-sm font-medium">
               <Info className="size-4" />
@@ -571,192 +627,43 @@ function IncomesForecastContent({
               idPrefix="inc-scenario"
             />
           </div>
-
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              onClick={() => void saveAssumptions()}
-              disabled={saveBusy || !isDirty}
-            >
-              {saveBusy ? "Saving…" : "Save assumptions"}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() =>
-                setScenario(incomeScenarioFrom(savedSettings, savedEntries))
-              }
-            >
-              Reset to saved
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-
-      {loading && !forecast && (
-        <LoadingState label="Calculating income projection…" />
-      )}
-      {forecast && (
-        <>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <StatCard
-              label="History monthly average"
-              value={formatMoney(forecast.history_monthly_average)}
-              hint={`Trailing ${forecast.assumptions.history_months} months`}
+        }
+        valueKey="projected_income"
+        valueLabel="income"
+        baseline={savedCurve}
+        buildWhatIf={buildWhatIf}
+        onSave={() => void saveAssumptions()}
+        saveBusy={saveBusy}
+        onResetAll={() =>
+          setScenario(incomeScenarioFrom(savedSettings, savedEntries))
+        }
+        isDirty={isDirty}
+        maxHorizon={maxHorizon}
+        table={
+          forecast ? (
+            <DataGrid<IncomeForecastPoint>
+              rowData={forecast.points}
+              columnDefs={[
+                { field: "month", headerName: "Month", maxWidth: 130 },
+                {
+                  field: "projected_income",
+                  headerName: "Projected income",
+                  valueFormatter: moneyFormatter,
+                },
+                {
+                  field: "cumulative_income",
+                  headerName: "Cumulative income",
+                  valueFormatter: moneyFormatter,
+                },
+              ]}
+              height={360}
+              loading={loading}
+              emptyMessage="No projection months."
             />
-            <StatCard
-              label="Projection basis"
-              value={
-                forecast.recurring_schedule_count > 0
-                  ? `${forecast.recurring_schedule_count} schedule(s)`
-                  : isPositiveDecimal(
-                        forecast.assumptions.recurring_monthly_income,
-                      )
-                    ? "Monthly override"
-                    : "History average"
-              }
-              hint={
-                forecast.recurring_schedule_count > 0
-                  ? "Schedule rows drive the projection"
-                  : "No schedules in scenario"
-              }
-            />
-            <StatCard
-              label="Projected income at horizon"
-              value={formatMoney(lastPoint?.projected_income)}
-              hint={lastPoint ? `For ${lastPoint.month}` : undefined}
-            />
-            <StatCard
-              label="Cumulative projected income"
-              value={formatMoney(lastPoint?.cumulative_income)}
-              hint={`Over ${forecast.points.length} month(s)`}
-              tone="positive"
-            />
-          </div>
-
-          <Card>
-            <CardHeader className="flex-row flex-wrap items-start justify-between gap-3">
-              <div>
-                <CardTitle>Monthly income projection</CardTitle>
-                <CardDescription>
-                  Projected monthly income and cumulative total for each future
-                  month.
-                </CardDescription>
-              </div>
-              <Badge variant="outline">
-                {forecast.recurring_schedule_count > 0
-                  ? "Recurring schedules applied"
-                  : "No recurring schedules"}
-              </Badge>
-            </CardHeader>
-            <CardContent>
-              <DataGrid<IncomeForecastPoint>
-                rowData={forecast.points}
-                columnDefs={[
-                  { field: "month", headerName: "Month", maxWidth: 130 },
-                  {
-                    field: "projected_income",
-                    headerName: "Projected income",
-                    valueFormatter: moneyFormatter,
-                  },
-                  {
-                    field: "cumulative_income",
-                    headerName: "Cumulative income",
-                    valueFormatter: moneyFormatter,
-                  },
-                ]}
-                height={400}
-                loading={loading}
-                emptyMessage="No projection months."
-              />
-            </CardContent>
-          </Card>
-
-          <IncomeLeversCard
-            savedForecast={forecast}
-            months={Number.parseInt(scenario.months, 10)}
-            growthPercent={scenario.monthly_growth_percent.trim()}
-          />
-        </>
-      )}
+          ) : null
+        }
+      />
     </div>
-  );
-}
-
-/**
- * Income playground: per-category levers seeded from the rolling 3-month
- * averages, charted against the saved plan with a timeline slider. The
- * levers replace the monthly income base; growth still applies on top.
- */
-function IncomeLeversCard({
-  savedForecast,
-  months,
-  growthPercent,
-}: {
-  savedForecast: IncomeForecast;
-  months: number;
-  growthPercent: string;
-}) {
-  const baseline: ForecastScenarioSeries = {
-    key: "saved",
-    label: "Saved plan",
-    expected_annual_return: "0",
-    points: savedForecast.points.map((point) => ({
-      month: point.month,
-      projected_income: point.projected_income,
-      projected_payments: "0",
-      projected_gain: "0",
-      projected_tax_escrow: "0",
-      after_tax_value: "0",
-      contributions: "0",
-      cumulative_income: point.cumulative_income,
-    })),
-  };
-
-  async function buildScenario(
-    levers: Array<{ category: string; amount: string }>,
-  ): Promise<ForecastScenarioSeries[]> {
-    const incomeAmounts: Record<string, string> = {};
-    for (const lever of levers) {
-      incomeAmounts[lever.category] = lever.amount.trim() || "0.00";
-    }
-    const result = await api.post<IncomeForecast>(
-      "/api/incomes/forecast/preview",
-      {
-        months,
-        monthly_growth_percent: growthPercent,
-        monthly_amounts: incomeAmounts,
-      },
-    );
-    return [
-      {
-        key: "what-if",
-        label: "What-if",
-        expected_annual_return: "0",
-        points: result.points.map((point) => ({
-          month: point.month,
-          projected_income: point.projected_income,
-          projected_payments: "0",
-          projected_gain: "0",
-          projected_tax_escrow: "0",
-          after_tax_value: "0",
-          contributions: "0",
-          cumulative_income: point.cumulative_income,
-        })),
-      },
-    ];
-  }
-
-  return (
-    <CategoryLeversCard
-      kind="income"
-      valueKey="projected_income"
-      valueLabel="projected income"
-      buildScenario={buildScenario}
-      baseline={baseline}
-      maxHorizon={savedForecast.points.length}
-      leversAvailable
-    />
   );
 }
 

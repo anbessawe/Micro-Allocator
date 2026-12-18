@@ -11,7 +11,7 @@ import { useParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { CategoryBreakdownCard } from "@/components/common/CategoryBreakdown";
-import { CategoryLeversCard } from "@/components/charts/CategoryLeversCard";
+import { ForecastPlaygroundCard } from "@/components/charts/ForecastPlaygroundCard";
 import { PeriodSelect } from "@/components/common/PeriodSelect";
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
@@ -34,7 +34,6 @@ import {
 } from "@/components/recurring/ScenarioScheduleEditor";
 import { SectionTabs } from "@/components/section/SectionTabs";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -60,7 +59,6 @@ import {
   isIntegerInRange,
   isIsoDateString,
   isNonNegativeDecimal,
-  isPositiveDecimal,
   negatePositiveAmount,
   safeErrorMessage,
   todayIsoDate,
@@ -456,30 +454,74 @@ function PaymentsForecastContent({
     }
   }
 
-  const lastPoint = forecast?.points[forecast.points.length - 1];
+  const maxHorizon = Math.min(
+    Math.max(
+      Number.parseInt(scenario.months, 10) || 1,
+      savedSettings.forecast_months,
+    ),
+    120,
+  );
+
+  const savedCurve: ForecastScenarioSeries | null = forecast
+    ? {
+        key: "saved",
+        label: "Saved plan",
+        expected_annual_return: "0",
+        points: forecast.points.map((point) => ({
+          month: point.month,
+          projected_payments: point.projected_payments,
+          cumulative_payments: point.cumulative_payments,
+        })),
+      }
+    : null;
+
+  async function buildWhatIf(
+    levers: Array<{ category: string; amount: string }>,
+  ): Promise<ForecastScenarioSeries[]> {
+    const paymentAmounts: Record<string, string> = {};
+    for (const lever of levers) {
+      paymentAmounts[lever.category] = lever.amount.trim() || "0.00";
+    }
+    const result = await api.post<PaymentForecast>(
+      "/api/payments/forecast/preview",
+      {
+        months: maxHorizon,
+        monthly_inflation_percent: scenario.monthly_inflation_percent.trim(),
+        monthly_amounts: paymentAmounts,
+      },
+    );
+    return [
+      {
+        key: "what-if",
+        label: "Your what-if",
+        expected_annual_return: "0",
+        points: result.points.map((point) => ({
+          month: point.month,
+          projected_payments: point.projected_payments,
+          cumulative_payments: point.cumulative_payments,
+        })),
+      },
+    ];
+  }
+
+  const savedOverride = savedSettings.recurring_monthly_payments.trim();
 
   return (
     <div className="space-y-6">
       <Alert>
         <TrendingUp className="size-4" />
-        <AlertTitle>Projection — what-if scenario</AlertTitle>
+        <AlertTitle>Forecast playground — drag the levers</AlertTitle>
         <AlertDescription>
-          Deterministic estimate, not a guarantee. When recurring schedules
-          exist, they drive monthly payments (with inflation applied) and take
-          precedence over the recurring monthly override and history average.
-          Scenario edits are temporary until saved; saved schedules are managed
-          in the Settings tab.
+          Deterministic estimates, not guarantees. Category sliders start at
+          each category&apos;s rolling 3-month average; drag them (or the
+          inflation lever) to see the what-if curve diverge from your saved
+          plan. Save assumptions to make a scenario the new plan. Recurring
+          schedules (below the levers) drive the saved projection when present.
         </AlertDescription>
       </Alert>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Scenario assumptions</CardTitle>
-          <CardDescription>
-            Adjust values to see the projected payment effect immediately.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-5">
+      {(previewError || saveError) && (
+        <>
           {previewError && (
             <Alert variant="destructive">
               <AlertTitle>Check scenario inputs</AlertTitle>
@@ -492,69 +534,89 @@ function PaymentsForecastContent({
               <AlertDescription>{saveError}</AlertDescription>
             </Alert>
           )}
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
-            <Field label="Forecast horizon (months)" htmlFor="pay-months">
-              <Input
-                id="pay-months"
-                inputMode="numeric"
-                value={scenario.months}
-                onChange={(event) =>
-                  setScenario((prev) => ({
-                    ...prev,
-                    months: event.target.value,
-                  }))
-                }
-              />
-            </Field>
-            <Field label="History window (months)" htmlFor="pay-history">
-              <Input
-                id="pay-history"
-                inputMode="numeric"
-                value={scenario.history_months}
-                onChange={(event) =>
-                  setScenario((prev) => ({
-                    ...prev,
-                    history_months: event.target.value,
-                  }))
-                }
-              />
-            </Field>
-            <Field
-              label="Monthly inflation (%)"
-              htmlFor="pay-inflation"
-              hint="-100 to 100"
-            >
-              <Input
-                id="pay-inflation"
-                inputMode="decimal"
-                value={scenario.monthly_inflation_percent}
-                onChange={(event) =>
-                  setScenario((prev) => ({
-                    ...prev,
-                    monthly_inflation_percent: event.target.value,
-                  }))
-                }
-              />
-            </Field>
-            <Field
-              label="Recurring monthly override (USD)"
-              htmlFor="pay-override"
-              hint="Used only when no schedules exist"
-            >
-              <Input
-                id="pay-override"
-                inputMode="decimal"
-                value={scenario.recurring_monthly_payments}
-                onChange={(event) =>
-                  setScenario((prev) => ({
-                    ...prev,
-                    recurring_monthly_payments: event.target.value,
-                  }))
-                }
-              />
-            </Field>
-          </div>
+        </>
+      )}
 
+      <ForecastPlaygroundCard
+        title="Payment forecast playground"
+        description="Sliders for every lever, one chart comparing your what-if against the saved plan."
+        baselinesUrl="/api/payments/category-baselines"
+        leversEnabled
+        globalLevers={[
+          {
+            id: "pay-horizon",
+            label: "Projection horizon (months)",
+            value: scenario.months,
+            onChange: (months: string) =>
+              setScenario((prev) => ({ ...prev, months })),
+            min: 1,
+            max: 120,
+            baseline: String(savedSettings.forecast_months),
+            onReset: () =>
+              setScenario((prev) => ({
+                ...prev,
+                months: String(savedSettings.forecast_months),
+              })),
+            formatValue: (value: string) => `${value || "?"} mo`,
+          },
+          {
+            id: "pay-history",
+            label: "History window (months)",
+            value: scenario.history_months,
+            onChange: (history: string) =>
+              setScenario((prev) => ({ ...prev, history_months: history })),
+            min: 1,
+            max: 60,
+            baseline: String(savedSettings.history_months),
+            onReset: () =>
+              setScenario((prev) => ({
+                ...prev,
+                history_months: String(savedSettings.history_months),
+              })),
+            formatValue: (value: string) => `${value || "?"} mo`,
+          },
+          {
+            id: "pay-inflation",
+            label: "Monthly inflation",
+            value: scenario.monthly_inflation_percent,
+            onChange: (inflation: string) =>
+              setScenario((prev) => ({
+                ...prev,
+                monthly_inflation_percent: inflation,
+              })),
+            min: -10,
+            max: 10,
+            step: 0.1,
+            baseline: savedSettings.monthly_inflation_percent,
+            onReset: () =>
+              setScenario((prev) => ({
+                ...prev,
+                monthly_inflation_percent: savedSettings.monthly_inflation_percent,
+              })),
+            formatValue: (value: string) => `${value || "?"}% / mo`,
+          },
+          {
+            id: "pay-override",
+            label: "Recurring monthly override (USD)",
+            value: scenario.recurring_monthly_payments,
+            onChange: (override: string) =>
+              setScenario((prev) => ({
+                ...prev,
+                recurring_monthly_payments: override,
+              })),
+            min: 0,
+            max: 20000,
+            step: 50,
+            hint: "Used only when no schedules exist",
+            baseline: savedOverride,
+            onReset: () =>
+              setScenario((prev) => ({
+                ...prev,
+                recurring_monthly_payments: savedSettings.recurring_monthly_payments,
+              })),
+          },
+        ]}
+        extraControls={
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-sm font-medium">
               <Info className="size-4" />
@@ -568,192 +630,43 @@ function PaymentsForecastContent({
               idPrefix="pay-scenario"
             />
           </div>
-
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              onClick={() => void saveAssumptions()}
-              disabled={saveBusy || !isDirty}
-            >
-              {saveBusy ? "Saving…" : "Save assumptions"}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() =>
-                setScenario(paymentScenarioFrom(savedSettings, savedEntries))
-              }
-            >
-              Reset to saved
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-
-      {loading && !forecast && (
-        <LoadingState label="Calculating payment projection…" />
-      )}
-      {forecast && (
-        <>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <StatCard
-              label="History monthly average"
-              value={formatMoney(forecast.history_monthly_average)}
-              hint={`Trailing ${forecast.assumptions.history_months} months`}
+        }
+        valueKey="projected_payments"
+        valueLabel="payments"
+        baseline={savedCurve}
+        buildWhatIf={buildWhatIf}
+        onSave={() => void saveAssumptions()}
+        saveBusy={saveBusy}
+        onResetAll={() =>
+          setScenario(paymentScenarioFrom(savedSettings, savedEntries))
+        }
+        isDirty={isDirty}
+        maxHorizon={maxHorizon}
+        table={
+          forecast ? (
+            <DataGrid<PaymentForecastPoint>
+              rowData={forecast.points}
+              columnDefs={[
+                { field: "month", headerName: "Month", maxWidth: 130 },
+                {
+                  field: "projected_payments",
+                  headerName: "Projected payments",
+                  valueFormatter: moneyFormatter,
+                },
+                {
+                  field: "cumulative_payments",
+                  headerName: "Cumulative payments",
+                  valueFormatter: moneyFormatter,
+                },
+              ]}
+              height={360}
+              loading={loading}
+              emptyMessage="No projection months."
             />
-            <StatCard
-              label="Projection basis"
-              value={
-                forecast.recurring_schedule_count > 0
-                  ? `${forecast.recurring_schedule_count} schedule(s)`
-                  : isPositiveDecimal(
-                        forecast.assumptions.recurring_monthly_payments,
-                      )
-                    ? "Monthly override"
-                    : "History average"
-              }
-              hint={
-                forecast.recurring_schedule_count > 0
-                  ? "Schedule rows drive the projection"
-                  : "No schedules in scenario"
-              }
-            />
-            <StatCard
-              label="Projected payments at horizon"
-              value={formatMoney(lastPoint?.projected_payments)}
-              hint={lastPoint ? `For ${lastPoint.month}` : undefined}
-            />
-            <StatCard
-              label="Cumulative projected payments"
-              value={formatMoney(lastPoint?.cumulative_payments)}
-              hint={`Over ${forecast.points.length} month(s)`}
-              tone="warning"
-            />
-          </div>
-
-          <Card>
-            <CardHeader className="flex-row flex-wrap items-start justify-between gap-3">
-              <div>
-                <CardTitle>Monthly payment projection</CardTitle>
-                <CardDescription>
-                  Projected monthly payments and cumulative total for each
-                  future month.
-                </CardDescription>
-              </div>
-              <Badge variant="outline">
-                {forecast.recurring_schedule_count > 0
-                  ? "Recurring schedules applied"
-                  : "No recurring schedules"}
-              </Badge>
-            </CardHeader>
-            <CardContent>
-              <DataGrid<PaymentForecastPoint>
-                rowData={forecast.points}
-                columnDefs={[
-                  { field: "month", headerName: "Month", maxWidth: 130 },
-                  {
-                    field: "projected_payments",
-                    headerName: "Projected payments",
-                    valueFormatter: moneyFormatter,
-                  },
-                  {
-                    field: "cumulative_payments",
-                    headerName: "Cumulative payments",
-                    valueFormatter: moneyFormatter,
-                  },
-                ]}
-                height={400}
-                loading={loading}
-                emptyMessage="No projection months."
-              />
-            </CardContent>
-          </Card>
-
-          <PaymentLeversCard
-            savedForecast={forecast}
-            months={Number.parseInt(scenario.months, 10)}
-            inflationPercent={scenario.monthly_inflation_percent.trim()}
-          />
-        </>
-      )}
+          ) : null
+        }
+      />
     </div>
-  );
-}
-
-/**
- * Payment playground: per-category levers seeded from the rolling 3-month
- * averages, charted against the saved plan with a timeline slider. The
- * levers replace the monthly payment base; inflation still applies on top.
- */
-function PaymentLeversCard({
-  savedForecast,
-  months,
-  inflationPercent,
-}: {
-  savedForecast: PaymentForecast;
-  months: number;
-  inflationPercent: string;
-}) {
-  const baseline: ForecastScenarioSeries = {
-    key: "saved",
-    label: "Saved plan",
-    expected_annual_return: "0",
-    points: savedForecast.points.map((point) => ({
-      month: point.month,
-      projected_payments: point.projected_payments,
-      projected_income: "0",
-      projected_gain: "0",
-      projected_tax_escrow: "0",
-      after_tax_value: "0",
-      contributions: "0",
-      cumulative_payments: point.cumulative_payments,
-    })),
-  };
-
-  async function buildScenario(
-    levers: Array<{ category: string; amount: string }>,
-  ): Promise<ForecastScenarioSeries[]> {
-    const paymentAmounts: Record<string, string> = {};
-    for (const lever of levers) {
-      paymentAmounts[lever.category] = lever.amount.trim() || "0.00";
-    }
-    const result = await api.post<PaymentForecast>(
-      "/api/payments/forecast/preview",
-      {
-        months,
-        monthly_inflation_percent: inflationPercent,
-        monthly_amounts: paymentAmounts,
-      },
-    );
-    return [
-      {
-        key: "what-if",
-        label: "What-if",
-        expected_annual_return: "0",
-        points: result.points.map((point) => ({
-          month: point.month,
-          projected_payments: point.projected_payments,
-          projected_income: "0",
-          projected_gain: "0",
-          projected_tax_escrow: "0",
-          after_tax_value: "0",
-          contributions: "0",
-          cumulative_payments: point.cumulative_payments,
-        })),
-      },
-    ];
-  }
-
-  return (
-    <CategoryLeversCard
-      kind="payment"
-      valueKey="projected_payments"
-      valueLabel="projected payments"
-      buildScenario={buildScenario}
-      baseline={baseline}
-      maxHorizon={savedForecast.points.length}
-      leversAvailable
-    />
   );
 }
 

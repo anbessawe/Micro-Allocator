@@ -14,7 +14,7 @@ import { Link, useParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { CategoryBreakdownCard } from "@/components/common/CategoryBreakdown";
-import { CategoryLeversCard } from "@/components/charts/CategoryLeversCard";
+import { ForecastPlaygroundCard } from "@/components/charts/ForecastPlaygroundCard";
 import { PeriodSelect } from "@/components/common/PeriodSelect";
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
@@ -530,26 +530,22 @@ function OverallForecastTab() {
             />
           </div>
 
-          <Card>
-            <CardHeader>
-              <CardTitle>Monthly combined projection</CardTitle>
-              <CardDescription>
-                Projected income, payments, investment value, tax escrow and net
-                position per month.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
+          <OverallPlaygroundCard
+            savedForecast={data}
+            monthsDraft={monthsDraft}
+            onMonthsDraft={setMonthsDraft}
+            onApplyMonths={applyMonths}
+            applying={forecast.loading}
+            table={
               <DataGrid<OverallForecastPoint>
                 rowData={data.points}
                 columnDefs={forecastColumns}
-                height={420}
+                height={360}
                 loading={forecast.loading}
                 emptyMessage="No projection months."
               />
-            </CardContent>
-          </Card>
-
-          <OverallPlaygroundCard savedForecast={data} />
+            }
+          />
         </>
       )}
     </div>
@@ -561,8 +557,24 @@ function OverallForecastTab() {
  * charting the saved combined net-worth plan versus the what-if scenario
  * with a timeline slider. Nothing persists until assumptions are saved.
  */
-function OverallPlaygroundCard({ savedForecast }: { savedForecast: OverallForecast }) {
-  async function buildScenario(
+function OverallPlaygroundCard({
+  savedForecast,
+  monthsDraft,
+  onMonthsDraft,
+  onApplyMonths,
+  applying,
+  table,
+}: {
+  savedForecast: OverallForecast;
+  monthsDraft: string;
+  onMonthsDraft: (value: string) => void;
+  onApplyMonths: () => void;
+  applying: boolean;
+  table: React.ReactNode;
+}) {
+  const horizon = savedForecast.assumptions.forecast_months;
+
+  async function buildWhatIf(
     levers: Array<{ category: string; amount: string }>,
   ): Promise<ForecastScenarioSeries[]> {
     const incomeAmounts: Record<string, string> = {};
@@ -576,11 +588,13 @@ function OverallPlaygroundCard({ savedForecast }: { savedForecast: OverallForeca
       }
     }
     const result = await api.post<OverallScenario>("/api/overall/scenario", {
-      months: savedForecast.assumptions.forecast_months,
+      months: horizon,
       income_amounts: incomeAmounts,
       payment_amounts: paymentAmounts,
     });
-    return result.scenarios.filter((item) => item.key === "scenario");
+    return result.scenarios
+      .filter((item) => item.key === "scenario")
+      .map((item) => ({ ...item, label: "Your what-if" }));
   }
 
   const savedCurve: ForecastScenarioSeries = {
@@ -594,14 +608,53 @@ function OverallPlaygroundCard({ savedForecast }: { savedForecast: OverallForeca
   };
 
   return (
-    <CategoryLeversCard
+    <ForecastPlaygroundCard
+      title="Combined forecast playground"
+      description="Income and payment levers together: drag them to see how the combined net-worth plan responds. Nothing persists until you save the section assumptions."
       baselinesUrl="/api/overall/category-baselines"
+      leversEnabled
+      globalLevers={[
+        {
+          id: "overall-horizon",
+          label: "Projection horizon (months)",
+          value: monthsDraft,
+          onChange: onMonthsDraft,
+          min: 1,
+          max: 120,
+          baseline: String(horizon),
+          onReset: () => onMonthsDraft(String(horizon)),
+          hint: `Saved plan projects ${horizon} months`,
+          formatValue: (value: string) => `${value || "?"} mo`,
+        },
+      ]}
+      extraControls={
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onApplyMonths}
+            disabled={applying}
+          >
+            Apply horizon to saved plan
+          </Button>
+          <Button size="sm" variant="outline" asChild>
+            <Link to="/incomes/forecast">Income assumptions</Link>
+          </Button>
+          <Button size="sm" variant="outline" asChild>
+            <Link to="/payments/forecast">Payment assumptions</Link>
+          </Button>
+          <Button size="sm" variant="outline" asChild>
+            <Link to="/investments/forecast">Investment assumptions</Link>
+          </Button>
+        </div>
+      }
       valueKey="projected_net_worth"
-      valueLabel="projected net worth"
-      buildScenario={buildScenario}
+      valueLabel="net worth"
       baseline={savedCurve}
-      maxHorizon={savedForecast.assumptions.forecast_months}
-      leversAvailable
+      buildWhatIf={buildWhatIf}
+      maxHorizon={horizon}
+      table={table}
     />
   );
 }
