@@ -123,12 +123,21 @@ jobs:
           git reset --hard origin/main
           echo "$ENV_B64" | base64 -d > .env
           chmod 600 .env
-          IMAGE_TAG=$SHA docker compose -f docker-compose.prod.yml up --build -d --remove-orphans
+          IMAGE_TAG=$SHA docker compose -f docker-compose.prod.yml up --build -d --remove-orphans --wait --wait-timeout 180
           EOF
           )
           SCRIPT_B64=$(printf '%s' "$SCRIPT" | base64 -w0)
 
           echo "Deploying ${SHA} to ${DEPLOY_USER}@${DEPLOY_HOST}"
+          # Compose occasionally races a container swap under WSL2 ("No such
+          # container" during recreate) and exits 1 even though the stack is
+          # fine; retry once, then fail loudly.
           ssh -i "$HOME/.ssh/id_ci" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=30 \
             "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            "wsl -d Ubuntu -- sh -c \"echo $SCRIPT_B64 | base64 -d | bash\""
+            "wsl -d Ubuntu -- sh -c \"echo $SCRIPT_B64 | base64 -d | bash\"" \
+            || {
+              echo "Deploy failed; retrying once..."
+              ssh -i "$HOME/.ssh/id_ci" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=30 \
+                "${DEPLOY_USER}@${DEPLOY_HOST}" \
+                "wsl -d Ubuntu -- sh -c \"echo $SCRIPT_B64 | base64 -d | bash\""
+            }
