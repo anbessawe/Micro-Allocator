@@ -16,7 +16,11 @@ import { toast } from "sonner";
 
 import { PerformanceChart } from "@/components/charts/PerformanceChart";
 import { ScenarioChart } from "@/components/charts/ScenarioChart";
-import { TimelineSlider } from "@/components/charts/MultiLineChart";
+import {
+  MultiLineChart,
+  TimelineSlider,
+  toChartSeries,
+} from "@/components/charts/MultiLineChart";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { StatCard } from "@/components/common/StatCard";
 import { Field } from "@/components/forms/Field";
@@ -892,6 +896,13 @@ function InvestmentsForecastContent({
               Reset to saved
             </Button>
           </div>
+
+          {isDirty && forecast ? (
+            <InvestmentsWhatIfChart
+              savedSettings={savedSettings}
+              whatIfPoints={forecast.points}
+            />
+          ) : null}
         </CardContent>
       </Card>
 
@@ -949,6 +960,89 @@ function InvestmentsForecastContent({
           </Card>
         </>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * Investments playground chart: the saved projection versus the current
+ * what-if levers, with a timeline slider that truncates both curves.
+ * Only rendered while the levers differ from the saved settings, so the
+ * comparison always answers "how far off the plan am I?".
+ */
+function InvestmentsWhatIfChart({
+  savedSettings,
+  whatIfPoints,
+}: {
+  savedSettings: InvestmentsSettings;
+  whatIfPoints: InvestmentForecastPoint[];
+}) {
+  const saved = useAsyncData(
+    () =>
+      api.post<InvestmentsForecast>("/api/investments/forecast/preview", {
+        months: savedSettings.forecast_months,
+        expected_annual_return: savedSettings.expected_annual_return,
+        monthly_deposit: savedSettings.monthly_deposit,
+        tax_rate: savedSettings.tax_rate,
+        contribution_months: savedSettings.contribution_months,
+      }),
+    [savedSettings],
+  );
+
+  const maxHorizon = Math.max(savedSettings.forecast_months, whatIfPoints.length);
+  const [timeline, setTimeline] = useState<number | null>(null);
+  const effectiveHorizon =
+    timeline !== null && timeline <= maxHorizon
+      ? timeline
+      : Math.max(maxHorizon, 1);
+
+  const series = toChartSeries(
+    [
+      {
+        key: "saved",
+        label: "Saved plan",
+        expected_annual_return: savedSettings.expected_annual_return,
+        points: (saved.data?.points ?? []) as unknown as Record<string, unknown>[],
+      },
+      {
+        key: "what-if",
+        label: "Your what-if",
+        expected_annual_return: "0",
+        points: whatIfPoints as unknown as Record<string, unknown>[],
+      },
+    ],
+    "projected_value",
+  );
+
+  return (
+    <div className="space-y-3 border-t pt-4">
+      <div>
+        <h4 className="text-sm font-medium">Saved plan vs your what-if</h4>
+        <p className="text-xs text-muted-foreground">
+          Projected value comparison while your levers differ from the saved
+          assumptions. Nothing persists until you save.
+        </p>
+      </div>
+      {saved.loading && !saved.data ? (
+        <LoadingState label="Calculating saved baseline…" />
+      ) : saved.error && !saved.data ? (
+        <ErrorState message={saved.error} onRetry={saved.reload} />
+      ) : (
+        <>
+          <MultiLineChart
+            series={series}
+            horizonMonths={effectiveHorizon}
+            ariaLabel={`Saved plan versus what-if investment projection over ${effectiveHorizon} months`}
+          />
+          <TimelineSlider
+            id="whatif-timeline"
+            value={effectiveHorizon}
+            max={maxHorizon}
+            onChange={(next) => setTimeline(next)}
+            onReset={() => setTimeline(null)}
+          />
+        </>
+      )}
     </div>
   );
 }
