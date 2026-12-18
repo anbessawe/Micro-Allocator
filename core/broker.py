@@ -211,8 +211,9 @@ class AlpacaBroker:
     def _submit_or_reuse(self, db: VaultDB, order_request: Any, client_order_id: str) -> Any:
         """
         Submit an order, reusing the existing order when Alpaca rejects the
-        client_order_id as a duplicate (orders from earlier market-closed
-        runs are already live at the broker).
+        client_order_id as a duplicate. A duplicate means an earlier run
+        already submitted this logical order (e.g. while the market was
+        closed), so the live order is returned unchanged.
         """
         try:
             return self.trading_client.submit_order(order_request)
@@ -220,6 +221,20 @@ class AlpacaBroker:
             if "must be unique" not in str(exc).lower():
                 raise
             existing = self.trading_client.get_order_by_client_id(client_order_id)
+            status = str(getattr(existing, "status", "")).split(".")[-1]
+            if status in ("CANCELED", "REJECTED", "EXPIRED"):
+                # The earlier order died (e.g. manual cancel during a ledger
+                # reset); resubmit under a suffixed id so the dead order is
+                # never reused with a stale notional.
+                from datetime import datetime
+
+                suffix = datetime.now().strftime("%H%M%S")
+                order_request.client_order_id = f"{client_order_id}-{suffix}"
+                print(
+                    f"Order {client_order_id} was {status.lower()}; "
+                    f"resubmitting as {order_request.client_order_id}"
+                )
+                return self.trading_client.submit_order(order_request)
             print(f"Reusing existing order {client_order_id} (duplicate submit)")
             return existing
 
@@ -296,6 +311,9 @@ class AlpacaBroker:
         # If this client_order_id was left pending by an earlier run, drop it
         # so reconcile_pending never re-records the same fill.
         self._forget_pending(db, client_order_id)
+        # A resubmitted replacement order carries a suffixed client id.
+        if str(order.client_order_id) != client_order_id:
+            self._forget_pending(db, str(order.client_order_id))
 
         return {
             "success": True,
