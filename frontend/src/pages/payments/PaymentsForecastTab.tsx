@@ -22,6 +22,7 @@ import {
   safeErrorMessage,
 } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
+import { toScenarioControls, useNamedScenarios } from "@/lib/scenarios";
 import type {
   ForecastScenarioSeries,
   PaymentForecast,
@@ -110,6 +111,62 @@ function PaymentsForecastContent({
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+
+  const named = useNamedScenarios({
+    section: "payments",
+    applyScenario: (payload) => {
+      const months = payload.months;
+      const history_months = payload.history_months;
+      const monthly_inflation_percent = payload.monthly_inflation_percent;
+      const recurring_monthly_payments = payload.recurring_monthly_payments;
+      const schedules = payload.schedules;
+      if (
+        typeof months !== "string" ||
+        typeof history_months !== "string" ||
+        typeof monthly_inflation_percent !== "string" ||
+        typeof recurring_monthly_payments !== "string" ||
+        !Array.isArray(schedules) ||
+        !schedules.every(
+          (row) =>
+            typeof row === "object" &&
+            row !== null &&
+            typeof (row as ScenarioScheduleDraft).key === "string" &&
+            typeof (row as ScenarioScheduleDraft).label === "string" &&
+            typeof (row as ScenarioScheduleDraft).amount === "string" &&
+            typeof (row as ScenarioScheduleDraft).start_date === "string" &&
+            typeof (row as ScenarioScheduleDraft).duration_months === "string",
+        )
+      ) {
+        toast.error("Scenario payload is malformed.");
+        return false;
+      }
+      const candidate: PaymentScenario = {
+        months,
+        history_months,
+        monthly_inflation_percent,
+        recurring_monthly_payments,
+        schedules: schedules.map((row) => ({
+          key: (row as ScenarioScheduleDraft).key,
+          label: (row as ScenarioScheduleDraft).label,
+          amount: (row as ScenarioScheduleDraft).amount,
+          start_date: (row as ScenarioScheduleDraft).start_date,
+          duration_months: (row as ScenarioScheduleDraft).duration_months,
+        })),
+      };
+      const validation = validatePaymentScenario(candidate);
+      if (validation) {
+        toast.error(validation);
+        return false;
+      }
+      setScenario(candidate);
+      return true;
+    },
+  });
+
+  const scenarioControls = toScenarioControls(named, () => ({
+    ...scenario,
+    schedules: scenario.schedules.map((row) => ({ ...row })),
+  }));
 
   useEffect(() => {
     setScenario(paymentScenarioFrom(savedSettings, savedEntries));
@@ -373,6 +430,7 @@ function PaymentsForecastContent({
         }
         isDirty={isDirty}
         maxHorizon={maxHorizon}
+        scenarios={scenarioControls}
         table={
           forecast ? (
             <DataGrid<PaymentForecastPoint>

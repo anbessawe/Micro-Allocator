@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { MultiLineChart, TimelineSlider } from "@/components/charts/MultiLineChart";
+import { ScenarioBar } from "@/components/scenarios/ScenarioBar";
 import { SliderField } from "@/components/forms/SliderField";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -13,10 +14,13 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { ErrorState, LoadingState } from "@/components/common/States";
+import { categoryBaselinesUrl } from "@/lib/baselines";
 import { formatMoney, safeErrorMessage } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { api } from "@/lib/api";
+import type { ScenarioControls } from "@/lib/scenarios";
 import type {
+  BaselineMethod,
   CategoryBaselines,
   ForecastScenarioPoint,
   ForecastScenarioSeries,
@@ -72,6 +76,8 @@ export interface ForecastPlaygroundCardProps {
   buildWhatIf: (
     levers: CategoryLever[],
   ) => Promise<ForecastScenarioSeries[]>;
+  /** Optional named-scenario controls (save/apply/delete saved what-ifs). */
+  scenarios?: ScenarioControls;
   /** Saves the current scenario as the new plan (the primary action). */
   onSave?: () => void;
   saveBusy?: boolean;
@@ -102,6 +108,7 @@ export function ForecastPlaygroundCard({
   valueLabel,
   baseline,
   overlays = [],
+  scenarios,
   buildWhatIf,
   onSave,
   saveBusy = false,
@@ -110,12 +117,17 @@ export function ForecastPlaygroundCard({
   maxHorizon,
   table,
 }: ForecastPlaygroundCardProps) {
+  const [baselineMethod, setBaselineMethod] = useState<BaselineMethod>("mean");
+  const [excludeOutliers, setExcludeOutliers] = useState(false);
+
   const baselines = useAsyncData<CategoryBaselines | null>(
     () =>
       baselinesUrl
-        ? api.get<CategoryBaselines>(baselinesUrl)
+        ? api.get<CategoryBaselines>(
+            categoryBaselinesUrl(baselinesUrl, baselineMethod, excludeOutliers),
+          )
         : Promise.resolve(null),
-    [baselinesUrl],
+    [baselinesUrl, baselineMethod, excludeOutliers],
   );
 
   const seeded = useMemo<CategoryLever[]>(() => {
@@ -128,6 +140,28 @@ export function ForecastPlaygroundCard({
   const [leverOverrides, setLeverOverrides] = useState<
     Record<string, string> | null
   >(null);
+
+  // Reseed sliders whenever the baseline method/outlier settings change:
+  // the refetched baselines replace the seeded values, so any manual
+  // overrides must be dropped or they would mask the new baseline.
+  useEffect(() => {
+    setLeverOverrides(null);
+  }, [baselineMethod, excludeOutliers]);
+
+  // Applying a saved scenario bumps appliedToken; restore its lever
+  // overrides once per application (null when the scenario had no levers).
+  const scenariosToken = scenarios?.appliedToken ?? 0;
+  const scenariosLevers = scenarios?.appliedLevers ?? null;
+  useEffect(() => {
+    if (scenariosToken === 0) return;
+    setLeverOverrides(
+      scenariosLevers && Object.keys(scenariosLevers).length > 0
+        ? scenariosLevers
+        : null,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scenariosToken]);
+
   const active = useMemo<CategoryLever[]>(
     () =>
       seeded.map((lever) => ({
@@ -208,6 +242,35 @@ export function ForecastPlaygroundCard({
     lever.value.trim() !== lever.baseline.trim(),
   );
 
+  const [confirmingSave, setConfirmingSave] = useState(false);
+  useEffect(() => {
+    if (!anyDirty) setConfirmingSave(false);
+  }, [anyDirty]);
+
+  // Saved-baseline → what-if deltas for the "Save assumptions" confirmation.
+  // Only global levers persist through Save assumptions; category levers are
+  // playground-only unless kept via a named scenario.
+  const saveChanges = useMemo(() => {
+    const changes: Array<{
+      label: string;
+      from: string;
+      to: string;
+      format: (value: string) => string;
+    }> = [];
+    for (const lever of globalLevers) {
+      if (lever.baseline === undefined) continue;
+      const to = lever.value.trim();
+      if (to === lever.baseline.trim()) continue;
+      changes.push({
+        label: lever.label,
+        from: lever.baseline,
+        to,
+        format: lever.formatValue ?? moneyFormat,
+      });
+    }
+    return changes;
+  }, [globalLevers]);
+
   if (baselinesUrl && baselines.loading && !baselines.data) {
     return (
       <Card>
@@ -268,7 +331,11 @@ export function ForecastPlaygroundCard({
         </div>
         {onSave ? (
           <div className="flex flex-wrap gap-2">
-            <Button type="button" onClick={onSave} disabled={saveBusy || !anyDirty}>
+            <Button
+              type="button"
+              onClick={() => setConfirmingSave(true)}
+              disabled={saveBusy || !anyDirty || confirmingSave}
+            >
               {saveBusy ? "Saving…" : "Save assumptions"}
             </Button>
             {onResetAll || leversDirty ? (
@@ -292,6 +359,64 @@ export function ForecastPlaygroundCard({
           </Alert>
         )}
 
+        {confirmingSave ? (
+          <div
+            role="region"
+            aria-label="Confirm assumption changes"
+            className="space-y-2 rounded-md border p-3"
+          >
+            <p className="text-sm font-medium">
+              Save this what-if as your new plan?
+            </p>
+            {saveChanges.length > 0 ? (
+              <ul className="space-y-1 text-sm">
+                {saveChanges.map((change) => (
+                  <li
+                    key={change.label}
+                    className="flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <span className="text-muted-foreground">
+                      {change.label}
+                    </span>
+                    <span className="font-medium">
+                      {change.format(change.from)} →{" "}
+                      {change.format(change.to)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                Changed section assumptions (for example recurring schedules)
+                will be saved. Category what-if levers are not persisted here;
+                use Save scenario to keep them.
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                disabled={saveBusy}
+                onClick={() => {
+                  setConfirmingSave(false);
+                  onSave?.();
+                }}
+              >
+                {saveBusy ? "Saving…" : "Confirm save"}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={saveBusy}
+                onClick={() => setConfirmingSave(false)}
+              >
+                Cancel
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
         {globalLevers.length > 0 ? (
           <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2 xl:grid-cols-3">
             {globalLevers.map((lever) => (
@@ -310,6 +435,53 @@ export function ForecastPlaygroundCard({
                 formatValue={lever.formatValue ?? moneyFormat}
               />
             ))}
+          </div>
+        ) : null}
+
+        {leversEnabled && baselinesUrl ? (
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-3">
+              <div
+                className="flex items-center gap-1"
+                role="group"
+                aria-label="Baseline method"
+              >
+                {(["mean", "median"] as const).map((option) => (
+                  <Button
+                    key={option}
+                    type="button"
+                    size="sm"
+                    variant={baselineMethod === option ? "default" : "outline"}
+                    aria-pressed={baselineMethod === option}
+                    aria-label={`Baseline method: ${option}`}
+                    onClick={() => setBaselineMethod(option)}
+                  >
+                    {option === "mean" ? "Mean" : "Median"}
+                  </Button>
+                ))}
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  id="baseline-exclude-outliers"
+                  type="checkbox"
+                  checked={excludeOutliers}
+                  onChange={(event) => setExcludeOutliers(event.target.checked)}
+                  className="h-4 w-4 cursor-pointer accent-indigo-600"
+                  aria-label="Exclude one-off outliers from category baselines"
+                />
+                <label
+                  htmlFor="baseline-exclude-outliers"
+                  className="cursor-pointer select-none text-sm"
+                >
+                  Exclude one-off outliers
+                </label>
+              </div>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {baselineMethod === "median"
+                ? "Median ignores one-off spikes like bonuses or annual premiums."
+                : "Mean averages every month, including spikes and quiet stretches."}
+            </p>
           </div>
         ) : null}
 
@@ -341,7 +513,11 @@ export function ForecastPlaygroundCard({
                 step={1}
                 hint={`Baseline ${moneyFormat(
                   seeded.find((item) => item.category === lever.category)?.amount ?? "0",
-                )} (rolling ${baselines.data?.baseline_months ?? 3}-month average)`}
+                )} (rolling ${
+                  baselines.data?.baseline_months ?? 3
+                }-month ${baselineMethod === "median" ? "median" : "average"}${
+                  excludeOutliers ? ", outliers excluded" : ""
+                })`}
                 baseline={
                   seeded.find((item) => item.category === lever.category)?.amount
                 }
@@ -352,6 +528,21 @@ export function ForecastPlaygroundCard({
         ) : null}
 
         {extraControls}
+
+        {scenarios ? (
+          <ScenarioBar
+            items={scenarios.items}
+            loading={scenarios.loading}
+            error={scenarios.error}
+            busy={scenarios.busy}
+            activeId={scenarios.activeId}
+            levers={leverOverrides}
+            onSave={scenarios.onSave}
+            onApply={scenarios.onApply}
+            onDelete={scenarios.onDelete}
+            onReload={scenarios.onReload}
+          />
+        ) : null}
 
         {overlays.length > 0 ? (
           <div className="flex flex-wrap items-center gap-2">

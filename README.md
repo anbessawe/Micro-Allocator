@@ -43,7 +43,7 @@ Each section has three URL-addressable tabs:
 | Section | Routes | Tabs |
 | --- | --- | --- |
 | Overall (default) | `/overall/report`, `/overall/forecast`, `/overall/settings` | Consolidated flows and standing, combined projection, targets |
-| Investments | `/investments/report`, `/investments/forecast`, `/investments/settings` | Current portfolio, what-if forecast, persisted strategy settings |
+| Investments | `/investments/report`, `/investments/forecast`, `/investments/settings`, `/investments/tax` | Current portfolio, what-if forecast, persisted strategy settings, tax center (realized gains, estimated tax, wash-sale locks) |
 | Incomes | `/incomes/report`, `/incomes/forecast`, `/incomes/settings` | Income summary and transactions, income projection, assumptions |
 | Payments | `/payments/report`, `/payments/forecast`, `/payments/settings` | Outflow summary and transactions, payment projection, assumptions |
 
@@ -59,6 +59,18 @@ Notes:
   number) and is listed with payment records.
 - Forecast what-ifs are temporary scenario overrides in the Forecast tab. Saving
   them is an explicit action; durable assumptions live in Settings.
+- The forecast playground seeds category levers from the trailing 3-month
+  category baselines (`GET /api/{incomes,payments,overall}/category-baselines`)
+  computed as a mean by default. Pass `method=median` for a spike-resistant
+  baseline and/or `exclude_outliers=true` to drop monthly amounts above `2 ×`
+  the category median when a category has at least three active months.
+- Named scenarios (`named_scenarios` table, `/api/scenarios`) snapshot a
+  playground what-if — the section's scenario state plus non-default category
+  lever overrides — under a name per section (`investments`, `incomes`,
+  `payments`, `overall`). Applying a saved scenario restores the scenario state
+  and lever overrides and pins `?scenario=<id>` in the URL so the view is
+  shareable and reload-safe. "Save assumptions" shows a baseline → what-if
+  delta confirmation before persisting.
 
 ## Section assumptions and formulas
 
@@ -89,6 +101,17 @@ Notes:
 - **Settings precedence:** persisted PostgreSQL investment settings override the
   YAML runtime config for reports, deposits, payouts, and forecasts. `config.yaml`
   remains the fallback/default source.
+- **Tax center** (`GET /api/investments/tax`, tab `/investments/tax`): aggregates
+  recorded `SELL` profit/loss, `DIVIDEND` income and `PAYOUT` totals by calendar
+  year using `Decimal` math. Estimated tax uses the same `tax_rate` (default
+  `0.27`, federal + Georgia) as the escrow bucket: `estimated_tax = max(0,
+  net_taxable × tax_rate)` where `net_taxable = realized_pnl + dividends`.
+  Quarterly estimates cover the current tax year with IRS-style due dates
+  (Apr 15, Jun 15, Sep 15, and Jan 15 of the following year). Escrow swept is
+  `kv_state.tax_sgov_basis`; unswept is `max(0, estimated_tax − swept)`. Wash
+  locks show remaining days (`days_remaining = 0` stays active through the
+  unlock date). `GET /api/investments/tax/export.csv` downloads the per-year
+  summary for filing records.
 
 ### Overall
 
@@ -226,7 +249,8 @@ Health check: `GET /api/health`
 PostgreSQL schemas are managed by Alembic (`alembic/`). `init_db()` runs
 `alembic upgrade head` on startup, serialized by a PostgreSQL advisory lock, and
 stamps databases created before Alembic at the baseline revision
-(`0001_baseline`). SQLite test/local databases keep using `create_all`, and
+(`0001_baseline`) before upgrading to head (currently `0002_named_scenarios`).
+SQLite test/local databases keep using `create_all`, and
 `tests/test_migrations.py` proves the revision matches the ORM models.
 
 After changing `api/models.py`, generate and commit a revision:
@@ -269,6 +293,11 @@ cd frontend && npm test && npm run build
 - `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`
 - `GET /api/investments/report|forecast|settings`,
   `PUT /api/investments/settings`
+- `GET /api/investments/tax`, `GET /api/investments/tax/export.csv`
+- `GET /api/scenarios`, `POST /api/scenarios`,
+  `PUT|DELETE /api/scenarios/{id}`
+- `GET /api/{incomes,payments,overall}/category-baselines`
+  (`method=mean|median`, `exclude_outliers=true|false`)
 - `GET /api/overall/report|forecast|settings`, `PUT /api/overall/settings`
 - `GET /api/incomes/report|forecast|settings`, `PUT /api/incomes/settings`
 - `GET /api/payments/report|forecast|settings`, `PUT /api/payments/settings`

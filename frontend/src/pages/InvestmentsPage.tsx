@@ -5,8 +5,9 @@ import { SectionTabs } from "@/components/section/SectionTabs";
 import { InvestmentsForecastTab } from "./investments/InvestmentsForecastTab";
 import { InvestmentsReportTab } from "./investments/InvestmentsReportTab";
 import { InvestmentsSettingsTab } from "./investments/InvestmentsSettingsTab";
+import { InvestmentsTaxTab } from "./investments/InvestmentsTaxTab";
 
-const TABS = ["report", "forecast", "settings"];
+const TABS = ["report", "forecast", "settings", "tax"];
 
 const TAB_DESCRIPTIONS: Record<string, string> = {
   report:
@@ -15,6 +16,8 @@ const TAB_DESCRIPTIONS: Record<string, string> = {
     "Deterministic portfolio projection from strategy assumptions; what-if edits here stay temporary until saved.",
   settings:
     "Record deposits and payouts, pause or resume new buys, and tune the strategy settings that drive the engine.",
+  tax:
+    "Realized gains, dividends, quarterly estimated tax, escrow swept vs. unswept, and active 31-day wash-sale lockouts with a CSV export.",
 };
 
 export function InvestmentsPage() {
@@ -30,11 +33,21 @@ export function InvestmentsPage() {
             {TAB_DESCRIPTIONS[active]}
           </p>
         </div>
-        <SectionTabs section="investments" tab={active} />
+        <SectionTabs
+          section="investments"
+          tab={active}
+          tabs={[
+            { value: "report", label: "Report" },
+            { value: "forecast", label: "Forecast" },
+            { value: "settings", label: "Settings" },
+            { value: "tax", label: "Tax" },
+          ]}
+        />
       </div>
       {active === "report" && <InvestmentsReportTab />}
       {active === "forecast" && <InvestmentsForecastTab />}
       {active === "settings" && <InvestmentsSettingsTab />}
+      {active === "tax" && <InvestmentsTaxTab />}
     </div>
   );
 }

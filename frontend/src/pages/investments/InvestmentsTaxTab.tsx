@@ -1,0 +1,313 @@
+import { useState } from "react";
+import type { ColDef, ICellRendererParams } from "ag-grid-community";
+import { Calculator, Download, RefreshCw } from "lucide-react";
+import { toast } from "sonner";
+
+import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
+import { StatCard } from "@/components/common/StatCard";
+import { DataGrid } from "@/components/grid/DataGrid";
+import {
+  dateFormatter,
+  moneyFormatter,
+  signedMoneyFormatter,
+} from "@/components/grid/renderers";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { api } from "@/lib/api";
+import { formatDate, formatMoney, formatSignedMoney, safeErrorMessage, todayIsoDate } from "@/lib/format";
+import { useAsyncData } from "@/lib/hooks";
+import { cn } from "@/lib/utils";
+import type {
+  InvestmentsTax,
+  TaxQuarterSummary,
+  TaxWashLockView,
+  TaxYearSummary,
+} from "@/types";
+
+/** Render a decimal-string rate (0..1) as a percent label without any float
+ * math on money values: 0.27 → "27%". Decimal-string shift by two places. */
+function rateToPercentLabel(rate: string): string {
+  const trimmed = rate.trim();
+  const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(trimmed);
+  if (!match) return "—";
+  const [, sign, whole, fraction = ""] = match;
+  const digits = whole + fraction;
+  const point = whole.length + 2; // decimal point after a ×100 shift
+  const integerPart =
+    (point >= digits.length ? digits : digits.slice(0, point)).replace(
+      /^0+(?=\d)/,
+      "",
+    ) || "0";
+  const decimalPart = (point < digits.length ? digits.slice(point) : "").replace(
+    /0+$/,
+    "",
+  );
+  const fractionLabel = decimalPart ? `.${decimalPart}` : "";
+  return `${sign === "-" ? "-" : ""}${integerPart}${fractionLabel}%`;
+}
+
+/** Earliest due date that is today or in the future; null when none remain. */
+function nextDueDate(quarters: TaxQuarterSummary[]): string | null {
+  const today = todayIsoDate();
+  const upcoming = quarters
+    .filter((quarter) => quarter.due_date >= today)
+    .sort((left, right) => left.due_date.localeCompare(right.due_date));
+  return upcoming.length > 0 ? upcoming[0].due_date : null;
+}
+
+/** True when a decimal money string represents zero ("0", "0.00", "-0.0"). */
+function isZeroMoney(value: string): boolean {
+  return /^[+-]?0+(?:\.0+)?$/.test(value.trim());
+}
+
+export function InvestmentsTaxTab() {
+  const tax = useAsyncData(() => api.get<InvestmentsTax>("/api/investments/tax"), []);
+  const [exportBusy, setExportBusy] = useState(false);
+  const data = tax.data;
+
+  async function exportCsv() {
+    setExportBusy(true);
+    try {
+      await api.download(
+        "/api/investments/tax/export.csv",
+        "micro-allocator-tax-summary.csv",
+      );
+    } catch (err) {
+      toast.error(safeErrorMessage(err));
+    } finally {
+      setExportBusy(false);
+    }
+  }
+
+  if (tax.loading && !data) return <LoadingState label="Loading tax center…" />;
+  if (tax.error && !data) {
+    return <ErrorState message={tax.error} onRetry={tax.reload} />;
+  }
+  if (!data) return null;
+
+  const rateLabel = rateToPercentLabel(data.tax_rate);
+  const realizedNegative = data.realized_pnl_total.trim().startsWith("-");
+  const nextDue = nextDueDate(data.quarters);
+  const yearlyActivity = data.years.some(
+    (year) =>
+      !isZeroMoney(year.realized_pnl) ||
+      !isZeroMoney(year.dividends) ||
+      !isZeroMoney(year.payouts),
+  );
+  const hasActivity =
+    yearlyActivity ||
+    data.wash_locks.length > 0 ||
+    !isZeroMoney(data.escrow_swept);
+
+  const quarterColumns: ColDef<TaxQuarterSummary>[] = [
+    {
+      field: "quarter",
+      headerName: "Quarter",
+      maxWidth: 120,
+      valueFormatter: (params) => `Q${String(params.value)}`,
+    },
+    { field: "due_date", headerName: "Due date", valueFormatter: dateFormatter },
+    {
+      field: "net_taxable",
+      headerName: "Net taxable",
+      valueFormatter: moneyFormatter,
+    },
+    {
+      field: "estimated_tax",
+      headerName: "Estimated tax",
+      valueFormatter: moneyFormatter,
+    },
+    {
+      colId: "next",
+      headerName: "",
+      maxWidth: 110,
+      sortable: false,
+      filter: false,
+      resizable: false,
+      cellRenderer: (params: ICellRendererParams<TaxQuarterSummary>) =>
+        nextDue && params.data?.due_date === nextDue ? (
+          <Badge variant="outline">Next</Badge>
+        ) : null,
+    },
+  ];
+
+  const yearColumns: ColDef<TaxYearSummary>[] = [
+    { field: "year", headerName: "Year", maxWidth: 110 },
+    { field: "realized_pnl", headerName: "Realized P&L", valueFormatter: signedMoneyFormatter },
+    { field: "dividends", headerName: "Dividends", valueFormatter: moneyFormatter },
+    { field: "net_taxable", headerName: "Net taxable", valueFormatter: moneyFormatter },
+    { field: "estimated_tax", headerName: "Estimated tax", valueFormatter: moneyFormatter },
+    { field: "payouts", headerName: "Payouts", valueFormatter: moneyFormatter },
+  ];
+
+  const washColumns: ColDef<TaxWashLockView>[] = [
+    { field: "ticker", headerName: "Ticker", maxWidth: 130 },
+    { field: "unlock_date", headerName: "Unlock date", valueFormatter: dateFormatter },
+    {
+      field: "days_remaining",
+      headerName: "Days remaining",
+      maxWidth: 160,
+      valueFormatter: (params) =>
+        typeof params.value === "number" ? `${params.value} day(s)` : "—",
+    },
+    {
+      field: "active",
+      headerName: "Status",
+      maxWidth: 140,
+      cellRenderer: (params: ICellRendererParams<TaxWashLockView>) =>
+        params.data?.active ? (
+          <Badge variant="warning">Locked</Badge>
+        ) : (
+          <Badge variant="secondary">Expired</Badge>
+        ),
+    },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-muted-foreground">
+          As of {formatDate(data.as_of)} · escrow reserved at {rateLabel}
+        </p>
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={tax.reload}
+            disabled={tax.loading}
+          >
+            <RefreshCw className={cn("size-3.5", tax.loading && "animate-spin")} />
+            Refresh
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void exportCsv()}
+            disabled={exportBusy}
+            aria-label="Export tax summary as CSV"
+          >
+            <Download className="size-3.5" />
+            {exportBusy ? "Exporting…" : "Export CSV"}
+          </Button>
+        </div>
+      </div>
+
+      {tax.error && <ErrorState message={tax.error} onRetry={tax.reload} />}
+
+      {!hasActivity && (
+        <EmptyState
+          title="No tax activity yet"
+          description="Record sales or dividends in the ledger and quarterly estimated tax, escrow, and wash-sale lockouts will appear here."
+        />
+      )}
+
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <StatCard
+          label="Realized P&L"
+          value={formatSignedMoney(data.realized_pnl_total)}
+          hint="Cumulative gains and losses from sells"
+          tone={realizedNegative ? "negative" : "positive"}
+        />
+        <StatCard
+          label="Dividends"
+          value={formatMoney(data.dividend_total)}
+          hint="Cumulative dividends received"
+        />
+        <StatCard
+          label="Net taxable"
+          value={formatMoney(data.net_taxable_total)}
+          hint="Realized P&L plus dividends"
+        />
+        <StatCard
+          label="Estimated tax"
+          value={formatMoney(data.estimated_tax_total)}
+          hint={`Federal + Georgia at ${rateLabel}`}
+          icon={<Calculator className="size-4" />}
+        />
+        <StatCard
+          label="Escrow swept"
+          value={formatMoney(data.escrow_swept)}
+          hint="Basis already moved into tax escrow"
+        />
+        <StatCard
+          label="Escrow unswept"
+          value={formatMoney(data.escrow_unswept)}
+          hint="Estimated tax still outside escrow"
+          tone={!isZeroMoney(data.escrow_unswept) ? "warning" : "neutral"}
+        />
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Estimated tax by quarter</CardTitle>
+          <CardDescription>
+            Quarterly estimated payments for {data.quarters[0]?.year ?? data.as_of.slice(0, 4)} with
+            due dates; the next upcoming due date is flagged.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {data.quarters.length > 0 ? (
+            <DataGrid<TaxQuarterSummary>
+              rowData={data.quarters}
+              columnDefs={quarterColumns}
+              height={260}
+              getRowId={({ data: row }) => `${row.year}-Q${row.quarter}`}
+              emptyMessage="No quarterly estimates yet."
+            />
+          ) : (
+            <EmptyState
+              title="No quarterly estimates"
+              description="Quarterly due dates appear once tax activity exists for the current year."
+            />
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>By tax year</CardTitle>
+          <CardDescription>
+            Realized P&L, dividends, payouts, and estimated tax per calendar year.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <DataGrid<TaxYearSummary>
+            rowData={data.years}
+            columnDefs={yearColumns}
+            height={260}
+            getRowId={({ data: row }) => String(row.year)}
+            emptyMessage="No tax years recorded yet."
+          />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Wash-sale lockouts</CardTitle>
+          <CardDescription>
+            Tickers locked for 31 days after a realized loss. A lock stays active
+            through its unlock date (days remaining of 0 still counts as locked).
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <DataGrid<TaxWashLockView>
+            rowData={data.wash_locks}
+            columnDefs={washColumns}
+            height={220}
+            getRowId={({ data: row }) => `${row.ticker}-${row.unlock_date}`}
+            emptyMessage="No wash-sale locks — nothing is blocked from repurchase."
+          />
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

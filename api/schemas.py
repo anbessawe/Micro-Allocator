@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Literal, Optional
@@ -510,6 +511,7 @@ class InvestmentsSettings(BaseModel):
             "core": Decimal("0.65"),
             "radar": Decimal("0.20"),
             "shield": Decimal("0.15"),
+            "income": Decimal("0.00"),
         }
     )
     core_weights: Dict[str, Decimal] = Field(
@@ -815,11 +817,60 @@ class ForecastScenariosResponse(BaseModel):
     scenarios: List[ForecastScenarioSeries]
 
 
+class TaxYearSummary(BaseModel):
+    """Realized tax activity for one calendar year."""
+
+    year: int
+    realized_pnl: Decimal
+    dividends: Decimal
+    net_taxable: Decimal
+    estimated_tax: Decimal
+    payouts: Decimal
+
+
+class TaxQuarterSummary(BaseModel):
+    """Estimated tax for one quarter of the current tax year."""
+
+    year: int
+    quarter: int
+    due_date: str
+    net_taxable: Decimal
+    estimated_tax: Decimal
+
+
+class TaxWashLockView(BaseModel):
+    """A wash-sale lockout with remaining days relative to today."""
+
+    ticker: str
+    unlock_date: str
+    days_remaining: int
+    active: bool
+
+
+class InvestmentsTaxResponse(BaseModel):
+    """Investments tax center: realized gains, escrow and wash locks."""
+
+    as_of: str
+    tax_rate: Decimal
+    realized_pnl_total: Decimal
+    dividend_total: Decimal
+    net_taxable_total: Decimal
+    estimated_tax_total: Decimal
+    escrow_accrued: Decimal
+    escrow_swept: Decimal
+    escrow_unswept: Decimal
+    years: List[TaxYearSummary]
+    quarters: List[TaxQuarterSummary]
+    wash_locks: List[TaxWashLockView]
+
+
 class CategoryBaselineResponse(BaseModel):
-    """Rolling per-category monthly averages that seed the lever sliders."""
+    """Rolling per-category monthly baselines that seed the lever sliders."""
 
     categories: Dict[str, Decimal]
     baseline_months: int
+    method: Literal["mean", "median"] = "mean"
+    exclude_outliers: bool = False
 
 
 class OverallScenarioRequest(BaseModel):
@@ -928,3 +979,112 @@ class PaymentForecastResponse(BaseModel):
     history_monthly_average: Decimal
     recurring_schedule_count: int = 0
     points: List[PaymentForecastPoint]
+
+
+# ---------------------------------------------------------------------------
+# Named scenarios
+# ---------------------------------------------------------------------------
+
+SCENARIO_SECTIONS = ("investments", "incomes", "payments", "overall")
+SCENARIO_NAME_MAX_LENGTH = 80
+SCENARIO_PAYLOAD_MAX_BYTES = 8192
+
+
+def _reject_json_floats(value: Any, path: str = "payload") -> None:
+    """Money and assumptions travel as strings; never store JSON floats."""
+    if isinstance(value, float):
+        raise ValueError(
+            f"{path} must not contain JSON numbers with decimals; send strings"
+        )
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError(f"{path} keys must be strings")
+            _reject_json_floats(item, f"{path}.{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _reject_json_floats(item, f"{path}[{index}]")
+
+
+def _validate_scenario_name(value: str) -> str:
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("Scenario name cannot be blank")
+    if len(stripped) > SCENARIO_NAME_MAX_LENGTH:
+        raise ValueError(
+            f"Scenario name must be at most {SCENARIO_NAME_MAX_LENGTH} characters"
+        )
+    return stripped
+
+
+def _validate_scenario_payload(value: Dict[str, Any]) -> Dict[str, Any]:
+    _reject_json_floats(value)
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > SCENARIO_PAYLOAD_MAX_BYTES:
+        raise ValueError(
+            f"Scenario payload must be at most {SCENARIO_PAYLOAD_MAX_BYTES} bytes"
+        )
+    return value
+
+
+class NamedScenarioCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    section: Literal["investments", "incomes", "payments", "overall"]
+    name: str
+    payload: Dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("name")
+    @classmethod
+    def _check_name(cls, value: str) -> str:
+        return _validate_scenario_name(value)
+
+    @field_validator("payload")
+    @classmethod
+    def _check_payload(cls, value: Dict[str, Any]) -> Dict[str, Any]:
+        return _validate_scenario_payload(value)
+
+
+class NamedScenarioUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Optional[str] = None
+    payload: Optional[Dict[str, Any]] = None
+
+    @field_validator("name")
+    @classmethod
+    def _check_name(cls, value: Optional[str]) -> Optional[str]:
+        return None if value is None else _validate_scenario_name(value)
+
+    @field_validator("payload")
+    @classmethod
+    def _check_payload(
+        cls, value: Optional[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
+        return None if value is None else _validate_scenario_payload(value)
+
+
+class NamedScenarioResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    section: str
+    name: str
+    payload: Dict[str, Any]
+    created_at: datetime
+    updated_at: datetime
+
+    @field_validator("payload", mode="before")
+    @classmethod
+    def _parse_payload(cls, value: Any) -> Dict[str, Any]:
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+            except json.JSONDecodeError as exc:
+                raise ValueError("Stored scenario payload is not valid JSON") from exc
+            if not isinstance(parsed, dict):
+                raise ValueError("Stored scenario payload must be a JSON object")
+            return parsed
+        if isinstance(value, dict):
+            return value
+        raise ValueError("Stored scenario payload must be a JSON object")

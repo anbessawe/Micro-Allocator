@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { ColDef } from "ag-grid-community";
 import { RefreshCw, TrendingUp } from "lucide-react";
 import { Link } from "react-router-dom";
+import { toast } from "sonner";
 
 import { ForecastPlaygroundCard } from "@/components/charts/ForecastPlaygroundCard";
 import { StatCard } from "@/components/common/StatCard";
@@ -23,6 +24,11 @@ import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
 import { formatMoney, formatPercent, isIntegerInRange } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
+import {
+  toScenarioControls,
+  useNamedScenarios,
+  type ScenarioControls,
+} from "@/lib/scenarios";
 import { cn } from "@/lib/utils";
 import type {
   ForecastScenarioSeries,
@@ -83,6 +89,27 @@ export function OverallForecastTab() {
       ),
     [appliedMonths],
   );
+
+  const named = useNamedScenarios({
+    section: "overall",
+    applyScenario: (payload) => {
+      const months = payload.months;
+      if (typeof months !== "string") {
+        toast.error("Scenario payload is malformed.");
+        return false;
+      }
+      if (!isIntegerInRange(months, 1, 120)) {
+        toast.error("Horizon must be a whole number of months between 1 and 120.");
+        return false;
+      }
+      setMonthsDraft(months);
+      return true;
+    },
+  });
+
+  const scenarioControls = toScenarioControls(named, () => ({
+    months: monthsDraft,
+  }));
 
   useEffect(() => {
     if (forecast.data) {
@@ -237,6 +264,7 @@ export function OverallForecastTab() {
             onMonthsDraft={setMonthsDraft}
             onApplyMonths={applyMonths}
             applying={forecast.loading}
+            scenarios={scenarioControls}
             table={
               <DataGrid<OverallForecastPoint>
                 rowData={data.points}
@@ -264,6 +292,7 @@ function OverallPlaygroundCard({
   onMonthsDraft,
   onApplyMonths,
   applying,
+  scenarios,
   table,
 }: {
   savedForecast: OverallForecast;
@@ -271,6 +300,7 @@ function OverallPlaygroundCard({
   onMonthsDraft: (value: string) => void;
   onApplyMonths: () => void;
   applying: boolean;
+  scenarios: ScenarioControls;
   table: React.ReactNode;
 }) {
   const horizon = savedForecast.assumptions.forecast_months;
@@ -354,6 +384,7 @@ function OverallPlaygroundCard({
       baseline={savedCurve}
       buildWhatIf={buildWhatIf}
       maxHorizon={horizon}
+      scenarios={scenarios}
       table={table}
     />
   );

@@ -309,10 +309,54 @@ export interface ForecastScenarios {
   scenarios: ForecastScenarioSeries[];
 }
 
-/** Rolling per-category monthly averages that seed the lever sliders. */
+export type BaselineMethod = "mean" | "median";
+
+/** Rolling per-category monthly baselines that seed the lever sliders. */
 export interface CategoryBaselines {
   categories: Record<string, string>;
   baseline_months: number;
+  method: BaselineMethod;
+  exclude_outliers: boolean;
+}
+
+export interface TaxYearSummary {
+  year: number;
+  realized_pnl: string;
+  dividends: string;
+  net_taxable: string;
+  estimated_tax: string;
+  payouts: string;
+}
+
+export interface TaxQuarterSummary {
+  year: number;
+  quarter: number;
+  due_date: string;
+  net_taxable: string;
+  estimated_tax: string;
+}
+
+export interface TaxWashLockView {
+  ticker: string;
+  unlock_date: string;
+  days_remaining: number;
+  active: boolean;
+}
+
+/** Investments tax center: realized gains, escrow and wash locks. */
+export interface InvestmentsTax {
+  as_of: string;
+  tax_rate: string;
+  realized_pnl_total: string;
+  dividend_total: string;
+  net_taxable_total: string;
+  estimated_tax_total: string;
+  escrow_accrued: string;
+  escrow_swept: string;
+  escrow_unswept: string;
+  years: TaxYearSummary[];
+  quarters: TaxQuarterSummary[];
+  wash_locks: TaxWashLockView[];
 }
 
 export interface OverallScenarioRequest {

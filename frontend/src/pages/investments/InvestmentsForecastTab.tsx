@@ -19,6 +19,7 @@ import {
   safeErrorMessage,
 } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
+import { toScenarioControls, useNamedScenarios } from "@/lib/scenarios";
 import type {
   ForecastScenarioSeries,
   ForecastScenarios,
@@ -121,6 +122,43 @@ function InvestmentsForecastContent({
     () => api.get<ForecastScenarios>("/api/investments/forecast/scenarios"),
     [],
   );
+
+  const named = useNamedScenarios({
+    section: "investments",
+    applyScenario: (payload) => {
+      const months = payload.months;
+      const expected_annual_return = payload.expected_annual_return;
+      const monthly_deposit = payload.monthly_deposit;
+      const tax_rate = payload.tax_rate;
+      const contribution_months = payload.contribution_months;
+      if (
+        typeof months !== "string" ||
+        typeof expected_annual_return !== "string" ||
+        typeof monthly_deposit !== "string" ||
+        typeof tax_rate !== "string" ||
+        typeof contribution_months !== "string"
+      ) {
+        toast.error("Scenario payload is malformed.");
+        return false;
+      }
+      const candidate: InvestmentScenario = {
+        months,
+        expected_annual_return,
+        monthly_deposit,
+        tax_rate,
+        contribution_months,
+      };
+      const validation = validateScenario(candidate);
+      if (validation) {
+        toast.error(validation);
+        return false;
+      }
+      setScenario(candidate);
+      return true;
+    },
+  });
+
+  const scenarioControls = toScenarioControls(named, () => ({ ...scenario }));
 
   useEffect(() => {
     setScenario(scenarioFromSettings(savedSettings));
@@ -400,6 +438,7 @@ function InvestmentsForecastContent({
         onResetAll={() => setScenario(scenarioFromSettings(savedSettings))}
         isDirty={isDirty}
         maxHorizon={maxHorizon}
+        scenarios={scenarioControls}
         table={
           forecast ? (
             <DataGrid<InvestmentForecastPoint>

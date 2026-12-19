@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from decimal import Decimal
+from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
 from api.auth import require_user
 from api.config import get_settings
-from api.database import get_db
+from api.database import get_db, parse_decimal
 from api.schemas import (
     CategoryBaselineResponse,
     DashboardResponse,
@@ -20,6 +21,7 @@ from api.schemas import (
     InvestmentForecastPreviewRequest,
     InvestmentsForecastResponse,
     InvestmentsSettings,
+    InvestmentsTaxResponse,
     OverallForecastResponse,
     OverallReportResponse,
     OverallScenarioRequest,
@@ -35,6 +37,7 @@ from api.schemas import (
 )
 from api.services import ledger as ledger_service
 from api.services import sections as sections_service
+from api.services import tax as tax_service
 from ops.config import load_config
 
 router = APIRouter(prefix="/api", tags=["sections"])
@@ -310,6 +313,38 @@ def update_investments_settings(
 # ---------------------------------------------------------------------------
 
 
+def _investments_tax_rate(db: Session) -> Decimal:
+    """Use the persisted Investments tax rate so the Tax tab matches forecasts."""
+    settings = sections_service.get_section_settings(db, "investments")
+    return parse_decimal(settings.tax_rate, field="tax_rate")
+
+
+@router.get("/investments/tax", response_model=InvestmentsTaxResponse)
+def investments_tax(
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> InvestmentsTaxResponse:
+    """Realized gains, dividends, estimated tax, escrow and wash locks."""
+    return InvestmentsTaxResponse.model_validate(
+        tax_service.investments_tax(db, tax_rate=_investments_tax_rate(db))
+    )
+
+
+@router.get("/investments/tax/export.csv")
+def investments_tax_export_csv(
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> Response:
+    """Per-year tax summary as a CSV download for filing records."""
+    return Response(
+        content=tax_service.tax_summary_csv(db, tax_rate=_investments_tax_rate(db)),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": 'attachment; filename="micro-allocator-tax-summary.csv"'
+        },
+    )
+
+
 @router.get("/incomes/report", response_model=IncomeReportResponse)
 def incomes_report(
     days: int = Query(default=90, ge=1, le=3650),
@@ -327,13 +362,19 @@ def incomes_report(
 
 @router.get("/incomes/category-baselines", response_model=CategoryBaselineResponse)
 def incomes_category_baselines(
+    method: Literal["mean", "median"] = Query(default="mean"),
+    exclude_outliers: bool = Query(default=False),
     db: Session = Depends(get_db),
     _user: str = Depends(require_user),
 ) -> CategoryBaselineResponse:
-    """Rolling 3-month per-category income averages that seed the levers."""
+    """Rolling 3-month per-category income baselines that seed the levers."""
     return CategoryBaselineResponse(
-        categories=sections_service._category_baselines(db, "income"),
+        categories=sections_service._category_baselines(
+            db, "income", method=method, exclude_outliers=exclude_outliers
+        ),
         baseline_months=sections_service.CATEGORY_BASELINE_MONTHS,
+        method=method,
+        exclude_outliers=exclude_outliers,
     )
 
 
@@ -429,18 +470,26 @@ def payments_report(
 
 @router.get("/payments/category-baselines", response_model=CategoryBaselineResponse)
 def payments_category_baselines(
+    method: Literal["mean", "median"] = Query(default="mean"),
+    exclude_outliers: bool = Query(default=False),
     db: Session = Depends(get_db),
     _user: str = Depends(require_user),
 ) -> CategoryBaselineResponse:
-    """Rolling 3-month per-category payment averages that seed the levers."""
+    """Rolling 3-month per-category payment baselines that seed the levers."""
     return CategoryBaselineResponse(
-        categories=sections_service._category_baselines(db, "payment"),
+        categories=sections_service._category_baselines(
+            db, "payment", method=method, exclude_outliers=exclude_outliers
+        ),
         baseline_months=sections_service.CATEGORY_BASELINE_MONTHS,
+        method=method,
+        exclude_outliers=exclude_outliers,
     )
 
 
 @router.get("/overall/category-baselines", response_model=CategoryBaselineResponse)
 def overall_category_baselines(
+    method: Literal["mean", "median"] = Query(default="mean"),
+    exclude_outliers: bool = Query(default=False),
     db: Session = Depends(get_db),
     _user: str = Depends(require_user),
 ) -> CategoryBaselineResponse:
@@ -451,8 +500,12 @@ def overall_category_baselines(
     ``Payment:`` so the two lever sets never collide. The client strips the
     prefix when submitting the scenario.
     """
-    income = sections_service._category_baselines(db, "income")
-    payments = sections_service._category_baselines(db, "payment")
+    income = sections_service._category_baselines(
+        db, "income", method=method, exclude_outliers=exclude_outliers
+    )
+    payments = sections_service._category_baselines(
+        db, "payment", method=method, exclude_outliers=exclude_outliers
+    )
     merged = dict(income)
     merged.update(
         {f"Payment:{category}": amount for category, amount in payments.items()}
@@ -460,6 +513,8 @@ def overall_category_baselines(
     return CategoryBaselineResponse(
         categories=merged,
         baseline_months=sections_service.CATEGORY_BASELINE_MONTHS,
+        method=method,
+        exclude_outliers=exclude_outliers,
     )
 
 

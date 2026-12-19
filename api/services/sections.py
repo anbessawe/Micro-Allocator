@@ -378,19 +378,49 @@ def _health_score(total_income: Decimal, total_payments: Decimal) -> int:
     return int(score.to_integral_value(rounding=ROUND_HALF_UP))
 
 
+CATEGORY_BASELINE_METHODS = ("mean", "median")
+
+#: Monthly amounts above this multiple of a category's median are treated as
+#: one-offs (annual premiums, bonuses) when ``exclude_outliers`` is enabled.
+OUTLIER_MEDIAN_MULTIPLE = Decimal("2")
+
+
+def _median(values: List[Decimal]) -> Decimal:
+    """Return the median of a non-empty list of Decimals."""
+    if not values:
+        return ZERO
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    if len(ordered) % 2 == 1:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / Decimal("2")
+
+
 def _category_baselines(
-    db: Session, kind: str, months: int = CATEGORY_BASELINE_MONTHS
+    db: Session,
+    kind: str,
+    months: int = CATEGORY_BASELINE_MONTHS,
+    method: str = "mean",
+    exclude_outliers: bool = False,
 ) -> Dict[str, Decimal]:
     """
-    Rolling per-category monthly averages over the trailing ``months``
+    Rolling per-category monthly baselines over the trailing ``months``
     calendar months (this month included).
 
     These seed the forecast playground's category levers: each slider starts
-    at the category's average monthly amount so "what if Salary were $X" is
+    at the category's baseline monthly amount so "what if Salary were $X" is
     one drag away. Categories with no history are omitted.
+
+    ``method="mean"`` keeps the original behavior (window total divided by
+    ``months``, so inactive months count as zero). ``method="median"`` takes
+    the median of the months with activity, which is robust to a single
+    bonus or annual premium. ``exclude_outliers=True`` drops monthly amounts
+    above ``2 x median`` when a category has at least three active months.
     """
     if months < 1:
         raise ValueError("Baseline months must be positive")
+    if method not in CATEGORY_BASELINE_METHODS:
+        raise ValueError("Baseline method must be 'mean' or 'median'")
     today = date.today()
     first_index = today.year * 12 + (today.month - 1)
     start_index = first_index - (months - 1)
@@ -407,11 +437,31 @@ def _category_baselines(
             per_month[_month_key(transaction.date)][transaction.category] += amount
         elif not is_income and amount < ZERO:
             per_month[_month_key(transaction.date)][transaction.category] += -amount
-    totals: Dict[str, Decimal] = defaultdict(lambda: ZERO)
+
+    monthly_by_category: Dict[str, List[Decimal]] = defaultdict(list)
     for values in per_month.values():
         for category, amount in values.items():
-            totals[category] += amount
-    return {category: money(total / Decimal(months)) for category, total in totals.items()}
+            monthly_by_category[category].append(amount)
+
+    baselines: Dict[str, Decimal] = {}
+    for category, amounts in monthly_by_category.items():
+        filtered = list(amounts)
+        if exclude_outliers and len(filtered) >= 3:
+            category_median = _median(filtered)
+            if category_median > ZERO:
+                filtered = [
+                    amount
+                    for amount in filtered
+                    if amount <= category_median * OUTLIER_MEDIAN_MULTIPLE
+                ]
+        if not filtered:
+            continue
+        if method == "median":
+            value = _median(filtered)
+        else:
+            value = sum(filtered, ZERO) / Decimal(months)
+        baselines[category] = money(value)
+    return baselines
 
 
 def _ts_in_period(ts: str, start: datetime, end: datetime) -> bool:
