@@ -19,7 +19,7 @@ services:
 
   web:
     build: .
-    image: micro-allocator:${IMAGE_TAG:-latest}
+    image: ${IMAGE_NAME:-micro-allocator}:${IMAGE_TAG:-latest}
     restart: unless-stopped
     env_file:
       - .env
@@ -43,7 +43,7 @@ services:
   # kv_state.trading_mode (paper/live/off).
   scheduler:
     build: .
-    image: micro-allocator:${IMAGE_TAG:-latest}
+    image: ${IMAGE_NAME:-micro-allocator}:${IMAGE_TAG:-latest}
     restart: unless-stopped
     env_file:
       - .env

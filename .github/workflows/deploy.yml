@@ -12,6 +12,10 @@ concurrency:
   group: micro-allocator-deploy
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  packages: write
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -53,8 +57,44 @@ jobs:
       - name: Verify Docker build
         run: docker build -t micro-allocator:ci .
 
-  deploy:
+  publish:
     needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compute image name and tags
+        id: image
+        run: |
+          echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ steps.image.outputs.name }}:${{ steps.image.outputs.short }}
+            ${{ steps.image.outputs.name }}:${{ github.sha }}
+            ${{ steps.image.outputs.name }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    needs: [test, publish]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
@@ -103,6 +143,9 @@ jobs:
           POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
           SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
           COOKIE_SECURE: ${{ secrets.COOKIE_SECURE || 'false' }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+          GHCR_USER: ${{ github.repository_owner }}
+          IMAGE_NAME: ghcr.io/${{ github.repository }}
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
@@ -112,6 +155,9 @@ jobs:
           chmod 600 "$HOME/.ssh/known_hosts"
 
           SHA="$(git rev-parse --short HEAD)"
+          # GHCR requires a lowercase repository name.
+          IMAGE_NAME="$(echo "$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')"
+          GHCR_TOKEN_B64=$(printf '%s' "$GHCR_TOKEN" | base64 -w0)
           ENV_B64=$(printf 'ALPACA_API_KEY=%s\nALPACA_SECRET_KEY=%s\nALPACA_PAPER=%s\nALERT_EMAIL_TO=%s\nALERT_EMAIL_FROM=%s\nGMAIL_APP_PASSWORD=%s\nLLM_HOST=%s\nLLM_API_KEY=%s\nAPP_USERNAME=%s\nAPP_PASSWORD_HASH=%s\nPOSTGRES_PASSWORD=%s\nSESSION_SECRET=%s\nCOOKIE_SECURE=%s\n' \
             "$ALPACA_API_KEY" "$ALPACA_SECRET_KEY" "$ALPACA_PAPER" "$ALERT_EMAIL_TO" \
             "$ALERT_EMAIL_FROM" "$GMAIL_APP_PASSWORD" "$LLM_HOST" "$LLM_API_KEY" \
@@ -128,7 +174,15 @@ jobs:
           git reset --hard origin/main
           echo "$ENV_B64" | base64 -d > .env
           chmod 600 .env
-          IMAGE_TAG=$SHA docker compose -f docker-compose.prod.yml up --build -d --remove-orphans --wait --wait-timeout 180
+          if [ -n "$GHCR_TOKEN_B64" ]; then
+            # Pull the image built once in CI (no on-host rebuild, no swap race).
+            echo "$GHCR_TOKEN_B64" | base64 -d | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+            IMAGE_NAME=$IMAGE_NAME IMAGE_TAG=$SHA docker compose -f docker-compose.prod.yml pull
+            IMAGE_NAME=$IMAGE_NAME IMAGE_TAG=$SHA docker compose -f docker-compose.prod.yml up -d --remove-orphans --wait --wait-timeout 180
+          else
+            # No GHCR pull token: fall back to building on the host.
+            IMAGE_NAME=$IMAGE_NAME IMAGE_TAG=$SHA docker compose -f docker-compose.prod.yml up --build -d --remove-orphans --wait --wait-timeout 180
+          fi
           EOF
           )
           SCRIPT_B64=$(printf '%s' "$SCRIPT" | base64 -w0)

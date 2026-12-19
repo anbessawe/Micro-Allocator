@@ -185,6 +185,13 @@ database URL. The FastAPI app is published on port `8000`, and the deterministic
 are `POSTGRES_PASSWORD`, `SESSION_SECRET`, and `COOKIE_SECURE=true` for the
 public HTTPS deployment.
 
+CI builds the image once and pushes it to GHCR
+(`ghcr.io/<owner>/<repo>:<short-sha>`, plus `:latest`). To have the host pull
+that image instead of rebuilding, add a `GHCR_TOKEN` repository secret (a PAT
+with `read:packages`); without it the deploy falls back to building on the
+host. The compose services take `IMAGE_NAME` / `IMAGE_TAG`, defaulting to
+`micro-allocator:latest`.
+
 In production the app is exposed through the existing Cloudflare Tunnel at
 `https://money.cascadeplanner.com`, routed to `http://localhost:8000`.
 
