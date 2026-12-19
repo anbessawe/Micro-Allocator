@@ -1,6 +1,6 @@
 # Handoff Note — micro-allocator
 
-**Snapshot:** 2026-12-19 · `946e45e` pushed/deployed; docs commits `33b019e` + `e43dbca` + the CSV importer slice land on top of `main`
+**Snapshot:** 2026-12-19 · code HEAD `7f5df94` (pushed, CI green, deployed to https://money.cascadeplanner.com, prod DB at `0003_bank_imports`); docs commits `33b019e` + `e43dbca` precede it
 **For:** whoever picks up next (another agent or qwen4), especially if the previous model's free quota runs out.
 Read this file top-to-bottom before editing anything, then read `AGENTS.md`, `.opencode/rules/*.md`, and `README.md`.
 
@@ -8,11 +8,11 @@ Read this file top-to-bottom before editing anything, then read `AGENTS.md`, `.o
 
 ## 0. TL;DR
 
-- **Just shipped (live in prod):** Investments Tax Center, robust category baselines (mean/median + outlier exclusion), named forecast scenarios with URL restore and save-diff confirmation.
-- **Shipped in this slice (verify CI, then deploy):** CSV bank importer — `/api/imports` preview/commit + `merchant_rules` CRUD, migration `0003_bank_imports`, multiset dedupe via `transactions.import_hash`, `BankImportCard` + `MerchantRulesCard` wired into Incomes/Payments Settings (design in `specs/csv_bank_import_design.md`, contract in §5.4).
+- **Just shipped (live in prod):** CSV bank importer — `/api/imports` preview/commit + `merchant_rules` CRUD, migration `0003_bank_imports`, multiset dedupe via `transactions.import_hash`, `BankImportCard` + `MerchantRulesCard` wired into Incomes/Payments Settings (design in `specs/csv_bank_import_design.md`, contract in §5.4). Prod verified: DB at `0003_bank_imports`, bundled JS contains the import cards.
+- **Earlier (live in prod):** Investments Tax Center, robust category baselines (mean/median + outlier exclusion), named forecast scenarios with URL restore and save-diff confirmation.
 - **Next work (already approved by the user — they answered "all of them"):** the 12 forecast improvements in §7. Recommended order is in §7.3.
-- **Also wanted by the user (design approved in principle):** AI document ingestion — bank statements (CSV/PDF), mortgage statements (PDF), W-2s (PDF) → extracted, validated, previewed, then committed to transactions / recurring schedules / tax records. Full design + OCR choice in §8; CSV foundation (§8.5 step 1) is now done.
-- **Working tree:** code complete; docs commits `33b019e` + `e43dbca` precede the importer slice commit.
+- **Also wanted by the user (design approved in principle):** AI document ingestion — bank statements (CSV/PDF), mortgage statements (PDF), W-2s (PDF) → extracted, validated, previewed, then committed to transactions / recurring schedules / tax records. Full design + OCR choice in §8; CSV foundation (§8.5 step 1) is done.
+- **Working tree:** clean at `7f5df94`.
 
 ---
 
@@ -66,7 +66,7 @@ Notes:
    curl -sS -o /dev/null -w "%{http_code}\n" https://money.cascadeplanner.com/api/investments/tax
    curl -sS -o /dev/null -w "%{http_code}\n" https://money.cascadeplanner.com/api/scenarios
    ```
-5. Containers: `micro-allocator-web-1`, `-scheduler-1`, `-postgres-1`. The web container runs `alembic upgrade head` on startup under a Postgres advisory lock. Prod DB is currently at `0002_named_scenarios`.
+5. Containers: `micro-allocator-web-1`, `-scheduler-1`, `-postgres-1`. The web container runs `alembic upgrade head` on startup under a Postgres advisory lock. Prod DB is currently at `0003_bank_imports` (`merchant_rules` exists, `transactions.import_hash` added).
 
 ---
 
@@ -168,6 +168,8 @@ Notes:
   summary/warnings → grid → fallback-category review selects → invalid rows →
   commit; includes merchant-rule management) wired into Incomes Settings and
   Payments Settings; pure helpers in `lib/imports.ts` + `lib/imports.test.ts`.
+  `GET /api/imports/preview` 404s — the route is POST-only (a plain curl
+  smoke check of that path will always show 404).
 
 ---
 
