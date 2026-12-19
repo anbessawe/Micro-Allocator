@@ -669,6 +669,10 @@ class OverallSettings(BaseModel):
         default=Decimal("20.00"), ge=Decimal("0"), le=Decimal("100")
     )
     starting_cash: Decimal = Field(default=Decimal("0.00"))
+    # Sweep the monthly income−payments surplus into the investment account
+    # (compounded at the expected return) instead of leaving it at 0% in the
+    # cumulative net cash flow.
+    sweep_surplus: bool = False
 
     @field_validator("savings_target_percent", mode="before")
     @classmethod
@@ -958,6 +962,7 @@ class OverallForecastResponse(BaseModel):
     starting_cash: Decimal
     lowest_cash_month: Optional[str] = None
     lowest_cash_balance: Decimal
+    swept_surplus_total: Decimal
     points: List[OverallForecastPoint]
 
 
@@ -969,6 +974,7 @@ class OverallForecastResponse(BaseModel):
 class InvestmentForecastPoint(BaseModel):
     month: str
     contributions: Decimal
+    swept_surplus: Decimal
     projected_value: Decimal
     projected_gain: Decimal
     projected_tax_escrow: Decimal
@@ -979,6 +985,7 @@ class InvestmentsForecastResponse(BaseModel):
     assumptions: InvestmentsSettings
     starting_value: Decimal
     starting_principal: Decimal
+    swept_surplus_total: Decimal
     points: List[InvestmentForecastPoint]
 
 

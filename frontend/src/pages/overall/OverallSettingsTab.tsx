@@ -5,6 +5,7 @@ import { toast } from "sonner";
 
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { Field } from "@/components/forms/Field";
+import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,6 +16,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
 import { isDecimalInRange, isIntegerInRange, safeErrorMessage } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
@@ -24,6 +26,7 @@ const DEFAULT_OVERALL_SETTINGS: OverallSettings = {
   forecast_months: 12,
   savings_target_percent: "20.00",
   starting_cash: "0.00",
+  sweep_surplus: false,
 };
 
 export function OverallSettingsTab() {
@@ -57,6 +60,7 @@ function OverallSettingsForm({
     forecast_months: String(initial.forecast_months),
     savings_target_percent: initial.savings_target_percent,
     starting_cash: initial.starting_cash,
+    sweep_surplus: initial.sweep_surplus,
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -82,6 +86,7 @@ function OverallSettingsForm({
         forecast_months: Number.parseInt(form.forecast_months, 10),
         savings_target_percent: form.savings_target_percent.trim(),
         starting_cash: form.starting_cash.trim(),
+        sweep_surplus: form.sweep_surplus,
       });
       onSaved(updated);
       toast.success("Overall settings saved");
@@ -170,6 +175,25 @@ function OverallSettingsForm({
               disabled={busy}
             />
           </Field>
+          <div className="flex items-center gap-2 self-end pb-1">
+            <Label htmlFor="overall-set-sweep" className="text-sm">
+              Sweep monthly surplus into investments
+            </Label>
+            <Switch
+              id="overall-set-sweep"
+              checked={form.sweep_surplus}
+              disabled={busy}
+              onCheckedChange={(checked) =>
+                setForm((prev) => ({ ...prev, sweep_surplus: checked }))
+              }
+            />
+          </div>
+          <p className="text-xs text-muted-foreground sm:col-span-2">
+            When enabled, each month&apos;s income minus payments surplus is
+            invested at the expected annual return instead of sitting at 0% in
+            the cash balance. The swept total is reported on the Overall
+            forecast.
+          </p>
         </CardContent>
       </Card>
 
@@ -186,6 +210,7 @@ function OverallSettingsForm({
               savings_target_percent:
                 DEFAULT_OVERALL_SETTINGS.savings_target_percent,
               starting_cash: DEFAULT_OVERALL_SETTINGS.starting_cash,
+              sweep_surplus: DEFAULT_OVERALL_SETTINGS.sweep_surplus,
             })
           }
           disabled={busy}

@@ -151,6 +151,7 @@ export interface OverallSettings {
   forecast_months: number;
   savings_target_percent: string;
   starting_cash: string;
+  sweep_surplus: boolean;
 }
 
 export interface InvestmentsSettings {
@@ -247,6 +248,7 @@ export interface OverallForecast {
   starting_cash: string;
   lowest_cash_month: string | null;
   lowest_cash_balance: string;
+  swept_surplus_total: string;
   points: OverallForecastPoint[];
 }
 
@@ -284,6 +286,7 @@ export interface WatchlistSuggestionApplyResponse {
 export interface InvestmentForecastPoint {
   month: string;
   contributions: string;
+  swept_surplus: string;
   projected_value: string;
   projected_gain: string;
   projected_tax_escrow: string;
@@ -294,6 +297,7 @@ export interface InvestmentsForecast {
   assumptions: InvestmentsSettings;
   starting_value: string;
   starting_principal: string;
+  swept_surplus_total: string;
   points: InvestmentForecastPoint[];
 }
 

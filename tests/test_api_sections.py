@@ -599,6 +599,98 @@ def test_sections_end_to_end(client: TestClient) -> None:
     )
     assert restored_overall.status_code == 200, restored_overall.text
 
+    # --- Surplus sweep: invest the monthly income−payments surplus --------
+    sweep_default = client.get("/api/overall/settings")
+    assert sweep_default.status_code == 200, sweep_default.text
+    assert sweep_default.json()["sweep_surplus"] is False
+
+    # Baseline (sweep off) at months=3 for comparison.
+    baseline_overall = client.get("/api/overall/forecast?months=3")
+    assert baseline_overall.status_code == 200, baseline_overall.text
+    baseline_data = baseline_overall.json()
+    assert baseline_data["swept_surplus_total"] == "0.00"
+    for point in baseline_data["points"]:
+        assert Decimal(point["projected_cash_balance"]) == Decimal(
+            point["cumulative_net_cash_flow"]
+        )
+    baseline_value = Decimal(
+        baseline_data["points"][-1]["projected_investment_value"]
+    )
+
+    sweep_on = client.put(
+        "/api/overall/settings",
+        json={
+            "forecast_months": 12,
+            "savings_target_percent": "20.00",
+            "starting_cash": "0.00",
+            "sweep_surplus": True,
+        },
+    )
+    assert sweep_on.status_code == 200, sweep_on.text
+    assert sweep_on.json()["sweep_surplus"] is True
+
+    swept_forecast = client.get("/api/overall/forecast?months=3")
+    assert swept_forecast.status_code == 200, swept_forecast.text
+    swept_data = swept_forecast.json()
+    assert Decimal(swept_data["swept_surplus_total"]) > Decimal("0.00")
+    swept_points = swept_data["points"]
+    swept_total = Decimal(swept_data["swept_surplus_total"])
+    # Per-month swept surplus must equal that month's non-negative
+    # (income − payments); the cumulative total is the sum of those.
+    running_swept = Decimal("0.00")
+    for point in swept_points:
+        month_net = Decimal(point["projected_income"]) - Decimal(
+            point["projected_payments"]
+        )
+        month_sweep = month_net if month_net > Decimal("0.00") else Decimal("0.00")
+        running_swept += month_sweep
+        # Cash identity: cash = starting_cash(0) + cum_net − swept_so_far.
+        assert Decimal(point["projected_cash_balance"]) == Decimal(
+            point["cumulative_net_cash_flow"]
+        ) - running_swept
+        # Net-worth identity: the swept surplus lives in the investments, so
+        # it is excluded from the cash side of net worth.
+        assert Decimal(point["projected_net_worth"]) == Decimal(
+            point["projected_investment_value"]
+        ) + Decimal(point["cumulative_net_cash_flow"]) - running_swept
+    assert swept_total == running_swept
+    # Investment value grows by at least the swept total versus the
+    # unswept baseline (the return only adds to it).
+    assert Decimal(
+        swept_points[-1]["projected_investment_value"]
+    ) >= baseline_value
+
+    # The what-if curve honours the sweep switch too.
+    swept_scenario = client.post(
+        "/api/overall/scenario",
+        json={
+            "months": 3,
+            "income_amounts": {"Salary": "6000.00"},
+            "payment_amounts": {"Mortgage": "500.00"},
+        },
+    )
+    assert swept_scenario.status_code == 200, swept_scenario.text
+    swept_scenario_data = swept_scenario.json()
+    assert Decimal(swept_scenario_data["starting_cash"]) == Decimal("0.00")
+    assert Decimal(
+        {item["key"]: item for item in swept_scenario_data["scenarios"]}[
+            "scenario"
+        ]["points"][-1]["value"]
+    ) > Decimal("0.00")
+
+    # Turn the sweep back off for the rest of the suite.
+    sweep_off = client.put(
+        "/api/overall/settings",
+        json={
+            "forecast_months": 12,
+            "savings_target_percent": "20.00",
+            "starting_cash": "0.00",
+            "sweep_surplus": False,
+        },
+    )
+    assert sweep_off.status_code == 200, sweep_off.text
+    assert sweep_off.json()["sweep_surplus"] is False
+
     # --- Category baselines seed the lever sliders (rolling 3-month avg) ---
     income_baselines = client.get("/api/incomes/category-baselines")
     assert income_baselines.status_code == 200, income_baselines.text

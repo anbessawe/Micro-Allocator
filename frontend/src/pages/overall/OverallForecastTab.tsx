@@ -296,6 +296,13 @@ export function OverallForecastTab() {
                   : "positive"
               }
             />
+            {data.assumptions.sweep_surplus && (
+              <StatCard
+                label="Surplus swept to investments"
+                value={formatMoney(data.swept_surplus_total)}
+                hint="Monthly surplus compounded at the investment return"
+              />
+            )}
           </div>
 
           <OverallPlaygroundCard

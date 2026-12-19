@@ -31,6 +31,11 @@ import type {
 const forecastColumns: ColDef<InvestmentForecastPoint>[] = [
   { field: "month", headerName: "Month", maxWidth: 120 },
   { field: "contributions", headerName: "Contribution", valueFormatter: moneyFormatter },
+  {
+    field: "swept_surplus",
+    headerName: "Swept surplus",
+    valueFormatter: moneyFormatter,
+  },
   { field: "projected_value", headerName: "Projected value", valueFormatter: moneyFormatter },
   { field: "projected_gain", headerName: "Projected gain", valueFormatter: signedMoneyFormatter },
   {

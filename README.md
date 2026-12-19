@@ -151,6 +151,16 @@ starting balance). The Overall Settings tab owns `starting_cash` (default
 `0.00`, any sign); the Forecast tab flags a warning when the runway dips
 negative.
 
+The Overall Settings tab also owns the **surplus sweep** (`sweep_surplus`,
+default off): when enabled, each month's non-negative income−payments surplus
+is invested at the expected annual return instead of sitting at 0% in cash.
+`investment_forecast` accepts per-month `sweep_amounts` and reports
+`swept_surplus` per point plus `swept_surplus_total`; the combined forecast
+excludes the swept total from both the cash balance and the cash side of net
+worth (it already lives inside the investment value) and reports
+`swept_surplus_total`. The Investments forecast grid shows the per-month
+`swept_surplus` column.
+
 ### Incomes
 
 - Income = transactions with `amount > 0`; categories are seeded as income

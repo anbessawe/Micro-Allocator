@@ -836,6 +836,7 @@ def investment_forecast(
     cfg: Mapping[str, Any],
     months: Optional[int] = None,
     overrides: Optional[Mapping[str, object]] = None,
+    sweep_amounts: Optional[List[Decimal]] = None,
 ) -> Dict[str, Any]:
     settings: InvestmentsSettings = _apply_overrides(
         db, "investments", overrides, INVESTMENT_OVERRIDE_FIELDS
@@ -866,16 +867,26 @@ def investment_forecast(
 
     value = starting_value
     cumulative_contributions = ZERO
+    cumulative_swept = ZERO
     points: List[InvestmentForecastPoint] = []
     for index, label in enumerate(labels):
         if contribution_months == 0 or index < contribution_months:
             contribution = monthly_deposit
         else:
             contribution = ZERO
+        # Surplus sweep: the month's income−payments surplus (non-negative)
+        # is invested on top of the deposit, at the same compounding rate.
+        swept = ZERO
+        if sweep_amounts is not None and index < len(sweep_amounts):
+            candidate = money(parse_decimal(sweep_amounts[index]))
+            swept = candidate if candidate > ZERO else ZERO
         cumulative_contributions = money(
-            cumulative_contributions + contribution
+            cumulative_contributions + contribution + swept
         )
-        value = money((value + contribution) * (Decimal("1") + monthly_rate))
+        cumulative_swept = money(cumulative_swept + swept)
+        value = money(
+            (value + contribution + swept) * (Decimal("1") + monthly_rate)
+        )
         projected_gain = money(
             value - starting_value - cumulative_contributions
         )
@@ -884,6 +895,7 @@ def investment_forecast(
             InvestmentForecastPoint(
                 month=label,
                 contributions=contribution,
+                swept_surplus=swept,
                 projected_value=value,
                 projected_gain=projected_gain,
                 projected_tax_escrow=tax_escrow,
@@ -895,6 +907,7 @@ def investment_forecast(
         "assumptions": assumptions,
         "starting_value": starting_value,
         "starting_principal": starting_principal,
+        "swept_surplus_total": cumulative_swept,
         "points": points,
     }
 
@@ -986,7 +999,21 @@ def overall_forecast(
 
     income = income_forecast(db, months=count)
     payments = payment_forecast(db, months=count)
-    investments = investment_forecast(db, cfg, months=count)
+    # Surplus sweep: when enabled, each month's non-negative income−payments
+    # surplus is invested at the expected return instead of sitting at 0% in
+    # the cumulative net cash flow.
+    sweep_amounts: Optional[List[Decimal]] = None
+    if settings.sweep_surplus:
+        sweep_amounts = [
+            money(
+                parse_decimal(income["points"][idx].projected_income)
+                - parse_decimal(payments["points"][idx].projected_payments)
+            )
+            for idx in range(count)
+        ]
+    investments = investment_forecast(
+        db, cfg, months=count, sweep_amounts=sweep_amounts
+    )
 
     starting_investment_value = money(
         parse_decimal(investments["starting_value"])
@@ -996,6 +1023,7 @@ def overall_forecast(
         parse_decimal(settings.starting_cash, field="starting_cash")
     )
     cumulative_net = ZERO
+    cumulative_swept = ZERO
     lowest_cash = starting_cash
     lowest_cash_month: Optional[str] = None
     points: List[OverallForecastPoint] = []
@@ -1008,7 +1036,13 @@ def overall_forecast(
             - parse_decimal(payment_point.projected_payments)
         )
         cumulative_net = money(cumulative_net + net)
-        cash_balance = money(starting_cash + cumulative_net)
+        swept = parse_decimal(investment_point.swept_surplus)
+        cumulative_swept = money(cumulative_swept + swept)
+        # With the sweep on, the surplus is invested, so only the unswept
+        # remainder (net − swept) stays in liquid cash.
+        cash_balance = money(
+            starting_cash + cumulative_net - cumulative_swept
+        )
         if cash_balance < lowest_cash:
             lowest_cash = cash_balance
             lowest_cash_month = income_point.month
@@ -1031,7 +1065,14 @@ def overall_forecast(
                 projected_tax_escrow=parse_decimal(
                     investment_point.projected_tax_escrow
                 ),
-                projected_net_worth=money(projected_value + cumulative_net),
+                # With the sweep on, the surplus already lives inside the
+                # investment value (and is excluded from cash), so the
+                # cumulative cash side only counts the unswept remainder.
+                projected_net_worth=money(
+                    projected_value
+                    + cumulative_net
+                    - (cumulative_swept if settings.sweep_surplus else ZERO)
+                ),
             )
         )
     assumptions = settings.model_copy(update={"forecast_months": count})
@@ -1042,6 +1083,7 @@ def overall_forecast(
         "starting_cash": starting_cash,
         "lowest_cash_month": lowest_cash_month,
         "lowest_cash_balance": lowest_cash,
+        "swept_surplus_total": cumulative_swept,
         "points": points,
     }
 
@@ -1076,11 +1118,25 @@ def overall_scenario(
         payments = payment_forecast(
             db, months=count, monthly_amounts=payment_amounts or {}
         )
-        investments = investment_forecast(db, cfg, months=count)
+        # The what-if curve respects the saved surplus-sweep switch too, so
+        # levers compared against the saved plan use identical mechanics.
+        lever_sweep: Optional[List[Decimal]] = None
+        if settings.sweep_surplus:
+            lever_sweep = [
+                money(
+                    parse_decimal(income["points"][idx].projected_income)
+                    - parse_decimal(payments["points"][idx].projected_payments)
+                )
+                for idx in range(count)
+            ]
+        investments = investment_forecast(
+            db, cfg, months=count, sweep_amounts=lever_sweep
+        )
         starting_cash = money(
             parse_decimal(settings.starting_cash, field="starting_cash")
         )
         cumulative_net = ZERO
+        cumulative_swept = ZERO
         for idx in range(count):
             income_point = income["points"][idx]
             payment_point = payments["points"][idx]
@@ -1090,8 +1146,8 @@ def overall_scenario(
                 - parse_decimal(payment_point.projected_payments)
             )
             cumulative_net = money(cumulative_net + net)
-            projected_value = money(
-                parse_decimal(investment_point.projected_value)
+            cumulative_swept = money(
+                cumulative_swept + parse_decimal(investment_point.swept_surplus)
             )
             scenario_points.append(
                 OverallForecastPoint(
@@ -1104,12 +1160,29 @@ def overall_scenario(
                     ),
                     projected_net_cash_flow=net,
                     cumulative_net_cash_flow=cumulative_net,
-                    projected_cash_balance=money(starting_cash + cumulative_net),
-                    projected_investment_value=projected_value,
+                    projected_cash_balance=money(
+                        starting_cash
+                        + cumulative_net
+                        - (cumulative_swept if settings.sweep_surplus else ZERO)
+                    ),
+                    projected_investment_value=money(
+                        parse_decimal(investment_point.projected_value)
+                    ),
                     projected_tax_escrow=parse_decimal(
                         investment_point.projected_tax_escrow
                     ),
-                    projected_net_worth=money(projected_value + cumulative_net),
+                    # Mirrors overall_forecast: the swept surplus already
+                    # lives inside the investment value, so the cash side
+                    # only counts the unswept remainder.
+                    projected_net_worth=money(
+                        money(parse_decimal(investment_point.projected_value))
+                        + cumulative_net
+                        - (
+                            cumulative_swept
+                            if settings.sweep_surplus
+                            else ZERO
+                        )
+                    ),
                 )
             )
 
