@@ -393,6 +393,27 @@ export interface OverallScenario {
   scenarios: ForecastScenarioSeries[];
 }
 
+/* ------------------------------ Goal solver ------------------------------ */
+
+export interface GoalSolveRequest {
+  target_value?: string;
+  target_deposit?: string;
+  target_return?: string;
+  horizon_months?: number;
+  target_date?: string;
+}
+
+export interface GoalSolve {
+  assumptions: InvestmentsSettings;
+  starting_value: string;
+  solved_deposit: string | null;
+  solved_return: string | null;
+  months_to_goal: number | null;
+  month_label: string | null;
+  achieved_value: string | null;
+  detail: string;
+}
+
 /* -------------------------------- Incomes --------------------------------- */
 
 export interface IncomeMonthPoint {

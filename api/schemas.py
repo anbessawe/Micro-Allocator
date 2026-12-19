@@ -1027,6 +1027,58 @@ class InvestmentsForecastResponse(BaseModel):
     points: List[InvestmentForecastPoint]
 
 
+class GoalSolveRequest(BaseModel):
+    """
+    Inverse-forecast query: solve one unknown against the saved plan.
+
+    Exactly one of ``target_value``, ``target_deposit`` or ``target_return``
+    is the *unknown being solved*. ``target_value`` doubles as the companion
+    goal for the deposit/return solves (they need a value to reach); the
+    value solve uses it as the target itself. ``horizon_months`` and
+    ``target_date`` are alternatives (both optional; ``horizon_months`` wins
+    when both are present).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    target_value: Optional[Decimal] = None
+    target_deposit: Optional[Decimal] = None
+    target_return: Optional[Decimal] = None
+    horizon_months: Optional[int] = Field(default=None, ge=1, le=120)
+    target_date: Optional[date] = None
+
+    @field_validator("target_value", "target_deposit", mode="before")
+    @classmethod
+    def _validate_non_negative(cls, value: object) -> Optional[Decimal]:
+        if value is None:
+            return None
+        parsed = _strict_decimal(value, "target")
+        if parsed < Decimal("0.00"):
+            raise ValueError("Target must be non-negative")
+        return parsed
+
+    @field_validator("target_return", mode="before")
+    @classmethod
+    def _validate_return(cls, value: object) -> Optional[Decimal]:
+        if value is None:
+            return None
+        parsed = _strict_decimal(value, "target_return")
+        if parsed < Decimal("0.00") or parsed > Decimal("1"):
+            raise ValueError("Target return must be between 0 and 1")
+        return parsed
+
+
+class GoalSolveResponse(BaseModel):
+    assumptions: InvestmentsSettings
+    starting_value: Decimal
+    solved_deposit: Optional[Decimal] = None
+    solved_return: Optional[Decimal] = None
+    months_to_goal: Optional[int] = None
+    month_label: Optional[str] = None
+    achieved_value: Optional[Decimal] = None
+    detail: str
+
+
 class ForecastScenarioPoint(BaseModel):
     """One month on a scenario curve.
 

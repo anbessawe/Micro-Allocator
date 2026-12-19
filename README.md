@@ -132,6 +132,17 @@ Notes:
   `dividend_total`. The forecast playground has dividend-yield and dividend-tax
   levers plus a nominal/effective convention switch, and the Settings tab owns
   all three fields.
+- **Goal solver** (`POST /api/investments/goal`): deterministic inverse of the
+  investment forecast via binary search over the same Decimal compounding.
+  Exactly one unknown is solved: a value target solves the needed annual
+  return (1e-4 quantization, reachability guard, up-nudge so the projection
+  meets the target); a deposit solve (`target_deposit` + companion
+  `target_value`) solves the needed monthly deposit (cent quantization +
+  up-nudge); a return solve (`target_return` + companion `target_value`)
+  solves the month count to the target (0 when already reached, capped at
+  120). The horizon comes from `horizon_months` or `target_date` (saved
+  `forecast_months` fallback). The Investments forecast tab renders a compact
+  Goal solver card with the three solve modes and result stat cards.
 - **Settings precedence:** persisted PostgreSQL investment settings override the
   YAML runtime config for reports, deposits, payouts, and forecasts. `config.yaml`
   remains the fallback/default source.
@@ -353,6 +364,7 @@ cd frontend && npm test && npm run build
 - `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`
 - `GET /api/investments/report|forecast|settings`,
   `PUT /api/investments/settings`
+- `POST /api/investments/goal` (goal solver: needed return/deposit/months)
 - `GET /api/investments/tax`, `GET /api/investments/tax/export.csv`
 - `GET /api/scenarios`, `POST /api/scenarios`,
   `PUT|DELETE /api/scenarios/{id}`

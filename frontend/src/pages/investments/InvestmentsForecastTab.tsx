@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ColDef } from "ag-grid-community";
-import { TrendingUp } from "lucide-react";
+import { Target, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
 
 import { ForecastPlaygroundCard } from "@/components/charts/ForecastPlaygroundCard";
@@ -9,6 +9,15 @@ import { StatCard } from "@/components/common/StatCard";
 import { DataGrid } from "@/components/grid/DataGrid";
 import { moneyFormatter, signedMoneyFormatter } from "@/components/grid/renderers";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -31,6 +40,8 @@ import { toScenarioControls, useNamedScenarios } from "@/lib/scenarios";
 import type {
   ForecastScenarioSeries,
   ForecastScenarios,
+  GoalSolve,
+  GoalSolveRequest,
   InvestmentForecastPoint,
   InvestmentsForecast,
   InvestmentsSettings,
@@ -620,6 +631,183 @@ function InvestmentsForecastContent({
           ) : null}
         </div>
       ) : null}
+
+      <GoalSolverCard savedSettings={savedSettings} />
     </div>
+  );
+}
+
+/**
+ * Compact inverse-forecast card: solve the deposit, return or month count
+ * that reaches a target portfolio value under the saved assumptions.
+ */
+function GoalSolverCard({
+  savedSettings,
+}: {
+  savedSettings: InvestmentsSettings;
+}) {
+  const [mode, setMode] = useState<"value" | "deposit" | "return">("value");
+  const [targetValue, setTargetValue] = useState("");
+  const [horizonMonths, setHorizonMonths] = useState(
+    String(savedSettings.forecast_months),
+  );
+  const [result, setResult] = useState<GoalSolve | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function solve() {
+    setBusy(true);
+    setError(null);
+    try {
+      const request: GoalSolveRequest = {};
+      const months = Number.parseInt(horizonMonths, 10);
+      if (Number.isFinite(months) && months >= 1 && months <= 120) {
+        request.horizon_months = months;
+      }
+      if (mode === "value") {
+        if (!isDecimalInRange(targetValue, "0", "100000000")) {
+          setError("Target value must be between 0 and 100,000,000.");
+          setBusy(false);
+          return;
+        }
+        request.target_value = targetValue.trim();
+      } else if (mode === "deposit") {
+        if (!isDecimalInRange(targetValue, "0", "100000000")) {
+          setError("Target value must be between 0 and 100,000,000.");
+          setBusy(false);
+          return;
+        }
+        request.target_value = targetValue.trim();
+        request.target_deposit = "0.00";
+      } else {
+        if (!isDecimalInRange(targetValue, "0", "100000000")) {
+          setError("Target value must be between 0 and 100,000,000.");
+          setBusy(false);
+          return;
+        }
+        request.target_value = targetValue.trim();
+        request.target_return =
+          savedSettings.expected_annual_return.trim() || "0.00";
+      }
+      const solved = await api.post<GoalSolve>("/api/investments/goal", request);
+      setResult(solved);
+    } catch (err) {
+      setError(safeErrorMessage(err));
+      setResult(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Target className="size-4" />
+          Goal solver
+        </CardTitle>
+        <CardDescription>
+          Solve the deposit, return or month count that reaches a target
+          portfolio value under the saved assumptions.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="flex flex-wrap items-center gap-2">
+          {(["value", "deposit", "return"] as const).map((option) => (
+            <Button
+              key={option}
+              type="button"
+              size="sm"
+              variant={mode === option ? "default" : "outline"}
+              aria-pressed={mode === option}
+              onClick={() => setMode(option)}
+              disabled={busy}
+            >
+              {option === "value"
+                ? "Needed return"
+                : option === "deposit"
+                  ? "Needed deposit"
+                  : "Months to goal"}
+            </Button>
+          ))}
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-2">
+            <Label htmlFor="goal-target">Target portfolio value (USD)</Label>
+            <Input
+              id="goal-target"
+              inputMode="decimal"
+              value={targetValue}
+              placeholder="e.g. 100000.00"
+              onChange={(event) => setTargetValue(event.target.value)}
+              disabled={busy}
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="goal-horizon">Horizon (months)</Label>
+            <Input
+              id="goal-horizon"
+              inputMode="numeric"
+              value={horizonMonths}
+              onChange={(event) => setHorizonMonths(event.target.value)}
+              disabled={busy}
+            />
+          </div>
+        </div>
+        <Button type="button" onClick={() => void solve()} disabled={busy}>
+          {busy ? "Solving…" : "Solve"}
+        </Button>
+        {error ? (
+          <Alert variant="destructive">
+            <AlertTitle>Could not solve the goal</AlertTitle>
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        ) : null}
+        {result ? (
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <StatCard
+              label="Solved annual return"
+              value={
+                result.solved_return !== null
+                  ? `${(Number(result.solved_return) * 100).toFixed(2)}% / yr`
+                  : "—"
+              }
+              hint="At the saved monthly deposit"
+            />
+            <StatCard
+              label="Solved monthly deposit"
+              value={
+                result.solved_deposit !== null
+                  ? formatMoney(result.solved_deposit)
+                  : "—"
+              }
+              hint="At the saved annual return"
+            />
+            <StatCard
+              label="Months to goal"
+              value={
+                result.months_to_goal !== null
+                  ? `${result.months_to_goal} month(s)`
+                  : "—"
+              }
+              hint={
+                result.month_label
+                  ? `Goal reached: ${result.month_label}`
+                  : undefined
+              }
+            />
+            <StatCard
+              label="Projected value"
+              value={
+                result.achieved_value !== null
+                  ? formatMoney(result.achieved_value)
+                  : "—"
+              }
+              hint={result.detail}
+            />
+          </div>
+        ) : null}
+      </CardContent>
+    </Card>
   );
 }

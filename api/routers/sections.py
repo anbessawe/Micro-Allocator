@@ -15,6 +15,8 @@ from api.schemas import (
     CategoryBaselineResponse,
     DashboardResponse,
     ForecastScenariosResponse,
+    GoalSolveRequest,
+    GoalSolveResponse,
     IncomeForecastPreviewRequest,
     IncomeForecastResponse,
     IncomeReportResponse,
@@ -233,6 +235,27 @@ def investments_forecast_preview(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
     return InvestmentsForecastResponse.model_validate(data)
+
+
+@router.post("/investments/goal", response_model=GoalSolveResponse)
+def investments_goal(
+    payload: GoalSolveRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> GoalSolveResponse:
+    """
+    Inverse forecast: solve the deposit, return or month count that reaches
+    a target portfolio value under the saved investment assumptions.
+    """
+    try:
+        data = sections_service.investment_goal_solve(
+            db, _runtime_config(db), payload
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return GoalSolveResponse.model_validate(data)
 
 
 @router.get(

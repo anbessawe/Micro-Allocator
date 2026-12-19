@@ -697,6 +697,133 @@ def test_sections_end_to_end(client: TestClient) -> None:
     assert inv_restored.json()["return_convention"] == "nominal"
     assert Decimal(inv_restored.json()["dividend_yield"]) == Decimal("0.00")
 
+    # --- Goal solver: inverse forecast over the saved plan ----------------
+    # Saved plan at this point: 0.09 annual return, 150.00 monthly deposit,
+    # 100.00 starting value, 6 contribution months, 12-month horizon. The
+    # deposits alone (900.00) plus the starting 100.00 reach ~1075.67 at
+    # 0.09, so solve for a target that genuinely needs growth: 1500.00
+    # (reachable at ~0.51 annual return; the 100% ceiling is ~1943.25).
+    goal_value = client.post(
+        "/api/investments/goal",
+        json={"target_value": "1500.00", "horizon_months": 12},
+    )
+    assert goal_value.status_code == 200, goal_value.text
+    goal_data = goal_value.json()
+    assert Decimal(goal_data["solved_return"]) > Decimal("0.09")
+    assert Decimal(goal_data["achieved_value"]) >= Decimal("1500.00")
+    assert "1500.00" in goal_data["detail"]
+
+    # The same target at a shorter horizon is unreachable (the 6-month
+    # ceiling at 100% is 1363.80); a lower target solves instead.
+    goal_short = client.post(
+        "/api/investments/goal",
+        json={"target_value": "1500.00", "horizon_months": 6},
+    )
+    assert goal_short.status_code == 400, goal_short.text
+    goal_short_ok = client.post(
+        "/api/investments/goal",
+        json={"target_value": "1200.00", "horizon_months": 6},
+    )
+    assert goal_short_ok.status_code == 200, goal_short_ok.text
+    assert Decimal(goal_short_ok.json()["solved_return"]) > Decimal("0.00")
+    assert Decimal(goal_short_ok.json()["achieved_value"]) >= Decimal(
+        "1200.00"
+    )
+
+    # A target unreachable even at 100% return is a 400.
+    goal_unreachable = client.post(
+        "/api/investments/goal",
+        json={"target_value": "1000000.00", "horizon_months": 1},
+    )
+    assert goal_unreachable.status_code == 400, goal_unreachable.text
+
+    # Deposit solve: target_deposit selects the branch; target_value is the
+    # companion goal the solved deposit must reach.
+    goal_deposit = client.post(
+        "/api/investments/goal",
+        json={"target_value": "1500.00", "target_deposit": "0.00"},
+    )
+    assert goal_deposit.status_code == 200, goal_deposit.text
+    assert Decimal(goal_deposit.json()["solved_deposit"]) >= Decimal("0.00")
+    assert Decimal(goal_deposit.json()["achieved_value"]) >= Decimal("1500.00")
+
+    # A deposit solve without a target value is a 400.
+    goal_deposit_no_target = client.post(
+        "/api/investments/goal", json={"target_deposit": "0.00"}
+    )
+    assert goal_deposit_no_target.status_code == 400
+
+    # Return solve: target_return selects the branch; target_value is the
+    # companion goal. The saved plan at 0.09/150 already exceeds 50.00, so
+    # the months-to-goal is 0 and the plan "already reaches" the target.
+    goal_return = client.post(
+        "/api/investments/goal",
+        json={"target_value": "50.00", "target_return": "0.09"},
+    )
+    assert goal_return.status_code == 200, goal_return.text
+    assert goal_return.json()["months_to_goal"] == 0
+    assert goal_return.json()["month_label"] is not None
+
+    # A far target needs months within the 120-month cap (100000 at 0.09
+    # needs more than 120 months, so the solver reports the capped month).
+    goal_return_months = client.post(
+        "/api/investments/goal",
+        json={"target_value": "5000.00", "target_return": "0.09"},
+    )
+    assert goal_return_months.status_code == 200, goal_return_months.text
+    months = goal_return_months.json()["months_to_goal"]
+    assert months is None or (1 <= months <= 120)
+
+    # A return solve without a target value is a 400.
+    goal_return_no_target = client.post(
+        "/api/investments/goal", json={"target_return": "0.09"}
+    )
+    assert goal_return_no_target.status_code == 400
+
+    # Two unknowns at once is a 400.
+    goal_two = client.post(
+        "/api/investments/goal",
+        json={"target_value": "1500.00", "target_deposit": "0.00", "target_return": "0.09"},
+    )
+    assert goal_two.status_code == 400, goal_two.text
+
+    # target_date derives the horizon.
+    from datetime import date as _date, timedelta as _timedelta
+
+    future = (_date.today() + _timedelta(days=400)).isoformat()
+    goal_date = client.post(
+        "/api/investments/goal",
+        json={"target_value": "1500.00", "target_date": future},
+    )
+    assert goal_date.status_code == 200, goal_date.text
+    assert Decimal(goal_date.json()["solved_return"]) > Decimal("0.09")
+
+    # Past dates are rejected.
+    past = (_date.today() - _timedelta(days=30)).isoformat()
+    goal_past = client.post(
+        "/api/investments/goal",
+        json={"target_value": "1500.00", "target_date": past},
+    )
+    assert goal_past.status_code == 400, goal_past.text
+
+    # No target at all is a 400 (the request validates, the service rejects
+    # the empty solve).
+    goal_empty = client.post("/api/investments/goal", json={})
+    assert goal_empty.status_code == 400, goal_empty.text
+
+    # A float target value is rejected (strict decimal).
+    goal_float = client.post(
+        "/api/investments/goal", json={"target_value": 1500.0}
+    )
+    assert goal_float.status_code == 422, goal_float.text
+
+    # Negative targets are rejected at validation (strict decimal + range).
+    goal_negative = client.post(
+        "/api/investments/goal",
+        json={"target_value": "-5.00", "horizon_months": 6},
+    )
+    assert goal_negative.status_code == 422, goal_negative.text
+
     # --- Forecast scenarios: current + conservative/no-growth/optimistic ---
     scenarios = client.get("/api/investments/forecast/scenarios")
     assert scenarios.status_code == 200, scenarios.text

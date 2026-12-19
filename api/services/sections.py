@@ -23,6 +23,7 @@ from api.models import AppSetting, LedgerEntry, Transaction
 from api.schemas import (
     ForecastScenarioPoint,
     ForecastScenarioSeries,
+    GoalSolveRequest,
     IncomeForecastPoint,
     IncomeReportResponse,
     IncomesSettings,
@@ -1076,6 +1077,231 @@ def investment_forecast_scenarios(
         "starting_principal": base["starting_principal"],
         "horizon_months": count,
         "scenarios": scenarios,
+    }
+
+
+def _projection_value_at(
+    db: Session,
+    cfg: Mapping[str, Any],
+    months: int,
+    overrides: Mapping[str, object],
+) -> Decimal:
+    """Project the portfolio value ``months`` out under the given overrides."""
+    result = investment_forecast(db, cfg, months=months, overrides=overrides)
+    if not result["points"]:
+        return ZERO
+    last = result["points"][-1]
+    return money(parse_decimal(last.projected_value))
+
+
+def _rate_percent(value: Decimal) -> Decimal:
+    """Format a decimal rate as a percentage with cents precision."""
+    return (value * HUNDRED).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def investment_goal_solve(
+    db: Session,
+    cfg: Mapping[str, Any],
+    payload: GoalSolveRequest,
+) -> Dict[str, Any]:
+    """
+    Inverse forecast: solve one unknown against the saved investment plan.
+
+    Deterministic binary search using the same Decimal compounding as
+    ``investment_forecast``. Exactly one of ``target_value`` /
+    ``target_deposit`` / ``target_return`` is the unknown being solved:
+    a value solve finds the needed annual return; a deposit solve finds the
+    needed monthly deposit and needs a companion target value; a return
+    solve finds when the saved plan reaches a companion target value. The
+    horizon comes from ``horizon_months`` or ``target_date`` (the saved
+    ``forecast_months`` is the fallback).
+    """
+    settings: InvestmentsSettings = get_section_settings(db, "investments")
+    # Exactly one unknown is being solved. target_value doubles as the
+    # companion goal for the deposit/return solves, so it only counts as an
+    # unknown when it is the sole field present (the value-solve form).
+    unknowns = [
+        payload.target_deposit is not None,
+        payload.target_return is not None,
+    ]
+    value_only = (
+        payload.target_value is not None
+        and payload.target_deposit is None
+        and payload.target_return is None
+    )
+    if value_only:
+        unknowns.append(True)
+    if not any(unknowns):
+        raise ValueError("Provide a target value, deposit or return to solve")
+    if sum(unknowns) > 1:
+        raise ValueError("Solve exactly one unknown at a time")
+
+    if payload.horizon_months is not None:
+        horizon = payload.horizon_months
+    elif payload.target_date is not None:
+        today = date.today()
+        horizon = (
+            (payload.target_date.year - today.year) * 12
+            + (payload.target_date.month - today.month)
+        )
+        if horizon < 1:
+            raise ValueError("Target date must be at least one month ahead")
+        if horizon > 120:
+            raise ValueError("Target date is more than 120 months ahead")
+    else:
+        horizon = int(settings.forecast_months)
+
+    buckets = ledger_service.get_buckets(db, {})
+    starting_value = money(
+        parse_decimal(buckets["principal"])
+        + parse_decimal(buckets["unrealized"])
+        + parse_decimal(buckets["safe_to_pocket"])
+    )
+    saved_deposit = money(parse_decimal(settings.monthly_deposit))
+    saved_return = parse_decimal(settings.expected_annual_return)
+
+    solved_deposit: Optional[Decimal] = None
+    solved_return: Optional[Decimal] = None
+    months_to_goal: Optional[int] = None
+    month_label: Optional[str] = None
+    achieved_value: Optional[Decimal] = None
+    detail: str
+
+    if value_only:
+        # Value target at the saved deposit: solve the annual return.
+        target = money(payload.target_value)
+        low = ZERO
+        high = Decimal("1")
+        if _projection_value_at(
+            db, cfg, horizon, {"expected_annual_return": str(high)}
+        ) < target:
+            raise ValueError(
+                "Target unreachable even at a 100% annual return; shorten "
+                "the horizon or lower the target"
+            )
+        for _ in range(80):
+            mid = (low + high) / Decimal("2")
+            if (
+                _projection_value_at(
+                    db,
+                    cfg,
+                    horizon,
+                    {"expected_annual_return": str(mid)},
+                )
+                < target
+            ):
+                low = mid
+            else:
+                high = mid
+        solved_return = high.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+        # ROUND_HALF_UP can round down to a quantum that undershoots the
+        # target; nudge up until the recomputed projection reaches it.
+        while (
+            _projection_value_at(
+                db, cfg, horizon, {"expected_annual_return": str(solved_return)}
+            )
+            < target
+        ):
+            solved_return += Decimal("0.0001")
+        achieved_value = _projection_value_at(
+            db, cfg, horizon, {"expected_annual_return": str(solved_return)}
+        )
+        detail = (
+            f"Reaching {target} in {horizon} month(s) needs about "
+            f"{_rate_percent(solved_return)}% annual return at the saved "
+            f"{saved_deposit} monthly deposit."
+        )
+    if payload.target_deposit is not None:
+        # Deposit solve: the companion target_value defines the goal.
+        if payload.target_value is None:
+            raise ValueError("Solving a deposit needs a target value to reach")
+        target = money(payload.target_value)
+        low = ZERO
+        high = Decimal("100000")
+        if (
+            _projection_value_at(
+                db, cfg, horizon, {"monthly_deposit": str(high)}
+            )
+            < target
+        ):
+            raise ValueError(
+                "Target unreachable even at a 100,000 monthly deposit; "
+                "shorten the horizon or lower the target"
+            )
+        for _ in range(80):
+            mid = (low + high) / Decimal("2")
+            if (
+                _projection_value_at(
+                    db,
+                    cfg,
+                    horizon,
+                    {"monthly_deposit": str(mid.quantize(CENT, rounding=ROUND_HALF_UP))},
+                )
+                < target
+            ):
+                low = mid
+            else:
+                high = mid
+        solved_deposit = high.quantize(CENT, rounding=ROUND_HALF_UP)
+        # ROUND_HALF_UP can round down to a cent that undershoots the
+        # target; nudge up until the recomputed projection reaches it.
+        while (
+            _projection_value_at(
+                db, cfg, horizon, {"monthly_deposit": str(solved_deposit)}
+            )
+            < target
+        ):
+            solved_deposit += CENT
+        achieved_value = _projection_value_at(
+            db, cfg, horizon, {"monthly_deposit": str(solved_deposit)}
+        )
+        detail = (
+            f"Reaching {target} in {horizon} month(s) needs about "
+            f"{solved_deposit} monthly deposit at the saved "
+            f"{_rate_percent(saved_return)}% annual return."
+        )
+    elif payload.target_return is not None:
+        # Return solve: find when the saved plan reaches the target value
+        # (capped at the 120-month horizon; no reachability guard — the
+        # solver simply reports the capped month when it cannot get there).
+        if payload.target_value is None:
+            raise ValueError("Solving a return needs a target value to reach")
+        target = money(payload.target_value)
+        achieved_value = _projection_value_at(db, cfg, horizon, {})
+        if achieved_value >= target:
+            months_to_goal = 0
+            month_label = _next_month_labels(1)[0]
+            detail = (
+                f"The saved plan already reaches {target} "
+                f"({achieved_value}) at the start of the horizon."
+            )
+        else:
+            low, high = 1, 120
+            for _ in range(40):
+                mid = (low + high) // 2
+                if (
+                    _projection_value_at(db, cfg, int(mid), {})
+                    < target
+                ):
+                    low = mid + 1
+                else:
+                    high = mid
+            months_to_goal = int(high)
+            month_label = _next_month_labels(months_to_goal)[-1]
+            detail = (
+                f"The saved plan reaches {target} after about "
+                f"{months_to_goal} month(s) ({month_label})."
+            )
+
+    return {
+        "assumptions": settings,
+        "starting_value": starting_value,
+        "solved_deposit": solved_deposit,
+        "solved_return": solved_return,
+        "months_to_goal": months_to_goal,
+        "month_label": month_label,
+        "achieved_value": achieved_value,
+        "detail": detail,
     }
 
 
