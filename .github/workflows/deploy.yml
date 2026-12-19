@@ -46,6 +46,10 @@ jobs:
       - name: Run tests
         run: python -m pytest tests/ -q
 
+      - name: Run frontend tests
+        working-directory: frontend
+        run: npm test
+
       - name: Verify Docker build
         run: docker build -t micro-allocator:ci .
 
