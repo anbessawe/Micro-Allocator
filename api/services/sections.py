@@ -39,6 +39,8 @@ from api.schemas import (
     PaymentForecastPoint,
     PaymentReportResponse,
     PaymentsSettings,
+    ScenarioOverlayRequest,
+    ScenarioOverlaySeries,
     SensitivityEntry,
     SensitivityRequest,
 )
@@ -1962,3 +1964,271 @@ def _signed_percent(value: Decimal) -> str:
         Decimal("0.1"), rounding=ROUND_HALF_UP
     )
     return f"{scaled:+}"
+
+
+# ---------------------------------------------------------------------------
+# Saved-scenario overlays
+# ---------------------------------------------------------------------------
+
+
+def _scenario_payload(record: Any) -> Dict[str, Any]:
+    """Parse a stored scenario payload (JSON text or dict)."""
+    raw = record.payload
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError("Stored scenario payload is not valid JSON") from exc
+    else:
+        parsed = raw
+    if not isinstance(parsed, dict):
+        raise ValueError("Stored scenario payload must be a JSON object")
+    return parsed
+
+
+def _replay_investments_overlay(
+    db: Session,
+    cfg: Mapping[str, Any],
+    scenario: Dict[str, Any],
+    count: int,
+) -> List[Decimal]:
+    """Replay a saved investments scenario; returns the plotted values."""
+    overrides: Dict[str, Any] = {}
+    for field in (
+        "expected_annual_return",
+        "monthly_deposit",
+        "tax_rate",
+        "dividend_yield",
+        "dividend_tax_rate",
+    ):
+        value = scenario.get(field)
+        if value is not None:
+            overrides[field] = str(value)
+    if scenario.get("return_convention") in ("nominal", "effective"):
+        overrides["return_convention"] = scenario["return_convention"]
+    if scenario.get("contribution_months") is not None:
+        overrides["contribution_months"] = int(scenario["contribution_months"])
+    result = investment_forecast(db, cfg, months=count, overrides=overrides)
+    return [
+        money(parse_decimal(point.projected_value)) for point in result["points"]
+    ]
+
+
+def _replay_flow_overlay(
+    db: Session,
+    section: str,
+    scenario: Dict[str, Any],
+    count: int,
+) -> List[Decimal]:
+    """Replay a saved income/payment scenario; returns the plotted values."""
+    overrides: Dict[str, Any] = {}
+    rate_field = (
+        "monthly_growth_percent"
+        if section == "incomes"
+        else "monthly_inflation_percent"
+    )
+    if scenario.get(rate_field) is not None:
+        overrides[rate_field] = str(scenario[rate_field])
+    if scenario.get("recurring_monthly_income") is not None:
+        overrides["recurring_monthly_income"] = str(
+            scenario["recurring_monthly_income"]
+        )
+    if scenario.get("recurring_monthly_payments") is not None:
+        overrides["recurring_monthly_payments"] = str(
+            scenario["recurring_monthly_payments"]
+        )
+    monthly_amounts: Optional[Dict[str, Decimal]] = None
+    amounts = scenario.get("monthly_amounts")
+    if isinstance(amounts, dict) and amounts:
+        monthly_amounts = {
+            str(key): money(parse_decimal(value, field=f"monthly_amounts.{key}"))
+            for key, value in amounts.items()
+        }
+    entries = None
+    schedules = scenario.get("schedules")
+    if isinstance(schedules, list) and schedules:
+        entries = []
+        for row in schedules:
+            if not isinstance(row, dict):
+                continue
+            amount = row.get("amount")
+            start = row.get("start_date")
+            if amount is None or start is None:
+                continue
+            entries.append(
+                _ScenarioScheduleRow(
+                    amount=str(amount),
+                    start_date=str(start),
+                    duration_months=int(row.get("duration_months") or 0),
+                    cadence=str(row.get("cadence") or "monthly"),
+                )
+            )
+    if section == "incomes":
+        result = income_forecast(
+            db,
+            months=count,
+            overrides=overrides,
+            scenario_entries=entries,
+            monthly_amounts=monthly_amounts,
+        )
+        return [
+            money(parse_decimal(point.projected_income))
+            for point in result["points"]
+        ]
+    result = payment_forecast(
+        db,
+        months=count,
+        overrides=overrides,
+        scenario_entries=entries,
+        monthly_amounts=monthly_amounts,
+    )
+    return [
+        money(parse_decimal(point.projected_payments))
+        for point in result["points"]
+    ]
+
+
+class _ScenarioScheduleRow:
+    """Duck-typed recurring schedule row for ``_schedule_values``."""
+
+    def __init__(
+        self,
+        amount: str,
+        start_date: str,
+        duration_months: int,
+        cadence: str,
+    ) -> None:
+        self.amount = amount
+        self.start_date = date.fromisoformat(start_date)
+        self.duration_months = duration_months
+        self.cadence = cadence
+
+
+def _replay_overall_overlay(
+    db: Session,
+    cfg: Mapping[str, Any],
+    scenario: Dict[str, Any],
+    count: int,
+) -> List[Decimal]:
+    """Replay a saved overall scenario; returns the net-worth values."""
+    income_amounts: Optional[Dict[str, Decimal]] = None
+    payment_amounts: Optional[Dict[str, Decimal]] = None
+    income = scenario.get("income_amounts")
+    if isinstance(income, dict) and income:
+        income_amounts = {
+            str(key): money(parse_decimal(value, field=f"income_amounts.{key}"))
+            for key, value in income.items()
+        }
+    payments = scenario.get("payment_amounts")
+    if isinstance(payments, dict) and payments:
+        payment_amounts = {
+            str(key): money(parse_decimal(value, field=f"payment_amounts.{key}"))
+            for key, value in payments.items()
+        }
+    result = overall_scenario(
+        db, cfg, months=count, income_amounts=income_amounts,
+        payment_amounts=payment_amounts,
+    )
+    curve = next(
+        (item for item in result["scenarios"] if item.key == "scenario"),
+        None,
+    )
+    if curve is None:
+        curve = result["scenarios"][0]
+    return [money(parse_decimal(point.value)) for point in curve.points]
+
+
+def scenario_overlays(
+    db: Session,
+    cfg: Mapping[str, Any],
+    payload: ScenarioOverlayRequest,
+) -> Dict[str, Any]:
+    """
+    Replay selected saved scenarios as overlay curves for the chart.
+
+    Each overlay replays its stored payload through the section's forecast
+    machinery at the saved horizon (or the ``months`` override) and reports
+    the value at the horizon plus the delta versus the saved plan, so the UI
+    can render the curve with a ``+$4,210 at 36 mo vs saved`` readout.
+    """
+    from api.services import scenarios as scenarios_service
+
+    settings: OverallSettings = get_section_settings(db, "overall")
+    count = payload.months if payload.months is not None else int(settings.forecast_months)
+    if count < 1 or count > 120:
+        raise ValueError("Forecast months must be between 1 and 120")
+
+    # Baseline curve for the delta readout.
+    if payload.section == "investments":
+        baseline_result = investment_forecast(db, cfg, months=count)
+        baseline_values = [
+            money(parse_decimal(point.projected_value))
+            for point in baseline_result["points"]
+        ]
+    elif payload.section == "incomes":
+        baseline_result = income_forecast(db, months=count)
+        baseline_values = [
+            money(parse_decimal(point.projected_income))
+            for point in baseline_result["points"]
+        ]
+    elif payload.section == "payments":
+        baseline_result = payment_forecast(db, months=count)
+        baseline_values = [
+            money(parse_decimal(point.projected_payments))
+            for point in baseline_result["points"]
+        ]
+    else:
+        baseline_result = overall_forecast(db, cfg, months=count)
+        baseline_values = [
+            money(parse_decimal(point.projected_net_worth))
+            for point in baseline_result["points"]
+        ]
+    baseline_value = baseline_values[-1] if baseline_values else ZERO
+
+    overlays: List[ScenarioOverlaySeries] = []
+    for scenario_id in payload.ids:
+        record = scenarios_service.get_scenario(db, scenario_id)
+        if record is None:
+            raise ValueError(f"Scenario {scenario_id} not found")
+        if record.section != payload.section:
+            raise ValueError(
+                f"Scenario {scenario_id} belongs to {record.section}, not {payload.section}"
+            )
+        stored = _scenario_payload(record)
+        body = stored.get("scenario")
+        if not isinstance(body, dict):
+            raise ValueError(f"Scenario {scenario_id} payload is malformed")
+
+        if payload.section == "investments":
+            values = _replay_investments_overlay(db, cfg, body, count)
+        elif payload.section in ("incomes", "payments"):
+            values = _replay_flow_overlay(db, payload.section, body, count)
+        else:
+            values = _replay_overall_overlay(db, cfg, body, count)
+
+        if not values:
+            raise ValueError(f"Scenario {scenario_id} produced no projection")
+        scenario_value = values[-1]
+        labels = _next_month_labels(len(values))
+        overlays.append(
+            ScenarioOverlaySeries(
+                id=record.id,
+                name=record.name,
+                key=f"scenario-{record.id}",
+                label=record.name,
+                points=[
+                    ForecastScenarioPoint(month=label, value=value)
+                    for label, value in zip(labels, values)
+                ],
+                baseline_value=baseline_value,
+                scenario_value=scenario_value,
+                delta_at_horizon=money(scenario_value - baseline_value),
+            )
+        )
+
+    return {
+        "section": payload.section,
+        "horizon_months": count,
+        "baseline_value": baseline_value,
+        "overlays": overlays,
+    }

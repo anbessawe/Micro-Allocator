@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Info, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
 
@@ -25,7 +25,12 @@ import {
   safeErrorMessage,
 } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
-import { toScenarioControls, useNamedScenarios } from "@/lib/scenarios";
+import {
+  overlayCurves,
+  toScenarioControls,
+  useNamedScenarios,
+  useScenarioOverlays,
+} from "@/lib/scenarios";
 import type {
   ForecastScenarioSeries,
   IncomeForecast,
@@ -176,11 +181,6 @@ function IncomesForecastContent({
     },
   });
 
-  const scenarioControls = toScenarioControls(named, () => ({
-    ...scenario,
-    schedules: scenario.schedules.map((row) => ({ ...row })),
-  }));
-
   useEffect(() => {
     setScenario(incomeScenarioFrom(savedSettings, savedEntries));
   }, [savedSettings, savedEntries]);
@@ -238,6 +238,26 @@ function IncomesForecastContent({
       savedSettings.forecast_months,
     ),
     120,
+  );
+
+  // Saved-scenario overlays: replay toggled scenarios and plot them as
+  // extra chart curves with a delta-at-horizon readout.
+  const savedOverlays = useScenarioOverlays({
+    section: "incomes",
+    months: maxHorizon,
+  });
+  const savedOverlayCurves = useMemo(
+    () => overlayCurves(savedOverlays.overlays),
+    [savedOverlays],
+  );
+
+  const scenarioControls = toScenarioControls(
+    named,
+    () => ({
+      ...scenario,
+      schedules: scenario.schedules.map((row) => ({ ...row })),
+    }),
+    savedOverlays,
   );
 
   async function saveAssumptions() {
@@ -431,6 +451,7 @@ function IncomesForecastContent({
         }
         valueLabel="income"
         baseline={savedCurve}
+        overlays={savedOverlayCurves}
         buildWhatIf={buildWhatIf}
         onSave={() => void saveAssumptions()}
         saveBusy={saveBusy}

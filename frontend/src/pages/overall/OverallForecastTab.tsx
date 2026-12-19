@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ColDef } from "ag-grid-community";
 import { BarChart3, RefreshCw, TrendingUp } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
-import { ForecastPlaygroundCard } from "@/components/charts/ForecastPlaygroundCard";
+import {
+  ForecastPlaygroundCard,
+  type OverlayCurve,
+} from "@/components/charts/ForecastPlaygroundCard";
 import { StatCard } from "@/components/common/StatCard";
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { Field } from "@/components/forms/Field";
@@ -32,8 +35,10 @@ import {
 } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import {
+  overlayCurves,
   toScenarioControls,
   useNamedScenarios,
+  useScenarioOverlays,
   type ScenarioControls,
 } from "@/lib/scenarios";
 import { cn } from "@/lib/utils";
@@ -155,9 +160,31 @@ export function OverallForecastTab() {
     },
   });
 
-  const scenarioControls = toScenarioControls(named, () => ({
-    months: monthsDraft,
-  }));
+  // Saved-scenario overlays: replay toggled scenarios and plot them as
+  // extra chart curves with a delta-at-horizon readout. The horizon follows
+  // the applied months draft when valid, otherwise the saved plan.
+  const overlayHorizon = useMemo(() => {
+    const parsed = Number.parseInt(monthsDraft, 10);
+    if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 120) return parsed;
+    return forecast.data?.assumptions.forecast_months ?? 12;
+  }, [monthsDraft, forecast.data]);
+
+  const savedOverlays = useScenarioOverlays({
+    section: "overall",
+    months: overlayHorizon,
+  });
+  const savedOverlayCurves = useMemo(
+    () => overlayCurves(savedOverlays.overlays),
+    [savedOverlays],
+  );
+
+  const scenarioControls = toScenarioControls(
+    named,
+    () => ({
+      months: monthsDraft,
+    }),
+    savedOverlays,
+  );
 
   useEffect(() => {
     if (forecast.data) {
@@ -363,6 +390,7 @@ export function OverallForecastTab() {
             onApplyMonths={applyMonths}
             applying={forecast.loading}
             scenarios={scenarioControls}
+            overlays={savedOverlayCurves}
             deflateRatePercent={
               payments.data?.monthly_inflation_percent ?? "0.00"
             }
@@ -517,6 +545,7 @@ function OverallPlaygroundCard({
   onApplyMonths,
   applying,
   scenarios,
+  overlays = [],
   deflateRatePercent,
   table,
 }: {
@@ -526,6 +555,8 @@ function OverallPlaygroundCard({
   onApplyMonths: () => void;
   applying: boolean;
   scenarios: ScenarioControls;
+  /** Saved-scenario overlay curves (replayed named scenarios). */
+  overlays?: OverlayCurve[];
   /** Monthly payment inflation percent used by the today's-dollars toggle. */
   deflateRatePercent: string;
   table: React.ReactNode;
@@ -609,6 +640,7 @@ function OverallPlaygroundCard({
       }
       valueLabel="net worth"
       baseline={savedCurve}
+      overlays={overlays}
       buildWhatIf={buildWhatIf}
       maxHorizon={horizon}
       scenarios={scenarios}

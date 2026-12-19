@@ -36,7 +36,12 @@ import {
   safeErrorMessage,
 } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
-import { toScenarioControls, useNamedScenarios } from "@/lib/scenarios";
+import {
+  overlayCurves,
+  toScenarioControls,
+  useNamedScenarios,
+  useScenarioOverlays,
+} from "@/lib/scenarios";
 import type {
   ForecastScenarioSeries,
   ForecastScenarios,
@@ -215,8 +220,6 @@ function InvestmentsForecastContent({
     },
   });
 
-  const scenarioControls = toScenarioControls(named, () => ({ ...scenario }));
-
   useEffect(() => {
     setScenario(scenarioFromSettings(savedSettings));
   }, [savedSettings]);
@@ -334,6 +337,23 @@ function InvestmentsForecastContent({
     120,
   );
 
+  // Saved-scenario overlays: replay toggled scenarios through the goal
+  // endpoint and plot them as extra chart curves with a delta readout.
+  const savedOverlays = useScenarioOverlays({
+    section: "investments",
+    months: maxHorizon,
+  });
+  const savedOverlayCurves = useMemo(
+    () => overlayCurves(savedOverlays.overlays ?? []),
+    [savedOverlays],
+  );
+
+  const scenarioControls = toScenarioControls(
+    named,
+    () => ({ ...scenario }),
+    savedOverlays,
+  );
+
   const savedCurve: ForecastScenarioSeries | null = forecast
     ? {
         key: "saved",
@@ -350,8 +370,8 @@ function InvestmentsForecastContent({
   // on the single playground chart instead of a separate card.
   const scenarioOverlays = useMemo(() => {
     const data = scenarios.data;
-    if (!data) return [];
-    return data.scenarios
+    if (!data) return savedOverlayCurves;
+    const spread = data.scenarios
       .filter((item) => item.key !== "current")
       .map((item) => ({
         key: item.key,
@@ -359,7 +379,8 @@ function InvestmentsForecastContent({
         note: `${(Number(item.expected_annual_return) * 100).toFixed(1)}%/yr`,
         points: item.points,
       }));
-  }, [scenarios.data]);
+    return [...spread, ...savedOverlayCurves];
+  }, [scenarios.data, savedOverlayCurves]);
 
   async function buildWhatIf(): Promise<ForecastScenarioSeries[]> {
     if (!forecast) return [];

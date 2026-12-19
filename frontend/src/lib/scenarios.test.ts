@@ -135,3 +135,46 @@ describe("toScenarioControls", () => {
     );
   });
 });
+
+describe("toScenarioControls overlays", () => {
+  it("forwards the overlay wiring when provided", () => {
+    const controller: NamedScenariosController = {
+      items: [],
+      loading: false,
+      error: null,
+      busy: false,
+      activeId: null,
+      appliedToken: 0,
+      appliedLevers: null,
+      saveScenario: vi.fn().mockResolvedValue(true),
+      applySaved: vi.fn(),
+      deleteSaved: vi.fn(),
+      reload: vi.fn(),
+    };
+    const overlays = {
+      overlayKeys: [7],
+      onToggleOverlay: vi.fn(),
+      readouts: { "scenario-7": "+$4,210.00" },
+      overlays: [],
+    };
+    const controls = toScenarioControls(controller, () => ({ months: "12" }), overlays);
+    expect(controls.overlays).toBe(overlays);
+  });
+
+  it("leaves overlays undefined when not provided", () => {
+    const controller: NamedScenariosController = {
+      items: [],
+      loading: false,
+      error: null,
+      busy: false,
+      activeId: null,
+      appliedToken: 0,
+      appliedLevers: null,
+      saveScenario: vi.fn().mockResolvedValue(true),
+      applySaved: vi.fn(),
+      deleteSaved: vi.fn(),
+      reload: vi.fn(),
+    };
+    expect(toScenarioControls(controller, () => ({})).overlays).toBeUndefined();
+  });
+});

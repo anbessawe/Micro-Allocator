@@ -1,9 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { api } from "@/lib/api";
-import { safeErrorMessage } from "@/lib/format";
+import { formatSignedMoney, safeErrorMessage } from "@/lib/format";
+import type { OverlayCurve } from "@/components/charts/ForecastPlaygroundCard";
+import type {
+  ScenarioOverlaySeries,
+  ScenarioOverlays,
+} from "@/types";
 
 /** Sections whose forecast playgrounds can save named scenarios. */
 export type ScenarioSection = "investments" | "incomes" | "payments" | "overall";
@@ -156,6 +161,24 @@ export interface ScenarioControls {
   onApply: (scenario: NamedScenario) => void;
   onDelete: (scenario: NamedScenario) => Promise<void>;
   onReload: () => void;
+  /**
+   * Saved-scenario overlay wiring (Phase C #10). When present, the scenario
+   * bar renders a per-scenario overlay toggle and the card plots the
+   * replayed curve with a delta-at-horizon readout.
+   */
+  overlays?: ScenarioOverlayControls;
+}
+
+/** Overlay wiring the playground card uses to replay saved scenarios. */
+export interface ScenarioOverlayControls {
+  /** Ids currently toggled on as chart overlays. */
+  overlayKeys: number[];
+  /** Toggle one scenario on/off as an overlay. */
+  onToggleOverlay: (scenario: NamedScenario) => void;
+  /** Delta-at-horizon readouts keyed by ``scenario-<id>``. */
+  readouts: Record<string, string>;
+  /** The replayed overlay curves (from ``/api/scenario-overlays``). */
+  overlays: ScenarioOverlaySeries[];
 }
 
 /**
@@ -166,6 +189,7 @@ export interface ScenarioControls {
 export function toScenarioControls(
   controller: NamedScenariosController,
   getScenario: () => Record<string, unknown>,
+  overlays?: ScenarioOverlayControls,
 ): ScenarioControls {
   return {
     items: controller.items,
@@ -180,7 +204,85 @@ export function toScenarioControls(
     onApply: controller.applySaved,
     onDelete: controller.deleteSaved,
     onReload: controller.reload,
+    overlays,
   };
+}
+
+/**
+ * Saved-scenario overlay state for one section (Phase C #10).
+ *
+ * Toggling a scenario replays its stored payload through
+ * ``POST /api/scenario-overlays`` and returns the overlay curves plus the
+ * delta-at-horizon readouts the playground card renders. Deterministic:
+ * the same toggled ids and horizon always produce the same curves.
+ */
+export function useScenarioOverlays({
+  section,
+  months,
+}: {
+  section: ScenarioSection;
+  /** Horizon for the replay; the backend defaults to the saved plan. */
+  months: number;
+}): ScenarioOverlayControls {
+  const [overlayKeys, setOverlayKeys] = useState<number[]>([]);
+  const [curves, setCurves] = useState<ScenarioOverlaySeries[]>([]);
+
+  const toggle = useCallback(
+    (scenario: NamedScenario) => {
+      setOverlayKeys((prev) => {
+        const next = prev.includes(scenario.id)
+          ? prev.filter((id) => id !== scenario.id)
+          : [...prev, scenario.id];
+        return next;
+      });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (overlayKeys.length === 0) {
+      setCurves([]);
+      return;
+    }
+    let cancelled = false;
+    api
+      .post<ScenarioOverlays>("/api/scenario-overlays", {
+        section,
+        ids: overlayKeys,
+        months,
+      })
+      .then((result) => {
+        if (!cancelled) setCurves(result.overlays);
+      })
+      .catch(() => {
+        if (!cancelled) setCurves([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [section, months, overlayKeys]);
+
+  const readouts = useMemo(() => {
+    const result: Record<string, string> = {};
+    for (const curve of curves) {
+      result[curve.key] = formatSignedMoney(curve.delta_at_horizon);
+    }
+    return result;
+  }, [curves]);
+
+  return { overlayKeys, onToggleOverlay: toggle, readouts, overlays: curves };
+}
+
+/** Overlay curves from the hook, mapped onto the card's overlay API. */
+export function overlayCurves(
+  curves: ScenarioOverlaySeries[],
+): OverlayCurve[] {
+  return curves.map((curve) => ({
+    key: curve.key,
+    label: curve.name,
+    note: formatSignedMoney(curve.delta_at_horizon),
+    points: curve.points,
+  }));
 }
 
 /**

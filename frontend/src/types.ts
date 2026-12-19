@@ -328,6 +328,32 @@ export interface ForecastScenarios {
   scenarios: ForecastScenarioSeries[];
 }
 
+/* --------------------------- Scenario overlays ---------------------------- */
+
+export interface ScenarioOverlayRequest {
+  section: "investments" | "incomes" | "payments" | "overall";
+  ids: number[];
+  months?: number;
+}
+
+export interface ScenarioOverlaySeries {
+  id: number;
+  name: string;
+  key: string;
+  label: string;
+  points: ForecastScenarioPoint[];
+  baseline_value: string;
+  scenario_value: string;
+  delta_at_horizon: string;
+}
+
+export interface ScenarioOverlays {
+  section: string;
+  horizon_months: number;
+  baseline_value: string;
+  overlays: ScenarioOverlaySeries[];
+}
+
 export type BaselineMethod = "mean" | "median";
 
 /** Rolling per-category monthly baselines that seed the lever sliders. */

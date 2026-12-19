@@ -1226,6 +1226,93 @@ def test_sections_end_to_end(client: TestClient) -> None:
     )
     assert bad.status_code == 422, bad.text
 
+    # --- Saved-scenario overlays: replay stored payloads as curves --------
+    saved_over = client.post(
+        "/api/scenarios",
+        json={
+            "section": "overall",
+            "name": "Bigger salary",
+            "payload": {
+                "version": 1,
+                "section": "overall",
+                "scenario": {
+                    "income_amounts": {"Salary": "6000.00"},
+                    "payment_amounts": {"Mortgage": "500.00"},
+                },
+                "levers": {},
+            },
+        },
+    )
+    assert saved_over.status_code == 201, saved_over.text
+    over_id = saved_over.json()["id"]
+
+    overlays = client.post(
+        "/api/scenario-overlays",
+        json={"section": "overall", "ids": [over_id], "months": 2},
+    )
+    assert overlays.status_code == 200, overlays.text
+    overlay_data = overlays.json()
+    assert overlay_data["section"] == "overall"
+    assert overlay_data["horizon_months"] == 2
+    assert len(overlay_data["overlays"]) == 1
+    overlay = overlay_data["overlays"][0]
+    assert overlay["id"] == over_id
+    assert overlay["name"] == "Bigger salary"
+    assert overlay["key"] == f"scenario-{over_id}"
+    assert len(overlay["points"]) == 2
+    assert set(overlay["points"][0]) == {"month", "value"}
+    # The overlay replays the same levers as the direct scenario call, so
+    # its curve matches the what-if curve and ends above the saved plan.
+    assert Decimal(overlay["scenario_value"]) > Decimal(
+        overlay["baseline_value"]
+    )
+    assert Decimal(overlay["delta_at_horizon"]) == (
+        Decimal(overlay["scenario_value"]) - Decimal(overlay["baseline_value"])
+    )
+
+    # An unknown scenario id is a 400, and a cross-section id is a 400.
+    missing_overlay = client.post(
+        "/api/scenario-overlays", json={"section": "overall", "ids": [999]}
+    )
+    assert missing_overlay.status_code == 400, missing_overlay.text
+    cross = client.post(
+        "/api/scenarios",
+        json={
+            "section": "investments",
+            "name": "Return bump",
+            "payload": {
+                "version": 1,
+                "section": "investments",
+                "scenario": {"expected_annual_return": "0.15"},
+                "levers": {},
+            },
+        },
+    )
+    assert cross.status_code == 201, cross.text
+    cross_id = cross.json()["id"]
+    wrong_section = client.post(
+        "/api/scenario-overlays",
+        json={"section": "overall", "ids": [cross_id]},
+    )
+    assert wrong_section.status_code == 400, wrong_section.text
+
+    # An investments overlay replays the return override.
+    inv_overlay = client.post(
+        "/api/scenario-overlays",
+        json={"section": "investments", "ids": [cross_id], "months": 6},
+    )
+    assert inv_overlay.status_code == 200, inv_overlay.text
+    inv_data = inv_overlay.json()
+    assert inv_data["horizon_months"] == 6
+    assert len(inv_data["overlays"]) == 1
+    assert Decimal(inv_data["overlays"][0]["delta_at_horizon"]) > Decimal("0")
+
+    # An empty id list is rejected at validation.
+    empty_overlay = client.post(
+        "/api/scenario-overlays", json={"section": "overall", "ids": []}
+    )
+    assert empty_overlay.status_code == 422, empty_overlay.text
+
     off_response = client.put("/api/trading-mode", json={"mode": "off"})
     assert off_response.status_code == 200, off_response.text
     assert off_response.json() == {"mode": "off", "ledger_reset": True}

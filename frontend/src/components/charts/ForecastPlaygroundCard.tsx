@@ -624,6 +624,18 @@ export function ForecastPlaygroundCard({
             onApply={scenarios.onApply}
             onDelete={scenarios.onDelete}
             onReload={scenarios.onReload}
+            overlayKeys={
+              scenarios.overlays
+                ? scenarios.overlays.overlayKeys.map((id) => `scenario-${id}`)
+                : []
+            }
+            onToggleOverlay={
+              scenarios.overlays
+                ? (scenario) =>
+                    scenarios.overlays?.onToggleOverlay(scenario)
+                : undefined
+            }
+            overlayReadouts={scenarios.overlays?.readouts ?? {}}
           />
         ) : null}
 

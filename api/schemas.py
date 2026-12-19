@@ -1492,3 +1492,34 @@ class NamedScenarioResponse(BaseModel):
         if isinstance(value, dict):
             return value
         raise ValueError("Stored scenario payload must be a JSON object")
+
+
+class ScenarioOverlayRequest(BaseModel):
+    """Replay selected saved scenarios as chart overlay curves."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    section: Literal["investments", "incomes", "payments", "overall"]
+    # Scenario ids to replay; each must belong to the section.
+    ids: List[int] = Field(min_length=1, max_length=10)
+    months: Optional[int] = Field(default=None, ge=1, le=120)
+
+
+class ScenarioOverlaySeries(BaseModel):
+    """One replayed saved scenario curve with a delta-at-horizon readout."""
+
+    id: int
+    name: str
+    key: str
+    label: str
+    points: List[ForecastScenarioPoint]
+    baseline_value: Decimal
+    scenario_value: Decimal
+    delta_at_horizon: Decimal
+
+
+class ScenarioOverlayResponse(BaseModel):
+    section: str
+    horizon_months: int
+    baseline_value: Decimal
+    overlays: List[ScenarioOverlaySeries]

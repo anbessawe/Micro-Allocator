@@ -90,7 +90,13 @@ Notes:
   `payments`, `overall`). Applying a saved scenario restores the scenario state
   and lever overrides and pins `?scenario=<id>` in the URL so the view is
   shareable and reload-safe. "Save assumptions" shows a baseline → what-if
-  delta confirmation before persisting.
+  delta confirmation before persisting. `POST /api/scenario-overlays` replays
+  up to 10 saved scenarios for one section as chart overlay curves: each
+  payload is re-run through the section's forecast machinery at the saved
+  horizon (or a `months` override) and the response carries the curve plus
+  the baseline value, the scenario value and the delta at horizon. The
+  ScenarioBar renders a per-scenario overlay toggle with the delta tooltip,
+  and all four forecast tabs plot the toggled scenarios on the single chart.
 
 ## Section assumptions and formulas
 
@@ -396,6 +402,8 @@ cd frontend && npm test && npm run build
 - `GET /api/investments/tax`, `GET /api/investments/tax/export.csv`
 - `GET /api/scenarios`, `POST /api/scenarios`,
   `PUT|DELETE /api/scenarios/{id}`
+- `POST /api/scenario-overlays` (replay saved scenarios as chart curves
+  with a delta-at-horizon readout)
 - `GET /api/{incomes,payments,overall}/category-baselines`
   (`method=mean|median`, `exclude_outliers=true|false`)
 - `GET /api/overall/report|forecast|settings`, `PUT /api/overall/settings`

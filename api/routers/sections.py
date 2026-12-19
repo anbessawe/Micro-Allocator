@@ -36,6 +36,8 @@ from api.schemas import (
     PaymentReportResponse,
     PaymentsSettings,
     ProvenanceResponse,
+    ScenarioOverlayRequest,
+    ScenarioOverlayResponse,
     SensitivityRequest,
     SensitivityResponse,
     IncomesSettings,
@@ -167,6 +169,27 @@ def overall_forecast_export_csv(
             "Content-Disposition": 'attachment; filename="micro-allocator-forecast.csv"'
         },
     )
+
+
+@router.post("/scenario-overlays", response_model=ScenarioOverlayResponse)
+def scenario_overlays(
+    payload: ScenarioOverlayRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> ScenarioOverlayResponse:
+    """
+    Replay selected saved scenarios as overlay curves with a delta-at-
+    horizon readout versus the saved plan.
+    """
+    try:
+        data = sections_service.scenario_overlays(
+            db, _runtime_config(db), payload
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return ScenarioOverlayResponse.model_validate(data)
 
 
 @router.get("/overall/forecast/provenance", response_model=ProvenanceResponse)

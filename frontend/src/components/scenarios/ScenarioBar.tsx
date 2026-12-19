@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { BookmarkPlus, Trash2 } from "lucide-react";
+import { BookmarkPlus, Layers, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -22,6 +22,15 @@ export interface ScenarioBarProps {
   onApply: (scenario: NamedScenario) => void;
   onDelete: (scenario: NamedScenario) => Promise<void>;
   onReload: () => void;
+  /**
+   * Overlay toggles: when provided, each scenario chip gets a secondary
+   * button that toggles the scenario as a chart overlay (the card fetches
+   * and plots the replayed curve). The readout shows the delta at horizon.
+   */
+  overlayKeys?: string[];
+  onToggleOverlay?: (scenario: NamedScenario) => void;
+  /** Delta-at-horizon readout per overlay key, e.g. "+$4,210". */
+  overlayReadouts?: Record<string, string>;
 }
 
 /**
@@ -40,6 +49,9 @@ export function ScenarioBar({
   onApply,
   onDelete,
   onReload,
+  overlayKeys = [],
+  onToggleOverlay,
+  overlayReadouts = {},
 }: ScenarioBarProps) {
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
@@ -134,6 +146,11 @@ export function ScenarioBar({
           {items.map((scenario) => {
             const active = scenario.id === activeId;
             const confirmingDelete = deleteTarget === scenario.id;
+            const overlayKey = `scenario-${scenario.id}`;
+            const overlaid = onToggleOverlay
+              ? overlayKeys.includes(overlayKey)
+              : false;
+            const readout = overlayReadouts[overlayKey];
             return (
               <li key={scenario.id} className="flex items-center">
                 <Button
@@ -148,6 +165,29 @@ export function ScenarioBar({
                 >
                   {scenario.name}
                 </Button>
+                {onToggleOverlay ? (
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant={overlaid ? "default" : "outline"}
+                    className={cn("size-8 rounded-none border-l-0")}
+                    aria-pressed={overlaid}
+                    aria-label={
+                      overlaid
+                        ? `Remove ${scenario.name} from the chart`
+                        : `Overlay ${scenario.name} on the chart`
+                    }
+                    title={
+                      readout
+                        ? `${scenario.name}: ${readout} at horizon vs saved`
+                        : "Toggle this scenario as a chart overlay"
+                    }
+                    disabled={busy}
+                    onClick={() => onToggleOverlay(scenario)}
+                  >
+                    <Layers className="size-3.5" />
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
                   size="icon"
