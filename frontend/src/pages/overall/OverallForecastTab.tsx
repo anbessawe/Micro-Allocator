@@ -1,0 +1,360 @@
+import { useEffect, useState } from "react";
+import type { ColDef } from "ag-grid-community";
+import { RefreshCw, TrendingUp } from "lucide-react";
+import { Link } from "react-router-dom";
+
+import { ForecastPlaygroundCard } from "@/components/charts/ForecastPlaygroundCard";
+import { StatCard } from "@/components/common/StatCard";
+import { ErrorState, LoadingState } from "@/components/common/States";
+import { Field } from "@/components/forms/Field";
+import { DataGrid } from "@/components/grid/DataGrid";
+import { moneyFormatter } from "@/components/grid/renderers";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { api } from "@/lib/api";
+import { formatMoney, formatPercent, isIntegerInRange } from "@/lib/format";
+import { useAsyncData } from "@/lib/hooks";
+import { cn } from "@/lib/utils";
+import type {
+  ForecastScenarioSeries,
+  OverallForecast,
+  OverallForecastPoint,
+  OverallScenario,
+} from "@/types";
+
+const forecastColumns: ColDef<OverallForecastPoint>[] = [
+  { field: "month", headerName: "Month", maxWidth: 120 },
+  {
+    field: "projected_income",
+    headerName: "Projected income",
+    valueFormatter: moneyFormatter,
+  },
+  {
+    field: "projected_payments",
+    headerName: "Projected payments",
+    valueFormatter: moneyFormatter,
+  },
+  {
+    field: "projected_net_cash_flow",
+    headerName: "Monthly net cash flow",
+    valueFormatter: moneyFormatter,
+  },
+  {
+    field: "cumulative_net_cash_flow",
+    headerName: "Cumulative net cash flow",
+    valueFormatter: moneyFormatter,
+  },
+  {
+    field: "projected_investment_value",
+    headerName: "Investment value",
+    valueFormatter: moneyFormatter,
+  },
+  {
+    field: "projected_tax_escrow",
+    headerName: "Tax escrow",
+    valueFormatter: moneyFormatter,
+  },
+  {
+    field: "projected_net_worth",
+    headerName: "Projected net position",
+    valueFormatter: moneyFormatter,
+  },
+];
+
+export function OverallForecastTab() {
+  const [monthsDraft, setMonthsDraft] = useState("");
+  const [appliedMonths, setAppliedMonths] = useState<number | null>(null);
+  const [inputError, setInputError] = useState<string | null>(null);
+  const forecast = useAsyncData(
+    () =>
+      api.get<OverallForecast>(
+        appliedMonths
+          ? `/api/overall/forecast?months=${appliedMonths}`
+          : "/api/overall/forecast",
+      ),
+    [appliedMonths],
+  );
+
+  useEffect(() => {
+    if (forecast.data) {
+      setMonthsDraft(String(forecast.data.assumptions.forecast_months));
+    }
+  }, [forecast.data]);
+
+  function applyMonths() {
+    if (!isIntegerInRange(monthsDraft, 1, 120)) {
+      setInputError("Horizon must be a whole number of months between 1 and 120.");
+      return;
+    }
+    setInputError(null);
+    const parsed = Number.parseInt(monthsDraft, 10);
+    if (parsed === appliedMonths || (appliedMonths === null && parsed === forecast.data?.assumptions.forecast_months)) {
+      forecast.reload();
+    } else {
+      setAppliedMonths(parsed);
+    }
+  }
+
+  const data = forecast.data;
+
+  return (
+    <div className="space-y-6">
+      <Alert>
+        <TrendingUp className="size-4" />
+        <AlertTitle>Projection — deterministic estimate</AlertTitle>
+        <AlertDescription>
+          This combined projection chains the Incomes, Payments and Investments
+          projections using each section&apos;s saved settings. It is not a
+          guarantee. Open a section&apos;s forecast tab to test temporary what-if
+          overrides.
+        </AlertDescription>
+      </Alert>
+
+      <Card>
+        <CardHeader className="flex-row flex-wrap items-end justify-between gap-3">
+          <div>
+            <CardTitle>Projection horizon</CardTitle>
+            <CardDescription>
+              Override how many future months to project without saving.
+            </CardDescription>
+          </div>
+          <div className="flex items-end gap-2">
+            <Field label="Months" htmlFor="overall-months">
+              <Input
+                id="overall-months"
+                inputMode="numeric"
+                className="w-28"
+                value={monthsDraft}
+                onChange={(event) => setMonthsDraft(event.target.value)}
+              />
+            </Field>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={applyMonths}
+              disabled={forecast.loading}
+            >
+              Apply
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={forecast.reload}
+              disabled={forecast.loading}
+            >
+              <RefreshCw
+                className={cn("size-3.5", forecast.loading && "animate-spin")}
+              />
+              Refresh
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {inputError && (
+            <Alert variant="destructive">
+              <AlertTitle>Check horizon</AlertTitle>
+              <AlertDescription>{inputError}</AlertDescription>
+            </Alert>
+          )}
+          {data && (
+            <div className="flex flex-wrap gap-2 text-sm">
+              <Badge variant="outline">
+                Savings target {formatPercent(data.assumptions.savings_target_percent)}
+              </Badge>
+              <Badge variant="outline">
+                Horizon {data.assumptions.forecast_months} months
+              </Badge>
+              <Button size="sm" variant="outline" asChild>
+                <Link to="/incomes/forecast">Income assumptions</Link>
+              </Button>
+              <Button size="sm" variant="outline" asChild>
+                <Link to="/payments/forecast">Payment assumptions</Link>
+              </Button>
+              <Button size="sm" variant="outline" asChild>
+                <Link to="/investments/forecast">Investment assumptions</Link>
+              </Button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {forecast.loading && !data && (
+        <LoadingState label="Calculating combined projection…" />
+      )}
+      {forecast.error && !data && (
+        <ErrorState message={forecast.error} onRetry={forecast.reload} />
+      )}
+      {forecast.error && data && (
+        <ErrorState message={forecast.error} onRetry={forecast.reload} />
+      )}
+
+      {data && (
+        <>
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <StatCard
+              label="Starting investment value"
+              value={formatMoney(data.starting_investment_value)}
+              hint="Principal + unrealized + safe to pocket"
+            />
+            <StatCard
+              label="Starting net position"
+              value={formatMoney(data.starting_net_worth)}
+              hint="Baseline before projected months"
+            />
+            <StatCard
+              label="Projected net position at horizon"
+              value={formatMoney(
+                data.points[data.points.length - 1]?.projected_net_worth,
+              )}
+              hint={
+                data.points.length > 0
+                  ? `As of ${data.points[data.points.length - 1].month}`
+                  : "No projected months"
+              }
+              tone="positive"
+            />
+            <StatCard
+              label="Cumulative net cash flow"
+              value={formatMoney(
+                data.points[data.points.length - 1]?.cumulative_net_cash_flow,
+              )}
+              hint="Income minus payments across the horizon"
+            />
+          </div>
+
+          <OverallPlaygroundCard
+            savedForecast={data}
+            monthsDraft={monthsDraft}
+            onMonthsDraft={setMonthsDraft}
+            onApplyMonths={applyMonths}
+            applying={forecast.loading}
+            table={
+              <DataGrid<OverallForecastPoint>
+                rowData={data.points}
+                columnDefs={forecastColumns}
+                height={360}
+                loading={forecast.loading}
+                emptyMessage="No projection months."
+              />
+            }
+          />
+        </>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Combined playground: category income AND payment levers in one card,
+ * charting the saved combined net-worth plan versus the what-if scenario
+ * with a timeline slider. Nothing persists until assumptions are saved.
+ */
+function OverallPlaygroundCard({
+  savedForecast,
+  monthsDraft,
+  onMonthsDraft,
+  onApplyMonths,
+  applying,
+  table,
+}: {
+  savedForecast: OverallForecast;
+  monthsDraft: string;
+  onMonthsDraft: (value: string) => void;
+  onApplyMonths: () => void;
+  applying: boolean;
+  table: React.ReactNode;
+}) {
+  const horizon = savedForecast.assumptions.forecast_months;
+
+  async function buildWhatIf(
+    levers: Array<{ category: string; amount: string }>,
+  ): Promise<ForecastScenarioSeries[]> {
+    const incomeAmounts: Record<string, string> = {};
+    const paymentAmounts: Record<string, string> = {};
+    for (const lever of levers) {
+      if (lever.category.startsWith("Payment:")) {
+        paymentAmounts[lever.category.slice("Payment:".length)] =
+          lever.amount.trim() || "0.00";
+      } else {
+        incomeAmounts[lever.category] = lever.amount.trim() || "0.00";
+      }
+    }
+    const result = await api.post<OverallScenario>("/api/overall/scenario", {
+      months: horizon,
+      income_amounts: incomeAmounts,
+      payment_amounts: paymentAmounts,
+    });
+    return result.scenarios
+      .filter((item) => item.key === "scenario")
+      .map((item) => ({ ...item, label: "Your what-if" }));
+  }
+
+  const savedCurve: ForecastScenarioSeries = {
+    key: "saved",
+    label: "Saved plan",
+    expected_annual_return: "0",
+    points: savedForecast.points.map((point) => ({
+      month: point.month,
+      value: point.projected_net_worth,
+    })),
+  };
+
+  return (
+    <ForecastPlaygroundCard
+      title="Combined forecast playground"
+      description="Income and payment levers together: drag them to see how the combined net-worth plan responds. Nothing persists until you save the section assumptions."
+      baselinesUrl="/api/overall/category-baselines"
+      leversEnabled
+      globalLevers={[
+        {
+          id: "overall-horizon",
+          label: "Projection horizon (months)",
+          value: monthsDraft,
+          onChange: onMonthsDraft,
+          min: 1,
+          max: 120,
+          baseline: String(horizon),
+          onReset: () => onMonthsDraft(String(horizon)),
+          hint: `Saved plan projects ${horizon} months`,
+          formatValue: (value: string) => `${value || "?"} mo`,
+        },
+      ]}
+      extraControls={
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onApplyMonths}
+            disabled={applying}
+          >
+            Apply horizon to saved plan
+          </Button>
+          <Button size="sm" variant="outline" asChild>
+            <Link to="/incomes/forecast">Income assumptions</Link>
+          </Button>
+          <Button size="sm" variant="outline" asChild>
+            <Link to="/payments/forecast">Payment assumptions</Link>
+          </Button>
+          <Button size="sm" variant="outline" asChild>
+            <Link to="/investments/forecast">Investment assumptions</Link>
+          </Button>
+        </div>
+      }
+      valueLabel="net worth"
+      baseline={savedCurve}
+      buildWhatIf={buildWhatIf}
+      maxHorizon={horizon}
+      table={table}
+    />
+  );
+}

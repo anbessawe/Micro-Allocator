@@ -1,0 +1,217 @@
+import { useState } from "react";
+import type { ColDef } from "ag-grid-community";
+import { Download, RefreshCw, Wallet } from "lucide-react";
+import { toast } from "sonner";
+
+import { CategoryBreakdownCard } from "@/components/common/CategoryBreakdown";
+import { PeriodSelect } from "@/components/common/PeriodSelect";
+import { StatCard } from "@/components/common/StatCard";
+import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
+import { DataGrid } from "@/components/grid/DataGrid";
+import {
+  DeleteActionCell,
+  dateFormatter,
+  moneyFormatter,
+  textFormatter,
+  type GridActionContext,
+} from "@/components/grid/renderers";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { api } from "@/lib/api";
+import { formatDate, formatMoney, safeErrorMessage } from "@/lib/format";
+import { useAsyncData } from "@/lib/hooks";
+import { cn } from "@/lib/utils";
+import type { IncomeMonthPoint, IncomeReport, Transaction } from "@/types";
+
+const monthColumns: ColDef<IncomeMonthPoint>[] = [
+  { field: "month", headerName: "Month", maxWidth: 140 },
+  { field: "income", headerName: "Income", valueFormatter: moneyFormatter },
+];
+
+export function IncomesReportTab() {
+  const [days, setDays] = useState(90);
+  const report = useAsyncData(
+    () => api.get<IncomeReport>(`/api/incomes/report?days=${days}`),
+    [days],
+  );
+
+  const [busyIds, setBusyIds] = useState<number[]>([]);
+  const [exportBusy, setExportBusy] = useState(false);
+
+  async function deleteIncome(id: number) {
+    if (!window.confirm("Delete this income transaction?")) return;
+    setBusyIds((prev) => [...prev, id]);
+    try {
+      await api.delete(`/api/tracker/transactions/${id}`);
+      toast.success("Income transaction deleted");
+      report.reload();
+    } catch (err) {
+      toast.error(safeErrorMessage(err));
+    } finally {
+      setBusyIds((prev) => prev.filter((item) => item !== id));
+    }
+  }
+
+  async function exportCsv() {
+    setExportBusy(true);
+    try {
+      await api.download(
+        "/api/tracker/export/transactions.csv",
+        "transactions.csv",
+      );
+    } catch (err) {
+      toast.error(safeErrorMessage(err));
+    } finally {
+      setExportBusy(false);
+    }
+  }
+
+  const data = report.data;
+  const transactionColumns: ColDef<Transaction>[] = [
+    { field: "date", headerName: "Date", valueFormatter: dateFormatter },
+    { field: "description", headerName: "Description", minWidth: 180 },
+    { field: "category", headerName: "Category" },
+    { field: "subcategory", headerName: "Subcategory", valueFormatter: textFormatter },
+    { field: "amount", headerName: "Amount", valueFormatter: moneyFormatter },
+    { field: "notes", headerName: "Notes", valueFormatter: textFormatter },
+    {
+      colId: "actions",
+      headerName: "",
+      maxWidth: 110,
+      sortable: false,
+      filter: false,
+      resizable: false,
+      cellRenderer: DeleteActionCell,
+    },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <PeriodSelect value={days} onChange={setDays} />
+          {data && (
+            <span className="text-sm text-muted-foreground">
+              {formatDate(data.period_start)} – {formatDate(data.period_end)}
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void exportCsv()}
+            disabled={exportBusy}
+          >
+            <Download className="size-3.5" />
+            {exportBusy ? "Exporting…" : "Export CSV"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={report.reload}
+            disabled={report.loading}
+          >
+            <RefreshCw
+              className={cn("size-3.5", report.loading && "animate-spin")}
+            />
+            Refresh
+          </Button>
+        </div>
+      </div>
+
+      {report.loading && !data && (
+        <LoadingState label="Loading income report…" />
+      )}
+      {report.error && <ErrorState message={report.error} onRetry={report.reload} />}
+
+      {data && (
+        <>
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <StatCard
+              label="Total income"
+              value={formatMoney(data.total_income)}
+              hint="Positive-amount transactions in period"
+              icon={<Wallet className="size-4" />}
+            />
+            <StatCard
+              label="Income transactions"
+              value={String(data.transactions.length)}
+              hint="Recorded income entries"
+            />
+            <StatCard
+              label="Income categories"
+              value={String(Object.keys(data.income_by_category).length)}
+              hint="Categories with recorded income"
+            />
+            <StatCard
+              label="Period"
+              value={formatDate(data.period_start)}
+              hint={`Through ${formatDate(data.period_end)}`}
+            />
+          </div>
+
+          <CategoryBreakdownCard
+            title="Income by category"
+            description="Share of total recorded income in the selected period."
+            amounts={data.income_by_category}
+            percentages={data.income_percentages}
+            emptyMessage="No income recorded in this period."
+          />
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Monthly income</CardTitle>
+              <CardDescription>
+                Recorded income by calendar month in the selected period.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {data.monthly.length > 0 ? (
+                <DataGrid<IncomeMonthPoint>
+                  rowData={data.monthly}
+                  columnDefs={monthColumns}
+                  height={Math.min(320, Math.max(180, 92 + data.monthly.length * 40))}
+                  getRowId={({ data: row }) => row.month}
+                />
+              ) : (
+                <EmptyState
+                  title="No monthly income yet"
+                  description="Add an income transaction to see the monthly series."
+                />
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Income transactions</CardTitle>
+              <CardDescription>
+                Positive-amount transactions in the selected period, newest
+                first.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <DataGrid<Transaction>
+                rowData={data.transactions}
+                columnDefs={transactionColumns}
+                height={380}
+                emptyMessage="No income transactions in this period."
+                context={{ onDelete: (id: number) => void deleteIncome(id), busyIds } satisfies GridActionContext}
+                getRowId={({ data: row }) => String(row.id)}
+              />
+            </CardContent>
+          </Card>
+        </>
+      )}
+    </div>
+  );
+}
