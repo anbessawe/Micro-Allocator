@@ -126,13 +126,22 @@ def get_db() -> Iterator[Session]:
 
 
 def init_db(target_engine: Optional[Engine] = None) -> None:
-    """Create tables and seed default state/categories idempotently."""
+    """Apply schema changes and seed default state/categories idempotently.
+
+    PostgreSQL databases are migrated through Alembic (see ``api.migrations``)
+    so existing tables evolve safely; SQLite test/local databases keep using
+    ``create_all`` and the migration revision itself is exercised by tests.
+    """
     # Import models lazily to avoid circular imports during module loading.
     from api import models  # noqa: F401
+    from api.migrations import run_migrations
     from api.seed import seed_defaults
 
     db_engine = target_engine or engine
-    Base.metadata.create_all(bind=db_engine)
+    if db_engine.dialect.name == "postgresql":
+        run_migrations(db_engine)
+    else:
+        Base.metadata.create_all(bind=db_engine)
     factory = sessionmaker(
         bind=db_engine, autoflush=False, expire_on_commit=False, class_=Session
     )

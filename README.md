@@ -214,6 +214,21 @@ uvicorn api.main:app --reload --port 8000
 API docs: `http://localhost:8000/api/docs`
 Health check: `GET /api/health`
 
+### Schema migrations
+
+PostgreSQL schemas are managed by Alembic (`alembic/`). `init_db()` runs
+`alembic upgrade head` on startup, serialized by a PostgreSQL advisory lock, and
+stamps databases created before Alembic at the baseline revision
+(`0001_baseline`). SQLite test/local databases keep using `create_all`, and
+`tests/test_migrations.py` proves the revision matches the ORM models.
+
+After changing `api/models.py`, generate and commit a revision:
+
+```sh
+alembic revision --autogenerate -m "describe change"
+alembic upgrade head
+```
+
 ### Frontend
 
 ```sh
@@ -239,7 +254,7 @@ python runner.py --use-app-db         # normal cycle on the API's PostgreSQL
 
 ```sh
 python -m pytest tests/ -q
-cd frontend && npm run build
+cd frontend && npm test && npm run build
 ```
 
 ## Key API routes
