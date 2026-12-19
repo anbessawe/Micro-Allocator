@@ -2,7 +2,10 @@ import { useEffect, useState } from "react";
 import { Info, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
 
-import { ForecastPlaygroundCard } from "@/components/charts/ForecastPlaygroundCard";
+import {
+  ForecastPlaygroundCard,
+  type BaselineBasis,
+} from "@/components/charts/ForecastPlaygroundCard";
 import { ErrorState, LoadingState } from "@/components/common/States";
 import {
   ScenarioScheduleEditor,
@@ -276,6 +279,7 @@ function IncomesForecastContent({
 
   async function buildWhatIf(
     levers: Array<{ category: string; amount: string }>,
+    basis?: BaselineBasis,
   ): Promise<ForecastScenarioSeries[]> {
     const incomeAmounts: Record<string, string> = {};
     for (const lever of levers) {
@@ -287,6 +291,8 @@ function IncomesForecastContent({
         months: maxHorizon,
         monthly_growth_percent: scenario.monthly_growth_percent.trim(),
         monthly_amounts: incomeAmounts,
+        baseline_method: basis?.method ?? "mean",
+        baseline_exclude_outliers: basis?.excludeOutliers ?? false,
       },
     );
     return [

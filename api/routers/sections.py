@@ -384,6 +384,8 @@ def incomes_forecast(
     history_months: Optional[int] = Query(default=None, ge=1, le=60),
     monthly_growth_percent: Optional[str] = Query(default=None),
     recurring_monthly_income: Optional[str] = Query(default=None),
+    baseline_method: Literal["mean", "median"] = Query(default="mean"),
+    baseline_exclude_outliers: bool = Query(default=False),
     db: Session = Depends(get_db),
     _user: str = Depends(require_user),
 ) -> IncomeForecastResponse:
@@ -393,7 +395,13 @@ def incomes_forecast(
         "recurring_monthly_income": recurring_monthly_income,
     }
     try:
-        data = sections_service.income_forecast(db, _months(months), overrides)
+        data = sections_service.income_forecast(
+            db,
+            _months(months),
+            overrides,
+            baseline_method=baseline_method,
+            baseline_exclude_outliers=baseline_exclude_outliers,
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
@@ -422,8 +430,13 @@ def incomes_forecast_preview(
     )
     try:
         data = sections_service.income_forecast(
-            db, payload.months, overrides, scenario,
+            db,
+            payload.months,
+            overrides,
+            scenario,
             monthly_amounts=payload.monthly_amounts,
+            baseline_method=payload.baseline_method,
+            baseline_exclude_outliers=payload.baseline_exclude_outliers,
         )
     except ValueError as exc:
         raise HTTPException(
@@ -524,6 +537,8 @@ def payments_forecast(
     history_months: Optional[int] = Query(default=None, ge=1, le=60),
     monthly_inflation_percent: Optional[str] = Query(default=None),
     recurring_monthly_payments: Optional[str] = Query(default=None),
+    baseline_method: Literal["mean", "median"] = Query(default="mean"),
+    baseline_exclude_outliers: bool = Query(default=False),
     db: Session = Depends(get_db),
     _user: str = Depends(require_user),
 ) -> PaymentForecastResponse:
@@ -533,7 +548,13 @@ def payments_forecast(
         "recurring_monthly_payments": recurring_monthly_payments,
     }
     try:
-        data = sections_service.payment_forecast(db, _months(months), overrides)
+        data = sections_service.payment_forecast(
+            db,
+            _months(months),
+            overrides,
+            baseline_method=baseline_method,
+            baseline_exclude_outliers=baseline_exclude_outliers,
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
@@ -562,8 +583,13 @@ def payments_forecast_preview(
     )
     try:
         data = sections_service.payment_forecast(
-            db, payload.months, overrides, scenario,
+            db,
+            payload.months,
+            overrides,
+            scenario,
             monthly_amounts=payload.monthly_amounts,
+            baseline_method=payload.baseline_method,
+            baseline_exclude_outliers=payload.baseline_exclude_outliers,
         )
     except ValueError as exc:
         raise HTTPException(

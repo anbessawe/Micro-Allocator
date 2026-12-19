@@ -55,6 +55,12 @@ export interface OverlayCurve {
   points: ForecastScenarioPoint[];
 }
 
+/** The playground's baseline basis, passed through to buildWhatIf. */
+export interface BaselineBasis {
+  method: BaselineMethod;
+  excludeOutliers: boolean;
+}
+
 export interface ForecastPlaygroundCardProps {
   title?: string;
   description: string;
@@ -75,6 +81,7 @@ export interface ForecastPlaygroundCardProps {
   /** Build the what-if curve from the current lever state. */
   buildWhatIf: (
     levers: CategoryLever[],
+    basis?: BaselineBasis,
   ) => Promise<ForecastScenarioSeries[]>;
   /** Optional named-scenario controls (save/apply/delete saved what-ifs). */
   scenarios?: ScenarioControls;
@@ -191,12 +198,17 @@ export function ForecastPlaygroundCard({
   const whatIfKey = JSON.stringify([
     active.map((lever) => [lever.category, lever.amount]),
     globalLevers.map((lever) => [lever.id, lever.value]),
+    baselineMethod,
+    excludeOutliers,
   ]);
   useEffect(() => {
     if (!buildWhatIf) return;
     let cancelled = false;
     const timer = setTimeout(() => {
-      buildWhatIf(active)
+      buildWhatIf(active, {
+        method: baselineMethod,
+        excludeOutliers,
+      })
         .then((result) => {
           if (!cancelled) {
             setWhatIf(result);

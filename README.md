@@ -75,6 +75,15 @@ Notes:
   computed as a mean by default. Pass `method=median` for a spike-resistant
   baseline and/or `exclude_outliers=true` to drop monthly amounts above `2 ×`
   the category median when a category has at least three active months.
+- The income/payment forecast endpoints share the same basis: `GET
+  /api/{incomes,payments}/forecast` accept `baseline_method=mean|median` and
+  `baseline_exclude_outliers=true|false` query params (and the preview bodies
+  accept the same fields), and the responses echo `baseline_method` /
+  `baseline_exclude_outliers`. When the history-basis fallback is used (no
+  recurring schedules and no saved override), the monthly base is recomputed
+  from the per-category baselines over the same 3-month window the playground
+  levers seed from, so the saved curve and the what-if sliders share one
+  basis. Schedule-driven curves stay schedule-driven regardless of the basis.
 - Named scenarios (`named_scenarios` table, `/api/scenarios`) snapshot a
   playground what-if — the section's scenario state plus non-default category
   lever overrides — under a name per section (`investments`, `incomes`,
@@ -337,7 +346,9 @@ cd frontend && npm test && npm run build
   (`method=mean|median`, `exclude_outliers=true|false`)
 - `GET /api/overall/report|forecast|settings`, `PUT /api/overall/settings`
 - `GET /api/incomes/report|forecast|settings`, `PUT /api/incomes/settings`
+  (forecast accepts `baseline_method`/`baseline_exclude_outliers`)
 - `GET /api/payments/report|forecast|settings`, `PUT /api/payments/settings`
+  (forecast accepts `baseline_method`/`baseline_exclude_outliers`)
 - `PUT /api/pause`, `POST /api/deposit`, `POST /api/payout`
 - `GET|POST /api/tracker/transactions`,
   `DELETE /api/tracker/transactions/{id}`

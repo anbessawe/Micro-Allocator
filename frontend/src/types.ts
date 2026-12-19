@@ -424,6 +424,8 @@ export interface IncomeForecast {
   assumptions: IncomesSettings;
   history_monthly_average: string;
   recurring_schedule_count: number;
+  baseline_method: BaselineMethod;
+  baseline_exclude_outliers: boolean;
   points: IncomeForecastPoint[];
 }
 
@@ -456,6 +458,8 @@ export interface PaymentForecast {
   assumptions: PaymentsSettings;
   history_monthly_average: string;
   recurring_schedule_count: number;
+  baseline_method: BaselineMethod;
+  baseline_exclude_outliers: boolean;
   points: PaymentForecastPoint[];
 }
 

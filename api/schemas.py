@@ -559,6 +559,11 @@ class IncomeForecastPreviewRequest(BaseModel):
     # they replace the schedule/history basis: the projection starts from
     # the sum of the levered amounts every month, before growth.
     monthly_amounts: Optional[Dict[str, Decimal]] = None
+    # Baseline basis for the history-average fallback: matches the
+    # category-baselines query params so the saved curve and the lever
+    # playground seed from the same basis.
+    baseline_method: Literal["mean", "median"] = "mean"
+    baseline_exclude_outliers: bool = False
 
     @field_validator("monthly_growth_percent", mode="before")
     @classmethod
@@ -602,6 +607,11 @@ class PaymentForecastPreviewRequest(BaseModel):
     # they replace the schedule/history basis: the projection starts from
     # the sum of the levered amounts every month, before inflation.
     monthly_amounts: Optional[Dict[str, Decimal]] = None
+    # Baseline basis for the history-average fallback: matches the
+    # category-baselines query params so the saved curve and the lever
+    # playground seed from the same basis.
+    baseline_method: Literal["mean", "median"] = "mean"
+    baseline_exclude_outliers: bool = False
 
     @field_validator("monthly_inflation_percent", mode="before")
     @classmethod
@@ -1145,6 +1155,8 @@ class IncomeForecastResponse(BaseModel):
     assumptions: IncomesSettings
     history_monthly_average: Decimal
     recurring_schedule_count: int = 0
+    baseline_method: Literal["mean", "median"] = "mean"
+    baseline_exclude_outliers: bool = False
     points: List[IncomeForecastPoint]
 
 
@@ -1180,6 +1192,8 @@ class PaymentForecastResponse(BaseModel):
     assumptions: PaymentsSettings
     history_monthly_average: Decimal
     recurring_schedule_count: int = 0
+    baseline_method: Literal["mean", "median"] = "mean"
+    baseline_exclude_outliers: bool = False
     points: List[PaymentForecastPoint]
 
 

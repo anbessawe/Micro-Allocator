@@ -2,7 +2,10 @@ import { useEffect, useState } from "react";
 import { Info, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
 
-import { ForecastPlaygroundCard } from "@/components/charts/ForecastPlaygroundCard";
+import {
+  ForecastPlaygroundCard,
+  type BaselineBasis,
+} from "@/components/charts/ForecastPlaygroundCard";
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { DataGrid } from "@/components/grid/DataGrid";
 import { moneyFormatter } from "@/components/grid/renderers";
@@ -277,6 +280,7 @@ function PaymentsForecastContent({
 
   async function buildWhatIf(
     levers: Array<{ category: string; amount: string }>,
+    basis?: BaselineBasis,
   ): Promise<ForecastScenarioSeries[]> {
     const paymentAmounts: Record<string, string> = {};
     for (const lever of levers) {
@@ -288,6 +292,8 @@ function PaymentsForecastContent({
         months: maxHorizon,
         monthly_inflation_percent: scenario.monthly_inflation_percent.trim(),
         monthly_amounts: paymentAmounts,
+        baseline_method: basis?.method ?? "mean",
+        baseline_exclude_outliers: basis?.excludeOutliers ?? false,
       },
     );
     return [

@@ -723,6 +723,8 @@ def income_forecast(
     overrides: Optional[Mapping[str, object]] = None,
     scenario_entries: Optional[List[Any]] = None,
     monthly_amounts: Optional[Mapping[str, Decimal]] = None,
+    baseline_method: str = "mean",
+    baseline_exclude_outliers: bool = False,
 ) -> Dict[str, Any]:
     settings, count, labels, average = _forecast_series(
         db, "incomes", months, overrides, INCOME_QUERY_OVERRIDE_FIELDS
@@ -752,7 +754,26 @@ def income_forecast(
             projected = _apply_growth(list(zip(labels, schedule)), growth)
         else:
             override = money(parse_decimal(settings.recurring_monthly_income))
-            base = override if override > ZERO else average
+            if override > ZERO:
+                base = override
+            else:
+                # History-basis fallback: when a baseline method or outlier
+                # exclusion is requested, recompute the total monthly income
+                # from the per-category baselines over the SAME rolling
+                # window the playground levers seed from, so the saved curve
+                # and the what-if sliders share one basis.
+                if baseline_method != "mean" or baseline_exclude_outliers:
+                    category_totals = _category_baselines(
+                        db,
+                        "income",
+                        months=CATEGORY_BASELINE_MONTHS,
+                        method=baseline_method,
+                        exclude_outliers=baseline_exclude_outliers,
+                    )
+                    average = money(
+                        sum(category_totals.values(), ZERO)
+                    )
+                base = average
             projected = _project_months(base, growth, labels)
     cumulative = ZERO
     points: List[IncomeForecastPoint] = []
@@ -770,6 +791,8 @@ def income_forecast(
         "assumptions": assumptions,
         "history_monthly_average": average,
         "recurring_schedule_count": schedule_count,
+        "baseline_method": baseline_method,
+        "baseline_exclude_outliers": baseline_exclude_outliers,
         "points": points,
     }
 
@@ -780,6 +803,8 @@ def payment_forecast(
     overrides: Optional[Mapping[str, object]] = None,
     scenario_entries: Optional[List[Any]] = None,
     monthly_amounts: Optional[Mapping[str, Decimal]] = None,
+    baseline_method: str = "mean",
+    baseline_exclude_outliers: bool = False,
 ) -> Dict[str, Any]:
     settings, count, labels, average = _forecast_series(
         db, "payments", months, overrides, PAYMENT_QUERY_OVERRIDE_FIELDS
@@ -809,7 +834,26 @@ def payment_forecast(
             projected = _apply_growth(list(zip(labels, schedule)), inflation)
         else:
             override = money(parse_decimal(settings.recurring_monthly_payments))
-            base = override if override > ZERO else average
+            if override > ZERO:
+                base = override
+            else:
+                # History-basis fallback: when a baseline method or outlier
+                # exclusion is requested, recompute the total monthly
+                # payments from the per-category baselines over the SAME
+                # rolling window the playground levers seed from, so the
+                # saved curve and the what-if sliders share one basis.
+                if baseline_method != "mean" or baseline_exclude_outliers:
+                    category_totals = _category_baselines(
+                        db,
+                        "payment",
+                        months=CATEGORY_BASELINE_MONTHS,
+                        method=baseline_method,
+                        exclude_outliers=baseline_exclude_outliers,
+                    )
+                    average = money(
+                        sum(category_totals.values(), ZERO)
+                    )
+                base = average
             projected = _project_months(base, inflation, labels)
     cumulative = ZERO
     points: List[PaymentForecastPoint] = []
@@ -827,6 +871,8 @@ def payment_forecast(
         "assumptions": assumptions,
         "history_monthly_average": average,
         "recurring_schedule_count": schedule_count,
+        "baseline_method": baseline_method,
+        "baseline_exclude_outliers": baseline_exclude_outliers,
         "points": points,
     }
 

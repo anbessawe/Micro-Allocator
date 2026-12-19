@@ -260,6 +260,84 @@ def test_sections_end_to_end(client: TestClient) -> None:
     assert pay_points[2]["projected_payments"] == "1500.00"
     assert pay_points[3]["projected_payments"] == "0.00"
 
+    # --- Baseline basis: saved curves can use the playground's basis ------
+    # The saved forecast exposes its baseline basis and defaults to mean.
+    assert forecast.json()["baseline_method"] == "mean"
+    assert forecast.json()["baseline_exclude_outliers"] is False
+    assert payment_forecast.json()["baseline_method"] == "mean"
+
+    # With saved schedules present, schedules win over the history basis —
+    # the baseline params only echo on the response and the curve stays
+    # schedule-driven.
+    median_forecast = client.get(
+        "/api/incomes/forecast?months=2&baseline_method=median"
+    )
+    assert median_forecast.status_code == 200, median_forecast.text
+    median_data = median_forecast.json()
+    assert median_data["baseline_method"] == "median"
+    assert median_data["baseline_exclude_outliers"] is False
+    assert median_data["recurring_schedule_count"] == 1
+    assert median_data["points"] == forecast.json()["points"][:2]
+
+    # The history-basis fallback recomputes over the SAME rolling window the
+    # playground levers seed from (CATEGORY_BASELINE_MONTHS = 3). With the
+    # schedule removed, the single Salary month (5000.00) is the only active
+    # income month, so the median baseline is the full 5000.00 — higher than
+    # the mean (5000/3 = 1666.67).
+    median_preview = client.post(
+        "/api/incomes/forecast/preview",
+        json={"months": 2, "baseline_method": "median", "recurring_entries": []},
+    )
+    assert median_preview.status_code == 200, median_preview.text
+    assert median_preview.json()["baseline_method"] == "median"
+    assert Decimal(
+        median_preview.json()["history_monthly_average"]
+    ) == Decimal("5000.00")
+    assert Decimal(
+        median_preview.json()["points"][0]["projected_income"]
+    ) == Decimal("5000.00")
+
+    # Median + outlier exclusion keeps the same single active month.
+    median_excl = client.post(
+        "/api/incomes/forecast/preview",
+        json={
+            "months": 2,
+            "baseline_method": "median",
+            "baseline_exclude_outliers": True,
+            "recurring_entries": [],
+        },
+    )
+    assert median_excl.status_code == 200, median_excl.text
+    assert Decimal(
+        median_excl.json()["history_monthly_average"]
+    ) == Decimal("5000.00")
+
+    # A lever payload ignores the baseline basis (levers replace history).
+    lever_preview = client.post(
+        "/api/incomes/forecast/preview",
+        json={
+            "months": 2,
+            "baseline_method": "median",
+            "monthly_amounts": {"Salary": "1000.00"},
+        },
+    )
+    assert lever_preview.status_code == 200, lever_preview.text
+    assert Decimal(
+        lever_preview.json()["points"][0]["projected_income"]
+    ) == Decimal("1000.00")
+
+    # Payments mirror the behaviour: median history basis sums the active
+    # category medians (Mortgage 1500.00 + Child Support 300.00).
+    pay_median = client.post(
+        "/api/payments/forecast/preview",
+        json={"months": 2, "baseline_method": "median", "recurring_entries": []},
+    )
+    assert pay_median.status_code == 200, pay_median.text
+    assert pay_median.json()["baseline_method"] == "median"
+    assert Decimal(
+        pay_median.json()["history_monthly_average"]
+    ) == Decimal("1800.00")
+
     # --- Cadence: quarterly / annual / one-time schedules ------------------
     def _months_ahead(count: int) -> str:
         # Must match `_next_month_labels`: the horizon starts next month, so
