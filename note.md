@@ -1,6 +1,6 @@
 # Handoff Note — micro-allocator
 
-**Snapshot:** 2026-12-19 · HEAD `946e45e` (pushed, CI green, deployed to https://money.cascadeplanner.com)
+**Snapshot:** 2026-12-19 · code HEAD `946e45e` (pushed, CI green, deployed to https://money.cascadeplanner.com); `note.md` committed on top
 **For:** whoever picks up next (another agent or qwen4), especially if the previous model's free quota runs out.
 Read this file top-to-bottom before editing anything, then read `AGENTS.md`, `.opencode/rules/*.md`, and `README.md`.
 
@@ -10,8 +10,8 @@ Read this file top-to-bottom before editing anything, then read `AGENTS.md`, `.o
 
 - **Just shipped (live in prod):** Investments Tax Center, robust category baselines (mean/median + outlier exclusion), named forecast scenarios with URL restore and save-diff confirmation.
 - **Next work (already approved by the user — they answered "all of them"):** the 12 forecast improvements in §7. Recommended order is in §7.3.
-- **After that:** CSV bank importer with preview-then-commit, merchant→category rules, and dedupe (§8).
-- **Working tree:** clean at `946e45e`. Everything below is described relative to that commit.
+- **Also wanted by the user (design approved in principle):** AI document ingestion — bank statements (CSV/PDF), mortgage statements (PDF), W-2s (PDF) → extracted, validated, previewed, then committed to transactions / recurring schedules / tax records. Full design + OCR choice in §8.
+- **Working tree:** code clean at `946e45e`; `note.md` is the only doc added on top.
 
 ---
 
@@ -88,7 +88,7 @@ Notes:
 - `api/services/ledger.py`, `api/services/tracker.py`.
 - `api/migrations.py` — runs Alembic upgrade at startup (stamps legacy DBs at `0001_baseline`).
 - `alembic/versions/0001_baseline_baseline_schema.py`, `0002_named_scenarios.py`.
-- `core/`, `engines/`, `ai/`, `ops/`, `runner.py` — deterministic engine + scanner/runner/security. `tests/test_migrations.py`, `tests/test_core.py`, `tests/test_engines.py`, `tests/test_gate.py`, `tests/test_runner.py`, etc.
+- `core/`, `engines/`, `ai/`, `ops/`, `runner.py` — deterministic engine + scanner/runner/security. `ai/gate.py` is the existing OpenAI-compatible LLM client pattern (stdlib `urllib` to `LLM_HOST`, Pydantic `model_json_schema()`, `temperature=0.0`, fail-safe) to copy for future `ai/extract.py`. `ops/config.py` defaults `llm_model` (`Qwen4-35B-A3B-Uncensored-oQ4e-mtp`); prod `LLM_HOST` defaults to `http://host.docker.internal:11434` (local Ollama/omlx). Tests: `tests/test_migrations.py`, `tests/test_core.py`, `tests/test_engines.py`, `tests/test_gate.py`, `tests/test_runner.py`, etc.
 
 ### Frontend (`frontend/src/`)
 - `App.tsx` routes; `pages/InvestmentsPage.tsx` (+ `pages/investments/{InvestmentsReportTab,InvestmentsForecastTab,InvestmentsSettingsTab,InvestmentsTaxTab}.tsx`); same per-tab split for `incomes/`, `payments/`, `overall/`.
@@ -189,15 +189,99 @@ For each phase: backend tests in `tests/test_api_*.py`, frontend helper tests in
 
 ---
 
-## 8. Slice after the forecast work — CSV bank importer
+## 8. Next tracks after the forecast work — CSV bank importer + AI document ingestion
 
-Agreed as the next roadmap pick once forecasts are done:
+The user wants the app to ingest real documents (bank statements, mortgage statements, W-2s) and populate data. Core principle for everything in this section: **parser/AI proposes → deterministic validation + human preview → explicit commit.** Nothing extracted is written to transactions, schedules or tax records until the user confirms. Money is always parsed to `Decimal` from strings (never JSON floats), and date/number formats are validated deterministically.
+
+### 8.1 Foundation — CSV bank importer (deterministic, no AI)
+
+Agreed next roadmap pick:
 
 - **Preview-then-commit:** `POST .../imports/preview` parses a CSV into normalized candidate rows with per-row validation and duplicate flags; `POST .../imports/commit` inserts only approved rows in one transaction.
 - **Merchant → category rules:** persisted table (+ Alembic migration) and CRUD; rules auto-suggest categories in the preview.
 - **Dedupe by hash:** deterministic hash of date + amount + description + account (or similar) to prevent double imports and flag re-uploads.
 - **Decimal-safe parsing:** no floats; strip currency symbols/thousands separators into `Decimal`; reject malformed rows with line numbers; signed amounts (payments negative, income positive); optional child-support flag.
 - **Frontend:** upload/paste → column mapping → preview grid (AG Grid) → commit; rules management in Settings. Keep report tabs read-only.
+
+All of the preview/commit, dedupe and merchant-rule plumbing is reused by the document ingestion below.
+
+### 8.2 AI document ingestion — bank / mortgage / W-2 (1099s later)
+
+**What gets extracted and where it lands:**
+
+| Document | Extraction | Destination |
+| --- | --- | --- |
+| Bank/checking statement (CSV) | Deterministic CSV parser (no AI) | `transactions` (Incomes/Payments) via preview→commit + merchant rules |
+| Bank statement (PDF) | PDF text extraction (see §8.3) → LLM structured JSON: date, description, amount (debit/credit, signed), running balance, account | Same preview→commit grid, suggested categories, dedupe by hash |
+| Mortgage statement (PDF) | Lender, loan #, due date, total payment, principal / interest / escrow split, remaining balance, rate | Payments `recurring_entries` (kind=`payment`, category "Mortgage") + mortgage summary card; feeds Payments reports/forecast (relates to forecast item #1 cadence) |
+| W-2 (PDF) | Employer/EIN, tax year, Box 1 wages, Box 2 federal withheld, Boxes 3–6 SS/Medicare wages & tax, Boxes 16–17 state wages & tax | New `tax_documents` table (Alembic migration) + read-only Tax Center section "Employment income & withholding" |
+| 1099-INT / 1099-DIV (later) | Interest, dividends, withholding | Same tax-documents store; DIV/INT can cross-check the Investment Tax Center's dividend totals |
+
+**Architecture (respecting the repo's rules):**
+
+- `ai/extract.py` — LLM structured extraction, mirroring `ai/gate.py`: stdlib `urllib` to the OpenAI-compatible `LLM_HOST` (`/v1/chat/completions`), Pydantic model → `model_json_schema()` for structured output, `temperature=0.0`. Fail-safe: timeout, connection error, malformed JSON or schema mismatch returns an error for review — never partial data. Lives in `ai/`, **never imported by `core/`** (air-gap).
+- `api/services/documents.py` — deterministic side: file sniffing, PDF text extraction/OCR triage (§8.3), decimal/date coercion, reconciliation checks, merge with `tracker` service writes. AI output is treated as untrusted input: every field is re-validated deterministically.
+- **Endpoints** (all `require_user`): e.g. `POST /api/documents/preview` (multipart upload → parsed preview + warnings + duplicate flags), `POST /api/documents/commit` (writes approved rows in one transaction, optional `keep_file`), `GET /api/documents` / `DELETE /api/documents/{id}` for the small import/tax-document history. Add `python-multipart` to `requirements.txt` (no upload endpoint exists today).
+- **Models/tables (new Alembic revision + update `tests/test_migrations.py` head assertion):**
+  - `merchant_rules` (pattern → category, priority) for §8.1.
+  - `tax_documents` — W-2/1099 records: `tax_year`, `form_type`, `issuer`, `state`, explicit money columns for the W-2 boxes (e.g. `box1_wages`, `box2_federal_withheld`, `box3_ss_wages`, `box4_ss_tax`, `box5_medicare_wages`, `box6_medicare_tax`, `box16_state_wages`, `box17_state_tax`), `source_sha256`, timestamps. Prefer explicit `MoneyColumn` fields over free-form JSON for money.
+  - Optional `document_imports` (filename, sha256, kind, status, warnings, created_at) for audit/history; raw file bytes not kept by default.
+- **Reconciliation checks** (flag, never auto-accept):
+  - Bank: opening balance + Σ rows ≈ closing balance; row dates within statement period; consistent debit/credit sign convention; amount parse errors flagged per row.
+  - Mortgage: principal + interest + escrow = total payment; balance plausibility; due date matches schedule start.
+  - W-2: tax year present, decimal precision/range sanity, boxes consistent (e.g. SS/Medicare wages typically related to Box 1 but not identical), flag mismatches for manual correction.
+- **Frontend:** upload + review card in **Settings** (per the IA — report tabs stay read-only; entry/edit lives in Settings):
+  - Incomes Settings: import bank statement (CSV/PDF) → preview grid.
+  - Payments Settings: import bank statement or mortgage statement → preview grid / suggested recurring schedule.
+  - W-2 upload in Settings (Investments Settings or Incomes Settings — pick one; default: Incomes Settings "Tax documents" card) and results shown read-only in `/investments/tax` under "Employment income & withholding".
+  - Preview uses AG Grid with editable cells, validation warnings, duplicate badges, loading/empty/error states, and a confirm step.
+
+### 8.3 OCR decision — OCRmyPDF + Tesseract 5 (text layer first)
+
+Chosen approach for scanned/image PDFs, applied after deterministic text-layer triage:
+
+- **Step 1 — text-layer triage:** per page, detect existing text (e.g. `pypdf`/`pdfplumber`). Most bank/mortgage PDFs and W-2s are digital and need no OCR; extract directly.
+- **Step 2 — OCR only pages without text:** run **OCRmyPDF** (which drives **Tesseract 5** + Ghostscript + qpdf) with `--skip-text` so existing text pages are untouched; it handles rotation, deskew and cleanup and outputs a searchable PDF. Alternative in the same step: rasterize via `pdfplumber`/`pypdfium2` and run the `tesseract` CLI directly. 300 DPI greyscale is the sensible default.
+- **Step 3 — extraction:** `pdfplumber` for text and tables from the (now searchable) PDF; feed page text to `ai/extract.py`.
+- **Step 4 — confidence flags:** use Tesseract TSV confidence scores to flag low-confidence pages for manual review; combine with §8.2 reconciliation checks.
+
+**Dependency changes (when this phase starts):**
+
+- `Dockerfile` (`python:3.12-slim` / Debian bookworm): add to the existing `apt-get install` line: `tesseract-ocr tesseract-ocr-eng ghostscript qpdf` (bookworm ships Tesseract 5; `ocrmypdf` can come from pip).
+- `requirements.txt`: add `ocrmypdf`, `pdfplumber`, `pypdf`, `python-multipart`.
+- Note: Ghostscript is AGPL and called as an external binary subprocess (not linked); fine for this personal project.
+
+**Rejected / deferred alternatives:**
+
+- **PyMuPDF (AGPL-3.0)** — convenient rasterizer but avoid adding an AGPL library; `ocrmypdf` + `pdfplumber`/`pypdf` keep the Python deps permissive.
+- **RapidOCR (`rapidocr-onnxruntime`)** — pip-only ONNX PaddleOCR models, no apt deps; decent clean-text accuracy but no table structure. Fallback only if apt packages are unwanted.
+- **PaddleOCR / Docling / EasyOCR** — stronger layout/table understanding but pull PyTorch/Paddle and layout model downloads; too heavy for the `web`/`scheduler` containers on the WSL host.
+- **macOS Vision framework** — great quality but prod is Linux Docker; local dev only.
+- **Vision LLM via Ollama (Qwen-VL style)** — skips OCR by sending page images, but the configured model (`Qwen4-35B-A3B-Uncensored-oQ4e-mtp`) is text-only, needs a separate vision model resident, and is less deterministic. Keep as a *later* fallback for ugly statements only.
+- **Cloud OCR (Textract / Google / Azure)** — best accuracy, rejected: statements and W-2s are PII and the privacy stance is local-only.
+
+### 8.4 Privacy & security
+
+- Prod `LLM_HOST` is the user's local Ollama/omlx (`host.docker.internal:11434`), so extraction text can stay on the user's own host. Add a local-only guard: warn/refuse to send document text to a `LLM_HOST` that is not localhost/internal/private; no cloud egress by default.
+- Auth-gate every upload/preview/commit endpoint; allowlist content types (`application/pdf`, `text/csv`); cap file size (~10 MB) and page count (~25); reject unknown/oversized files with clear errors.
+- Do **not** log extracted text or PII; avoid returning raw file content in error messages; store only `sha256` + parsed data unless the user explicitly archives documents.
+- Keep `core/` air-gapped: OCR/LLM/extraction code lives in `api/services/` and `ai/`, never imported by `core/` (the AST test enforces this).
+- Tests must use synthetic/fake statement text — never commit real bank/W-2 data or fixtures.
+
+### 8.5 Phased delivery
+
+1. **CSV bank importer foundation** (§8.1): preview/commit, merchant→category rules, dedupe hash, upload endpoint (`python-multipart`), preview grid UI. Deterministic, no AI, no OCR deps.
+2. **Document extraction (text-layer PDFs + CSV):** `ai/extract.py`, `api/services/documents.py`, upload/preview/commit endpoints, `tax_documents` + `merchant_rules` migration, W-2 and mortgage extraction (rigid, easiest), bank PDF extraction, reconciliation checks, preview UI.
+3. **Tax Center + mortgage integration:** "Employment income & withholding" section in `/investments/tax` (read-only W-2 totals + withholding vs estimated tax), mortgage card/auto-filled schedule in Payments; 1099-INT/DIV if wanted.
+4. **Scanned-image OCR:** add OCRmyPDF/Tesseract deps to Dockerfile/requirements, Tesseract confidence flags, test on synthetic scans. Add vision-LLM fallback only if needed.
+
+### 8.6 Open questions for the user (confirm before starting §8.2+)
+
+- **Order:** CSV importer foundation first, then W-2 + mortgage extraction? (Default: yes — CSV first.)
+- **Formats first:** CSV + text-layer PDF only, scanned OCR in a later phase? (Default: yes.)
+- **LLM privacy:** require local-only `LLM_HOST` and warn/block remote endpoints? (Default: local-only, warn/block.)
+- **W-2 scope:** W-2 only first (Boxes 1–6, 16–17) vs. W-2 + 1099-INT/DIV immediately? (Default: W-2 first, 1099s later.)
+- **UI placement:** upload cards in Settings per section vs. a dedicated Import tab? (Default: Settings cards, preserving report-tab read-only IA.)
 
 ---
 
@@ -207,6 +291,7 @@ Agreed as the next roadmap pick once forecasts are done:
 - Parallelize non-overlapping files (e.g., backend schema+migration+service vs. frontend tab wiring) and reconcile with one full verification pass afterward.
 - Always finish with the §2 verification commands; fix failures at the root cause instead of suppressing them.
 - Current baselines to preserve or intentionally update: 78 backend tests, 86 frontend tests (4 files).
+- For document/AI ingestion work (§8): never call a real LLM or OCR binary in unit tests — inject/monkeypatch the extractor, use fake OpenAI-compatible responses, and synthetic PDFs/CSVs only (no real PII). Test the reconciliation checks directly.
 
 ---
 
@@ -216,3 +301,4 @@ Agreed as the next roadmap pick once forecasts are done:
 - Whether #2/#3 Overall switches and `starting_cash` persist in `section:overall` settings (recommended) or stay what-if-only.
 - Whether #9 calibration snapshots are written at "Save assumptions" time only, or also by a monthly scheduler job.
 - Return convention for #5 (nominal APR compounded monthly vs. effective annual) — default: make it explicit and keep backward-compatible default behavior unless the user chooses otherwise.
+- Document ingestion defaults (§8.6): CSV importer first, text-layer PDFs first (OCR later), local-only LLM guard, W-2 first before 1099s, upload cards in Settings; mortgage storage either a small `mortgage_profiles` table or recurring entry + summary card.
