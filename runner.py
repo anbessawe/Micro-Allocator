@@ -79,14 +79,25 @@ def _make_gate_fn(cfg: dict):
         os.environ.setdefault("LLM_HOST", str(cfg["llm_host"]))
     if cfg.get("llm_api_key"):
         os.environ.setdefault("LLM_API_KEY", str(cfg["llm_api_key"]))
+    if not os.getenv("LLM_HOST", "").strip():
+        legacy_host = os.getenv("OLLAMA_HOST", "").strip()
+        if legacy_host:
+            os.environ["LLM_HOST"] = legacy_host
+        else:
+            print(
+                "Warning: LLM_HOST is not configured; the AI risk gate will "
+                "fail safe to VETO on every decision."
+            )
 
     def gate_fn(context_type: str, summary: str):
-        return ask_risk_gate(
+        verdict = ask_risk_gate(
             context_type,
             summary,
             model=str(cfg.get("llm_model", "Qwen4-35B-A3B-Uncensored-oQ4e-mtp")),
             timeout=float(cfg.get("llm_timeout", 60.0)),
         )
+        print(f"Risk gate [{context_type}]: {verdict.decision} - {verdict.reason}")
+        return verdict
 
     return gate_fn
 

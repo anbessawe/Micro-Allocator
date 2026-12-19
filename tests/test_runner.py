@@ -309,3 +309,40 @@ def test_pending_orders_are_reconciled_into_the_ledger(vault):
     assert broker.reconcile_pending(vault, date(2026, 12, 19)) == 0
     assert vault.get_position("QQQ", "core") is None
     assert broker.get_state_json(vault, "pending_orders") == {"orders": {}}
+
+def test_make_gate_fn_warns_and_logs_verdict(monkeypatch, capsys):
+    """Unconfigured LLM_HOST is called out and each verdict is logged."""
+    from ai.gate import GateVerdict
+
+    monkeypatch.delenv("LLM_HOST", raising=False)
+    monkeypatch.delenv("OLLAMA_HOST", raising=False)
+    monkeypatch.setattr(
+        runner,
+        "ask_risk_gate",
+        lambda *args, **kwargs: GateVerdict(decision="VETO", reason="test veto"),
+    )
+    gate_fn = runner._make_gate_fn({})
+    verdict = gate_fn("MACRO_NEWS", "summary")
+    assert verdict.decision == "VETO"
+    out = capsys.readouterr().out
+    assert "Warning: LLM_HOST is not configured" in out
+    assert "Risk gate [MACRO_NEWS]: VETO - test veto" in out
+
+
+def test_make_gate_fn_accepts_legacy_ollama_host(monkeypatch, capsys):
+    """A legacy OLLAMA_HOST env var is mapped onto LLM_HOST."""
+    from ai.gate import GateVerdict
+
+    monkeypatch.delenv("LLM_HOST", raising=False)
+    monkeypatch.setenv("OLLAMA_HOST", "http://legacy:11434")
+    monkeypatch.setattr(
+        runner,
+        "ask_risk_gate",
+        lambda *args, **kwargs: GateVerdict(decision="APPROVE", reason="ok"),
+    )
+    gate_fn = runner._make_gate_fn({})
+    assert os.environ["LLM_HOST"] == "http://legacy:11434"
+    verdict = gate_fn("SEC_10Q", "summary")
+    assert verdict.decision == "APPROVE"
+    out = capsys.readouterr().out
+    assert "Warning: LLM_HOST is not configured" not in out
