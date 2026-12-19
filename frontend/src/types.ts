@@ -444,3 +444,65 @@ export interface PaymentForecast {
   points: PaymentForecastPoint[];
 }
 
+/* ------------------------------ Bank imports ------------------------------ */
+
+export interface ImportMapping {
+  date: string | null;
+  description: string | null;
+  amount: string | null;
+  debit: string | null;
+  credit: string | null;
+  category: string | null;
+}
+
+export type ImportCategorySource = "bank" | "rule" | "fallback";
+
+export interface ImportPreviewRow {
+  line: number;
+  /** ISO date or "" when invalid. */
+  date: string;
+  description: string;
+  /** Signed decimal string ("-45.67") or "" when invalid. */
+  amount: string;
+  category: string | null;
+  category_source: ImportCategorySource;
+  duplicate: boolean;
+  errors: string[];
+}
+
+export interface ImportPreview {
+  columns: string[];
+  mapping: ImportMapping;
+  rows: ImportPreviewRow[];
+  warnings: string[];
+  total_rows: number;
+  /** Rows with no errors and not duplicate. */
+  valid_rows: number;
+  duplicate_rows: number;
+  invalid_rows: number;
+}
+
+export interface ImportCommitRow {
+  line: number;
+  date: string;
+  description: string;
+  amount: string;
+  category: string;
+}
+
+export interface ImportCommitResult {
+  imported: number;
+  skipped_duplicates: number;
+  transaction_ids: number[];
+  skipped_lines: number[];
+}
+
+export interface MerchantRule {
+  id: number;
+  pattern: string;
+  category: string;
+  priority: number;
+  created_at: string;
+  updated_at: string;
+}
+

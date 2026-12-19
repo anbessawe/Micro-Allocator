@@ -1,0 +1,124 @@
+"""CSV bank import endpoints: preview, commit and merchant rules."""
+
+from __future__ import annotations
+
+from typing import List
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.orm import Session
+
+from api.auth import require_user
+from api.database import get_db
+from api.schemas import (
+    ImportCommitRequest,
+    ImportCommitResult,
+    ImportPreviewRequest,
+    ImportPreviewResponse,
+    MerchantRuleCreate,
+    MerchantRuleResponse,
+    MerchantRuleUpdate,
+)
+from api.services import imports as imports_service
+
+router = APIRouter(prefix="/api/imports", tags=["imports"])
+
+
+def _bad_request(exc: ValueError) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+
+@router.post("/preview", response_model=ImportPreviewResponse)
+def preview_import(
+    payload: ImportPreviewRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> ImportPreviewResponse:
+    """Parse a statement CSV into reviewed rows with categories and dup flags."""
+    try:
+        return imports_service.preview_import(db, payload)
+    except ValueError as exc:
+        raise _bad_request(exc) from exc
+
+
+@router.post(
+    "/commit",
+    response_model=ImportCommitResult,
+    status_code=status.HTTP_201_CREATED,
+)
+def commit_import(
+    payload: ImportCommitRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> ImportCommitResult:
+    """Insert approved statement rows in one transaction, skipping duplicates."""
+    try:
+        return imports_service.commit_import(db, payload)
+    except ValueError as exc:
+        raise _bad_request(exc) from exc
+
+
+@router.get("/rules", response_model=List[MerchantRuleResponse])
+def list_rules(
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> List[MerchantRuleResponse]:
+    return [
+        MerchantRuleResponse.model_validate(rule)
+        for rule in imports_service.list_rules(db)
+    ]
+
+
+@router.post(
+    "/rules",
+    response_model=MerchantRuleResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_rule(
+    payload: MerchantRuleCreate,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> MerchantRuleResponse:
+    try:
+        rule = imports_service.create_rule(db, payload)
+    except imports_service.RuleConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+    except ValueError as exc:
+        raise _bad_request(exc) from exc
+    return MerchantRuleResponse.model_validate(rule)
+
+
+@router.put("/rules/{rule_id}", response_model=MerchantRuleResponse)
+def update_rule(
+    rule_id: int,
+    payload: MerchantRuleUpdate,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> MerchantRuleResponse:
+    try:
+        rule = imports_service.update_rule(db, rule_id, payload)
+    except imports_service.RuleConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+    except ValueError as exc:
+        raise _bad_request(exc) from exc
+    if rule is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Merchant rule not found"
+        )
+    return MerchantRuleResponse.model_validate(rule)
+
+
+@router.delete("/rules/{rule_id}")
+def delete_rule(
+    rule_id: int,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> dict:
+    if not imports_service.delete_rule(db, rule_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Merchant rule not found"
+        )
+    return {"deleted": True}

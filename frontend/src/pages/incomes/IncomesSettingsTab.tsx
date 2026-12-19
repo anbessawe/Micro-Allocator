@@ -4,6 +4,7 @@ import { toast } from "sonner";
 
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { Field } from "@/components/forms/Field";
+import { BankImportCard } from "@/components/imports/BankImportCard";
 import { RecurringSchedulesCard } from "@/components/recurring/RecurringSchedulesCard";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -252,6 +253,8 @@ export function IncomesSettingsTab() {
           </form>
         </CardContent>
       </Card>
+
+      <BankImportCard categories={categories.data ?? []} />
 
       <RecurringSchedulesCard
         kind="income"

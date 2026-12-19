@@ -282,6 +282,156 @@ class MonthlyReportResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# CSV bank imports and merchant rules
+# ---------------------------------------------------------------------------
+
+#: Hard bounds so a pasted/uploaded statement cannot exhaust the request or DB.
+MAX_IMPORT_CSV_CHARS = 2_000_000
+MAX_IMPORT_ROWS = 5000
+
+
+class ImportMapping(BaseModel):
+    """CSV header names for each logical column; ``None`` disables a column."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    date: Optional[str] = None
+    description: Optional[str] = None
+    amount: Optional[str] = None
+    debit: Optional[str] = None
+    credit: Optional[str] = None
+    category: Optional[str] = None
+
+    @field_validator("date", "description", "amount", "debit", "credit", "category")
+    @classmethod
+    def _strip_optional(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+
+class ImportPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    csv_text: str = Field(min_length=1, max_length=MAX_IMPORT_CSV_CHARS)
+    account: str = Field(default="", max_length=80)
+    mapping: Optional[ImportMapping] = None
+
+    @field_validator("account")
+    @classmethod
+    def _strip_account(cls, value: str) -> str:
+        return value.strip()
+
+
+class ImportPreviewRow(BaseModel):
+    line: int
+    date: str
+    description: str
+    amount: str
+    category: Optional[str] = None
+    category_source: Literal["bank", "rule", "fallback"]
+    duplicate: bool
+    errors: List[str]
+
+
+class ImportPreviewResponse(BaseModel):
+    columns: List[str]
+    mapping: ImportMapping
+    rows: List[ImportPreviewRow]
+    warnings: List[str]
+    total_rows: int
+    valid_rows: int
+    duplicate_rows: int
+    invalid_rows: int
+
+
+class ImportCommitRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    line: int = Field(ge=1)
+    date: date
+    description: str = Field(min_length=1, max_length=300)
+    amount: Decimal
+    category: str = Field(min_length=1, max_length=80)
+    subcategory: str = Field(default="", max_length=120)
+    notes: str = Field(default="", max_length=2000)
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def _validate_amount(cls, value: object) -> Decimal:
+        parsed = _strict_decimal(value, "amount")
+        if parsed == Decimal("0.00"):
+            raise ValueError("Imported transaction amount must not be zero")
+        return parsed
+
+    @field_validator("description", "category", "subcategory", "notes")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+
+class ImportCommitRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    account: str = Field(default="", max_length=80)
+    filename: str = Field(default="", max_length=200)
+    rows: List[ImportCommitRow] = Field(min_length=1, max_length=MAX_IMPORT_ROWS)
+
+    @field_validator("account", "filename")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+
+class ImportCommitResult(BaseModel):
+    imported: int
+    skipped_duplicates: int
+    transaction_ids: List[int]
+    skipped_lines: List[int]
+
+
+class MerchantRuleCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pattern: str = Field(min_length=1, max_length=120)
+    category: str = Field(min_length=1, max_length=80)
+    priority: int = Field(default=0, ge=-1000, le=1000)
+
+    @field_validator("pattern", "category")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+
+class MerchantRuleUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pattern: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    category: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    priority: Optional[int] = Field(default=None, ge=-1000, le=1000)
+
+    @field_validator("pattern", "category")
+    @classmethod
+    def _strip_optional(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+
+class MerchantRuleResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    pattern: str
+    category: str
+    priority: int
+    created_at: datetime
+    updated_at: datetime
+
+
+# ---------------------------------------------------------------------------
 # Recurring income / payment schedules
 # ---------------------------------------------------------------------------
 

@@ -106,8 +106,34 @@ class Transaction(Base):
     )
     source: Mapped[str] = mapped_column(String(40), nullable=False, default="Manual")
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    #: Deterministic hash for CSV/document imports; NULL for manual entries.
+    import_hash: Mapped[Optional[str]] = mapped_column(
+        String(64), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class MerchantRule(Base):
+    """Maps a merchant/description pattern to a tracker category."""
+
+    __tablename__ = "merchant_rules"
+    __table_args__ = (
+        UniqueConstraint("pattern", name="uq_merchant_rules_pattern"),
+        Index("idx_merchant_rules_category", "category"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    #: Normalized lowercase pattern matched as a substring of descriptions.
+    pattern: Mapped[str] = mapped_column(String(120), nullable=False)
+    category: Mapped[str] = mapped_column(String(80), nullable=False)
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
     )
 
 

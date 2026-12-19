@@ -16,7 +16,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from api import auth
 from api.config import get_settings
 from api.database import SessionLocal, init_db
-from api.routers import dashboard, scenarios, sections, tracker
+from api.routers import dashboard, imports, scenarios, sections, tracker
 from api.services import ledger as ledger_service
 
 
@@ -55,6 +55,7 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(dashboard.router)
     app.include_router(scenarios.router)
+    app.include_router(imports.router)
     app.include_router(sections.router)
     app.include_router(tracker.router)
 

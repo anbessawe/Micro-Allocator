@@ -57,6 +57,17 @@ Notes:
 - Child support and mortgage are **Payments** categories, not separate sections
   or sub-tabs. Child support retains a structured record (payer, recipient, case
   number) and is listed with payment records.
+- **CSV bank import** lives in Incomes → Settings and Payments → Settings:
+  upload a statement CSV → preview parsed rows with suggested categories,
+  duplicate flags and parse errors → commit the approved rows. Headers are
+  auto-detected (`date`, `description`, `amount` or `debit`/`credit`, optional
+  `category`; US month-first dates); amounts accept `$`, thousands separators
+  and parentheses for negatives. Suggested categories use the bank's category
+  first, then `merchant_rules` (higher priority, then longest pattern), then the
+  `Other Income` / `Other Expenses` fallback for review. Re-uploaded rows are
+  skipped using `transactions.import_hash` (account + date + amount +
+  description), comparing occurrences so genuinely identical same-day rows are
+  preserved.
 - Forecast what-ifs are temporary scenario overrides in the Forecast tab. Saving
   them is an explicit action; durable assumptions live in Settings.
 - The forecast playground seeds category levers from the trailing 3-month
@@ -148,6 +159,9 @@ tax escrow, and projected net worth.
   `recurring_monthly_income` and the recurring schedule rows (`amount`,
   `start_date`, `duration_months`) without saving. Saved schedules are edited in
   the Incomes Settings tab.
+- Imported bank CSV credits land as ordinary positive transactions (source
+  `CSV Import`); card/statement rows do not bypass the income/payment sign
+  rules of their chosen category.
 
 ### Payments
 
@@ -163,6 +177,9 @@ tax escrow, and projected net worth.
 - Forecast what-ifs can override `history_months`, `monthly_inflation_percent`,
   `recurring_monthly_payments` and the recurring schedule rows without saving.
   Saved schedules are edited in the Payments Settings tab.
+- Imported bank CSV debits land as ordinary negative transactions (source
+  `CSV Import`) and are categorized with the same rules as income imports;
+  `Child Support` rows are auto-flagged.
 
 ## Stack
 
@@ -249,7 +266,7 @@ Health check: `GET /api/health`
 PostgreSQL schemas are managed by Alembic (`alembic/`). `init_db()` runs
 `alembic upgrade head` on startup, serialized by a PostgreSQL advisory lock, and
 stamps databases created before Alembic at the baseline revision
-(`0001_baseline`) before upgrading to head (currently `0002_named_scenarios`).
+(`0001_baseline`) before upgrading to head (currently `0003_bank_imports`).
 SQLite test/local databases keep using `create_all`, and
 `tests/test_migrations.py` proves the revision matches the ORM models.
 
@@ -308,6 +325,11 @@ cd frontend && npm test && npm run build
 - `GET|POST /api/tracker/recurring`, `PUT|DELETE /api/tracker/recurring/{id}`
 - `GET /api/tracker/categories`, `GET /api/tracker/export/transactions.csv`
 - `GET /api/tracker/summary`, `GET /api/tracker/reports/monthly`
+- `POST /api/imports/preview`, `POST /api/imports/commit` — CSV bank statement
+  preview → commit (header auto-mapping, merchant→category rules, multiset
+  dedupe via `transactions.import_hash`).
+- `GET|POST /api/imports/rules`, `PUT|DELETE /api/imports/rules/{id}` —
+  merchant pattern → category rules (case-insensitive, priority-ordered).
 
 Forecast endpoints accept an optional `months` query parameter. Section
 forecast endpoints also accept temporary what-if query overrides matching their

@@ -1,6 +1,6 @@
 # Handoff Note — micro-allocator
 
-**Snapshot:** 2026-12-19 · code HEAD `946e45e` (pushed, CI green, deployed to https://money.cascadeplanner.com); `note.md` committed on top
+**Snapshot:** 2026-12-19 · `946e45e` pushed/deployed; docs commits `33b019e` + `e43dbca` + the CSV importer slice land on top of `main`
 **For:** whoever picks up next (another agent or qwen4), especially if the previous model's free quota runs out.
 Read this file top-to-bottom before editing anything, then read `AGENTS.md`, `.opencode/rules/*.md`, and `README.md`.
 
@@ -9,9 +9,10 @@ Read this file top-to-bottom before editing anything, then read `AGENTS.md`, `.o
 ## 0. TL;DR
 
 - **Just shipped (live in prod):** Investments Tax Center, robust category baselines (mean/median + outlier exclusion), named forecast scenarios with URL restore and save-diff confirmation.
+- **Shipped in this slice (verify CI, then deploy):** CSV bank importer — `/api/imports` preview/commit + `merchant_rules` CRUD, migration `0003_bank_imports`, multiset dedupe via `transactions.import_hash`, `BankImportCard` + `MerchantRulesCard` wired into Incomes/Payments Settings (design in `specs/csv_bank_import_design.md`, contract in §5.4).
 - **Next work (already approved by the user — they answered "all of them"):** the 12 forecast improvements in §7. Recommended order is in §7.3.
-- **Also wanted by the user (design approved in principle):** AI document ingestion — bank statements (CSV/PDF), mortgage statements (PDF), W-2s (PDF) → extracted, validated, previewed, then committed to transactions / recurring schedules / tax records. Full design + OCR choice in §8.
-- **Working tree:** code clean at `946e45e`; `note.md` is the only doc added on top.
+- **Also wanted by the user (design approved in principle):** AI document ingestion — bank statements (CSV/PDF), mortgage statements (PDF), W-2s (PDF) → extracted, validated, previewed, then committed to transactions / recurring schedules / tax records. Full design + OCR choice in §8; CSV foundation (§8.5 step 1) is now done.
+- **Working tree:** code complete; docs commits `33b019e` + `e43dbca` precede the importer slice commit.
 
 ---
 
@@ -32,13 +33,13 @@ From `AGENTS.md`, `README.md`, `.opencode/rules/*.md`:
 
 ## 2. Verification commands (what "green" means)
 
-As of `946e45e`:
+As of `946e45e` (updated after the CSV importer slice):
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Backend tests | `python -m pytest tests/ -q` | **78 passed** |
+| Backend tests | `python -m pytest tests/ -q` | **88 passed** |
 | Frontend typecheck | `cd frontend && npx tsc --noEmit` | clean |
-| Frontend tests | `cd frontend && npx vitest run` | **86 passed**, 4 files |
+| Frontend tests | `cd frontend && npx vitest run` | **98 passed**, 5 files |
 | Frontend prod build | `cd frontend && npm run build` | ok (Vite warns on >500 kB chunk; expected) |
 
 Notes:
@@ -86,8 +87,9 @@ Notes:
 - `api/services/tax.py` — tax aggregation (`investments_tax`) + `tax_summary_csv`.
 - `api/services/scenarios.py` — named-scenario list/get/create/update/delete; `MAX_SCENARIOS_PER_SECTION = 25` (raises `ScenarioLimitError` → 400); duplicate name per section (case-insensitive) raises `ScenarioConflictError` → 409. Payload/name validation lives in `api/schemas.py`: `SCENARIO_NAME_MAX_LENGTH = 80`, `SCENARIO_PAYLOAD_MAX_BYTES = 8192`, `_validate_scenario_name`, `_validate_scenario_payload`, `_reject_json_floats`.
 - `api/services/ledger.py`, `api/services/tracker.py`.
+- `api/services/imports.py` — CSV bank import parser + commit/dedupe (`preview_import`, `commit_import`, `import_hash`) and merchant rule CRUD; router `api/routers/imports.py` mounted at `/api/imports`. Design: `specs/csv_bank_import_design.md`.
 - `api/migrations.py` — runs Alembic upgrade at startup (stamps legacy DBs at `0001_baseline`).
-- `alembic/versions/0001_baseline_baseline_schema.py`, `0002_named_scenarios.py`.
+- `alembic/versions/0001_baseline_baseline_schema.py`, `0002_named_scenarios.py`, `0003_bank_imports.py` (merchant rules + `transactions.import_hash`).
 - `core/`, `engines/`, `ai/`, `ops/`, `runner.py` — deterministic engine + scanner/runner/security. `ai/gate.py` is the existing OpenAI-compatible LLM client pattern (stdlib `urllib` to `LLM_HOST`, Pydantic `model_json_schema()`, `temperature=0.0`, fail-safe) to copy for future `ai/extract.py`. `ops/config.py` defaults `llm_model` (`Qwen4-35B-A3B-Uncensored-oQ4e-mtp`); prod `LLM_HOST` defaults to `http://host.docker.internal:11434` (local Ollama/omlx). Tests: `tests/test_migrations.py`, `tests/test_core.py`, `tests/test_engines.py`, `tests/test_gate.py`, `tests/test_runner.py`, etc.
 
 ### Frontend (`frontend/src/`)
@@ -138,24 +140,57 @@ Notes:
 
 ---
 
+### 5.4 CSV bank importer (foundation for document ingestion)
+
+- `POST /api/imports/preview` — `{csv_text, account?, mapping?}` → parsed rows with
+  `category`, `category_source` (`bank|rule|fallback`), `duplicate`, `errors`,
+  resolved `mapping`, counts (`total_rows`, `valid_rows`, `duplicate_rows`,
+  `invalid_rows`) and `warnings`. Read-only.
+- `POST /api/imports/commit` — `{account?, filename?, rows[]}` → 201
+  `{imported, skipped_duplicates, transaction_ids, skipped_lines}`; validates
+  category existence and sign rules, inserts in one transaction, sets
+  `source="CSV Import"` and `notes="Imported from <filename>"` (unless row notes).
+- `GET/POST /api/imports/rules`, `PUT/DELETE /api/imports/rules/{id}` —
+  `merchant_rules` (`pattern` normalized lowercase unique, `category`, `priority`);
+  duplicate pattern → 409, unknown category → 400.
+- Parsing: CSV ≤ 2,000,000 chars and ≤ 5,000 rows; header auto-detect for date
+  / description / amount or debit+credit / optional category (US month-first
+  dates, `$`/commas/parentheses handled); explicit `mapping` overrides.
+- Dedupe: `import_hash = sha256(account|ISO date|amount 2dp|collapsed description)`
+  stored on `transactions.import_hash` (non-unique index). Duplicate detection is
+  multiset-based: a row is skipped when its occurrence index within the request
+  is below the number of already-imported rows with the same hash, so identical
+  same-day charges still import once and re-uploading a file skips all of them.
+- Category suggestion order: bank category (if it exists) → matching rule
+  (priority desc, then longest pattern) → `Other Income`/`Other Expenses`
+  fallback by sign (shown for review in the UI).
+- Frontend: `components/imports/BankImportCard.tsx` (upload CSV → preview →
+  summary/warnings → grid → fallback-category review selects → invalid rows →
+  commit; includes merchant-rule management) wired into Incomes Settings and
+  Payments Settings; pure helpers in `lib/imports.ts` + `lib/imports.test.ts`.
+
+---
+
 ## 6. Gotchas / known quirks
 
 - **`InvestmentsSettings.splits`** must include all four buckets (`core`, `radar`, `shield`, `income`) summing to 1; the default was fixed to include `"income": "0.00"` (a GET→PUT defaults round-trip used to 422). Don't drop it.
 - **`formatPercent`** uses integer string-shift truncation (not rounding) — existing tests encode that. Tax tab deliberately uses its own `rateToPercentLabel`. If you touch `formatPercent`, update tests and both call sites knowingly.
 - **No JSON floats for money.** Pydantic schemas use strict decimal coercion; scenario payloads use `_reject_json_floats`. The frontend `MultiLineChart` converts decimal strings to JS `Number` for SVG geometry only — that's display, not money math.
+- **CSV imports send JSON, not multipart.** The browser reads the file with `File.text()` and posts `{csv_text, ...}`; no `UploadFile`/`python-multipart` today. The §8.2 document design still assumes multipart — keep that in mind when adding PDF uploads (multipart becomes genuinely necessary there).
+- **Commit payload `filename`.** `BankImportCard` sends `filename ?? ""` because the backend field defaults to `""`; the backend renders `"Imported from CSV"` when no filename is given.
 - **Category levers vs assumptions.** Save assumptions persists the section settings; category lever overrides only persist via named scenarios.
 - **Scenario apply path.** `useNamedScenarios` calls the page callback (`applyScenario`); on success it applies `appliedLevers` into the card (keyed by `appliedToken`). When adding scenario fields, update: page state, build/validate functions, and the defensive key checks in each `applyScenario`.
 - **Recurring schedules are monthly-only today** (`_schedule_values` builds month offsets from `start_date`; `duration_months = 0` means ongoing). Cadence/one-off support is item #1 below.
 - **`_forecast_series`** computes the saved income/payment base from the trailing `history_months` **mean**, while playground levers seed from the 3-month baseline (mean/median + outliers). Item #4 unifies this.
 - **Overall forecast** currently chains income/payments/investments and reports `projected_net_worth = investment value + cumulative net cash flow` with no starting cash buffer (item #2) and no surplus sweep (item #3).
-- **Alembic test parity.** `tests/test_migrations.py` asserts head revision == `0002_named_scenarios` today; every new migration must update that assertion and keep model↔migration parity.
+- **Alembic test parity.** `tests/test_migrations.py` asserts head revision == `0003_bank_imports` today; every new migration must update that assertion and keep model↔migration parity.
 - **Subagent/non-interactive shells** don't have the temp venv on PATH; always invoke the venv python explicitly or recreate it (see §2).
 
 ---
 
 ## 7. Immediate roadmap — forecast improvements ("all of them")
 
-The user asked what would help forecasts; the list below was proposed and the user said **"all of them"**. Effort tags are rough (S/M/L). None of these are started — the tree is clean at `946e45e`.
+The user asked what would help forecasts; the list below was proposed and the user said **"all of them"**. Effort tags are rough (S/M/L). None are started — the tree is at `946e45e` + the CSV importer slice.
 
 ### Tier 1 — Modeling realism
 
@@ -195,7 +230,12 @@ The user wants the app to ingest real documents (bank statements, mortgage state
 
 ### 8.1 Foundation — CSV bank importer (deterministic, no AI)
 
-Agreed next roadmap pick:
+**Implemented** in `api/services/imports.py` + `api/routers/imports.py` + migration
+`0003_bank_imports` + `specs/csv_bank_import_design.md` (see §5.4 for the full
+contract). The preview/commit, dedupe and merchant-rule plumbing is reused by
+the document ingestion below.
+
+Planned details for reference:
 
 - **Preview-then-commit:** `POST .../imports/preview` parses a CSV into normalized candidate rows with per-row validation and duplicate flags; `POST .../imports/commit` inserts only approved rows in one transaction.
 - **Merchant → category rules:** persisted table (+ Alembic migration) and CRUD; rules auto-suggest categories in the preview.
@@ -270,14 +310,14 @@ Chosen approach for scanned/image PDFs, applied after deterministic text-layer t
 
 ### 8.5 Phased delivery
 
-1. **CSV bank importer foundation** (§8.1): preview/commit, merchant→category rules, dedupe hash, upload endpoint (`python-multipart`), preview grid UI. Deterministic, no AI, no OCR deps.
+1. **CSV bank importer foundation** (§8.1): preview/commit, merchant→category rules, dedupe hash, preview grid UI. Deterministic, no AI, no OCR deps. **Done** — JSON bodies (no `python-multipart`/`UploadFile` needed; the browser reads the file with `file.text()`).
 2. **Document extraction (text-layer PDFs + CSV):** `ai/extract.py`, `api/services/documents.py`, upload/preview/commit endpoints, `tax_documents` + `merchant_rules` migration, W-2 and mortgage extraction (rigid, easiest), bank PDF extraction, reconciliation checks, preview UI.
 3. **Tax Center + mortgage integration:** "Employment income & withholding" section in `/investments/tax` (read-only W-2 totals + withholding vs estimated tax), mortgage card/auto-filled schedule in Payments; 1099-INT/DIV if wanted.
 4. **Scanned-image OCR:** add OCRmyPDF/Tesseract deps to Dockerfile/requirements, Tesseract confidence flags, test on synthetic scans. Add vision-LLM fallback only if needed.
 
 ### 8.6 Open questions for the user (confirm before starting §8.2+)
 
-- **Order:** CSV importer foundation first, then W-2 + mortgage extraction? (Default: yes — CSV first.)
+- **Order:** CSV importer foundation first, then W-2 + mortgage extraction? — **Resolved: CSV foundation shipped; W-2 + mortgage extraction is next.**
 - **Formats first:** CSV + text-layer PDF only, scanned OCR in a later phase? (Default: yes.)
 - **LLM privacy:** require local-only `LLM_HOST` and warn/block remote endpoints? (Default: local-only, warn/block.)
 - **W-2 scope:** W-2 only first (Boxes 1–6, 16–17) vs. W-2 + 1099-INT/DIV immediately? (Default: W-2 first, 1099s later.)
