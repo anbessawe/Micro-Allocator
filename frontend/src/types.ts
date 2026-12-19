@@ -150,6 +150,7 @@ export interface RecurringScenarioEntry {
 export interface OverallSettings {
   forecast_months: number;
   savings_target_percent: string;
+  starting_cash: string;
 }
 
 export interface InvestmentsSettings {
@@ -233,6 +234,7 @@ export interface OverallForecastPoint {
   projected_payments: string;
   projected_net_cash_flow: string;
   cumulative_net_cash_flow: string;
+  projected_cash_balance: string;
   projected_investment_value: string;
   projected_tax_escrow: string;
   projected_net_worth: string;
@@ -242,6 +244,9 @@ export interface OverallForecast {
   assumptions: OverallSettings;
   starting_investment_value: string;
   starting_net_worth: string;
+  starting_cash: string;
+  lowest_cash_month: string | null;
+  lowest_cash_balance: string;
   points: OverallForecastPoint[];
 }
 
@@ -374,6 +379,7 @@ export interface OverallScenario {
   assumptions: OverallSettings;
   starting_investment_value: string;
   starting_net_worth: string;
+  starting_cash: string;
   horizon_months: number;
   scenarios: ForecastScenarioSeries[];
 }

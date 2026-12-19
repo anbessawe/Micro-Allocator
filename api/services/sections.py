@@ -992,7 +992,12 @@ def overall_forecast(
         parse_decimal(investments["starting_value"])
     )
     starting_net_worth = starting_investment_value
+    starting_cash = money(
+        parse_decimal(settings.starting_cash, field="starting_cash")
+    )
     cumulative_net = ZERO
+    lowest_cash = starting_cash
+    lowest_cash_month: Optional[str] = None
     points: List[OverallForecastPoint] = []
     for idx in range(count):
         income_point = income["points"][idx]
@@ -1003,6 +1008,10 @@ def overall_forecast(
             - parse_decimal(payment_point.projected_payments)
         )
         cumulative_net = money(cumulative_net + net)
+        cash_balance = money(starting_cash + cumulative_net)
+        if cash_balance < lowest_cash:
+            lowest_cash = cash_balance
+            lowest_cash_month = income_point.month
         projected_value = money(
             parse_decimal(investment_point.projected_value)
         )
@@ -1017,6 +1026,7 @@ def overall_forecast(
                 ),
                 projected_net_cash_flow=net,
                 cumulative_net_cash_flow=cumulative_net,
+                projected_cash_balance=cash_balance,
                 projected_investment_value=projected_value,
                 projected_tax_escrow=parse_decimal(
                     investment_point.projected_tax_escrow
@@ -1029,6 +1039,9 @@ def overall_forecast(
         "assumptions": assumptions,
         "starting_investment_value": starting_investment_value,
         "starting_net_worth": starting_net_worth,
+        "starting_cash": starting_cash,
+        "lowest_cash_month": lowest_cash_month,
+        "lowest_cash_balance": lowest_cash,
         "points": points,
     }
 
@@ -1064,6 +1077,9 @@ def overall_scenario(
             db, months=count, monthly_amounts=payment_amounts or {}
         )
         investments = investment_forecast(db, cfg, months=count)
+        starting_cash = money(
+            parse_decimal(settings.starting_cash, field="starting_cash")
+        )
         cumulative_net = ZERO
         for idx in range(count):
             income_point = income["points"][idx]
@@ -1088,6 +1104,7 @@ def overall_scenario(
                     ),
                     projected_net_cash_flow=net,
                     cumulative_net_cash_flow=cumulative_net,
+                    projected_cash_balance=money(starting_cash + cumulative_net),
                     projected_investment_value=projected_value,
                     projected_tax_escrow=parse_decimal(
                         investment_point.projected_tax_escrow
@@ -1126,6 +1143,7 @@ def overall_scenario(
         "assumptions": settings,
         "starting_investment_value": baseline["starting_investment_value"],
         "starting_net_worth": baseline["starting_net_worth"],
+        "starting_cash": baseline["starting_cash"],
         "horizon_months": count,
         "scenarios": scenarios,
     }

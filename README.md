@@ -142,7 +142,14 @@ The Overall report decomposes flows for the selected period (30/90/365 days):
 
 The Overall forecast chains the Incomes, Payments, and Investments projections
 and reports monthly projected income, payments, net cash flow, investment value,
-tax escrow, and projected net worth.
+tax escrow, and projected net worth. It also tracks a **cash runway**: the
+`starting_cash` Overall setting seeds a projected cash balance
+(`starting_cash + cumulative net cash flow`) per month, and the response
+surfaces `starting_cash`, `lowest_cash_balance` and `lowest_cash_month` (the
+month the projected balance is lowest, `null` when it never drops below the
+starting balance). The Overall Settings tab owns `starting_cash` (default
+`0.00`, any sign); the Forecast tab flags a warning when the runway dips
+negative.
 
 ### Incomes
 

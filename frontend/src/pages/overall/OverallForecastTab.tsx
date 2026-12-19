@@ -22,7 +22,12 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
-import { formatMoney, formatPercent, isIntegerInRange } from "@/lib/format";
+import {
+  formatMoney,
+  formatPercent,
+  isIntegerInRange,
+  isNegativeMoneyString,
+} from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import {
   toScenarioControls,
@@ -57,6 +62,11 @@ const forecastColumns: ColDef<OverallForecastPoint>[] = [
   {
     field: "cumulative_net_cash_flow",
     headerName: "Cumulative net cash flow",
+    valueFormatter: moneyFormatter,
+  },
+  {
+    field: "projected_cash_balance",
+    headerName: "Projected cash balance",
     valueFormatter: moneyFormatter,
   },
   {
@@ -226,6 +236,17 @@ export function OverallForecastTab() {
 
       {data && (
         <>
+          {data.lowest_cash_month !== null &&
+            isNegativeMoneyString(data.lowest_cash_balance) && (
+              <Alert variant="warning">
+                <AlertTitle>Cash runway dips negative</AlertTitle>
+                <AlertDescription>
+                  Projected cash reaches {formatMoney(data.lowest_cash_balance)}{" "}
+                  in {data.lowest_cash_month} before recoveries. Increase
+                  starting cash or trim payments to keep the runway positive.
+                </AlertDescription>
+              </Alert>
+            )}
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <StatCard
               label="Starting investment value"
@@ -255,6 +276,25 @@ export function OverallForecastTab() {
                 data.points[data.points.length - 1]?.cumulative_net_cash_flow,
               )}
               hint="Income minus payments across the horizon"
+            />
+            <StatCard
+              label="Starting cash"
+              value={formatMoney(data.starting_cash)}
+              hint="Overall settings runway baseline"
+            />
+            <StatCard
+              label="Lowest projected cash"
+              value={formatMoney(data.lowest_cash_balance)}
+              hint={
+                data.lowest_cash_month
+                  ? `Lowest month: ${data.lowest_cash_month}`
+                  : "Never below the starting cash"
+              }
+              tone={
+                isNegativeMoneyString(data.lowest_cash_balance)
+                  ? "negative"
+                  : "positive"
+              }
             />
           </div>
 

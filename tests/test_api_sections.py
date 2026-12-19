@@ -523,6 +523,82 @@ def test_sections_end_to_end(client: TestClient) -> None:
     assert overall_forecast.status_code == 200, overall_forecast.text
     assert len(overall_forecast.json()["points"]) == 2
 
+    # --- Cash runway: starting cash + projected balance + low-cash marker --
+    default_settings = client.get("/api/overall/settings")
+    assert default_settings.status_code == 200, default_settings.text
+    assert Decimal(default_settings.json()["starting_cash"]) == Decimal("0.00")
+
+    runway_forecast = client.get("/api/overall/forecast?months=2")
+    runway_data = runway_forecast.json()
+    assert Decimal(runway_data["starting_cash"]) == Decimal("0.00")
+    assert runway_data["lowest_cash_month"] is None
+    assert Decimal(runway_data["lowest_cash_balance"]) == Decimal("0.00")
+    for point in runway_data["points"]:
+        # With no starting cash the projected balance equals the cumulative
+        # net cash flow, so the runway is self-consistent.
+        assert Decimal(point["projected_cash_balance"]) == Decimal(
+            point["cumulative_net_cash_flow"]
+        )
+
+    updated_overall = client.put(
+        "/api/overall/settings",
+        json={
+            "forecast_months": 12,
+            "savings_target_percent": "20.00",
+            "starting_cash": "1000.00",
+        },
+    )
+    assert updated_overall.status_code == 200, updated_overall.text
+    assert Decimal(updated_overall.json()["starting_cash"]) == Decimal(
+        "1000.00"
+    )
+
+    runway_forecast = client.get("/api/overall/forecast?months=2")
+    runway_data = runway_forecast.json()
+    assert Decimal(runway_data["starting_cash"]) == Decimal("1000.00")
+    runway_points = runway_data["points"]
+    assert Decimal(runway_points[0]["projected_cash_balance"]) == Decimal(
+        runway_points[0]["cumulative_net_cash_flow"]
+    ) + Decimal("1000.00")
+    assert Decimal(runway_points[1]["projected_cash_balance"]) == Decimal(
+        runway_points[1]["cumulative_net_cash_flow"]
+    ) + Decimal("1000.00")
+    # The lowest balance month is tracked (cash here never dips below the
+    # starting 1000.00, so the marker stays unset at the starting balance).
+    assert Decimal(runway_data["lowest_cash_balance"]) <= Decimal("1000.00")
+
+    negative_cash = client.put(
+        "/api/overall/settings",
+        json={
+            "forecast_months": 12,
+            "savings_target_percent": "20.00",
+            "starting_cash": "-500.00",
+        },
+    )
+    assert negative_cash.status_code == 200, negative_cash.text
+    assert Decimal(negative_cash.json()["starting_cash"]) == Decimal("-500.00")
+
+    bad_starting_cash = client.put(
+        "/api/overall/settings",
+        json={
+            "forecast_months": 12,
+            "savings_target_percent": "20.00",
+            "starting_cash": 1000.0,
+        },
+    )
+    assert bad_starting_cash.status_code == 422, bad_starting_cash.text
+
+    # Restore the default starting cash for the rest of the suite.
+    restored_overall = client.put(
+        "/api/overall/settings",
+        json={
+            "forecast_months": 12,
+            "savings_target_percent": "20.00",
+            "starting_cash": "0.00",
+        },
+    )
+    assert restored_overall.status_code == 200, restored_overall.text
+
     # --- Category baselines seed the lever sliders (rolling 3-month avg) ---
     income_baselines = client.get("/api/incomes/category-baselines")
     assert income_baselines.status_code == 200, income_baselines.text

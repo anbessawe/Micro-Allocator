@@ -13,6 +13,7 @@ import {
   isDecimalInRange,
   isIntegerInRange,
   isIsoDateString,
+  isNegativeMoneyString,
   isNonNegativeDecimal,
   isPositiveDecimal,
   negatePositiveAmount,
@@ -189,4 +190,21 @@ describe("cadence helpers", () => {
       expect(isCadenceValue(value)).toBe(false);
     },
   );
+});
+
+describe("isNegativeMoneyString", () => {
+  it("detects strictly negative money strings", () => {
+    expect(isNegativeMoneyString("-0.01")).toBe(true);
+    expect(isNegativeMoneyString("-1234.56")).toBe(true);
+    expect(isNegativeMoneyString(" -5.00 ")).toBe(true);
+  });
+
+  it("treats zero, positive and malformed input as non-negative", () => {
+    expect(isNegativeMoneyString("0")).toBe(false);
+    expect(isNegativeMoneyString("-0.00")).toBe(false);
+    expect(isNegativeMoneyString("0.00")).toBe(false);
+    expect(isNegativeMoneyString("12.5")).toBe(false);
+    expect(isNegativeMoneyString("")).toBe(false);
+    expect(isNegativeMoneyString("nope")).toBe(false);
+  });
 });

@@ -236,3 +236,10 @@ export const CADENCE_LABELS: Record<CadenceValue, string> = {
 export function isCadenceValue(raw: string): raw is CadenceValue {
   return (CADENCE_VALUES as readonly string[]).includes(raw);
 }
+
+/** True when a money string parses to a value strictly below zero. */
+export function isNegativeMoneyString(raw: string): boolean {
+  if (typeof raw !== "string") return false;
+  const scaled = decimalToScaled(raw, 2);
+  return scaled !== null && scaled < BigInt(0);
+}

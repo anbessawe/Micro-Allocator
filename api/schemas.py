@@ -668,11 +668,17 @@ class OverallSettings(BaseModel):
     savings_target_percent: Decimal = Field(
         default=Decimal("20.00"), ge=Decimal("0"), le=Decimal("100")
     )
+    starting_cash: Decimal = Field(default=Decimal("0.00"))
 
     @field_validator("savings_target_percent", mode="before")
     @classmethod
     def _validate_target(cls, value: object) -> Decimal:
         return _coerce_decimal(value, "savings_target_percent")
+
+    @field_validator("starting_cash", mode="before")
+    @classmethod
+    def _validate_starting_cash(cls, value: object) -> Decimal:
+        return _coerce_decimal(value, "starting_cash")
 
 
 class InvestmentsSettings(BaseModel):
@@ -939,6 +945,7 @@ class OverallForecastPoint(BaseModel):
     projected_payments: Decimal
     projected_net_cash_flow: Decimal
     cumulative_net_cash_flow: Decimal
+    projected_cash_balance: Decimal
     projected_investment_value: Decimal
     projected_tax_escrow: Decimal
     projected_net_worth: Decimal
@@ -948,6 +955,9 @@ class OverallForecastResponse(BaseModel):
     assumptions: OverallSettings
     starting_investment_value: Decimal
     starting_net_worth: Decimal
+    starting_cash: Decimal
+    lowest_cash_month: Optional[str] = None
+    lowest_cash_balance: Decimal
     points: List[OverallForecastPoint]
 
 
@@ -1093,6 +1103,7 @@ class OverallScenarioResponse(BaseModel):
     assumptions: OverallSettings
     starting_investment_value: Decimal
     starting_net_worth: Decimal
+    starting_cash: Decimal
     horizon_months: int
     scenarios: List[ForecastScenarioSeries]
 

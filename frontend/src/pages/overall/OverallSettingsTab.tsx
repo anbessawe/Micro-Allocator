@@ -23,6 +23,7 @@ import type { OverallSettings } from "@/types";
 const DEFAULT_OVERALL_SETTINGS: OverallSettings = {
   forecast_months: 12,
   savings_target_percent: "20.00",
+  starting_cash: "0.00",
 };
 
 export function OverallSettingsTab() {
@@ -55,6 +56,7 @@ function OverallSettingsForm({
   const [form, setForm] = useState({
     forecast_months: String(initial.forecast_months),
     savings_target_percent: initial.savings_target_percent,
+    starting_cash: initial.starting_cash,
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,12 +71,17 @@ function OverallSettingsForm({
       setError("Savings target must be a decimal between 0 and 100.");
       return;
     }
+    if (!isDecimalInRange(form.starting_cash, "-1000000000", "1000000000")) {
+      setError("Starting cash must be a decimal amount.");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
       const updated = await api.put<OverallSettings>("/api/overall/settings", {
         forecast_months: Number.parseInt(form.forecast_months, 10),
         savings_target_percent: form.savings_target_percent.trim(),
+        starting_cash: form.starting_cash.trim(),
       });
       onSaved(updated);
       toast.success("Overall settings saved");
@@ -92,8 +99,8 @@ function OverallSettingsForm({
         <AlertTitle>Overall targets</AlertTitle>
         <AlertDescription>
           These settings control the Overall section&apos;s default projection
-          horizon and savings-rate target. Investment, income and payment
-          assumptions live in their own Settings tabs.
+          horizon, savings-rate target and starting cash runway. Investment,
+          income and payment assumptions live in their own Settings tabs.
         </AlertDescription>
       </Alert>
 
@@ -148,6 +155,21 @@ function OverallSettingsForm({
               disabled={busy}
             />
           </Field>
+          <Field
+            label="Starting cash (USD)"
+            htmlFor="overall-set-cash"
+            hint="Liquid cash the projection starts from (e.g. 5000.00)"
+          >
+            <Input
+              id="overall-set-cash"
+              inputMode="decimal"
+              value={form.starting_cash}
+              onChange={(event) =>
+                setForm((prev) => ({ ...prev, starting_cash: event.target.value }))
+              }
+              disabled={busy}
+            />
+          </Field>
         </CardContent>
       </Card>
 
@@ -163,6 +185,7 @@ function OverallSettingsForm({
               forecast_months: String(DEFAULT_OVERALL_SETTINGS.forecast_months),
               savings_target_percent:
                 DEFAULT_OVERALL_SETTINGS.savings_target_percent,
+              starting_cash: DEFAULT_OVERALL_SETTINGS.starting_cash,
             })
           }
           disabled={busy}
