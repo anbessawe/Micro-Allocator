@@ -95,6 +95,7 @@ export function OverallForecastTab() {
   const [monthsDraft, setMonthsDraft] = useState("");
   const [appliedMonths, setAppliedMonths] = useState<number | null>(null);
   const [inputError, setInputError] = useState<string | null>(null);
+  const [exportBusy, setExportBusy] = useState(false);
   const forecast = useAsyncData(
     () =>
       api.get<OverallForecast>(
@@ -111,6 +112,31 @@ export function OverallForecastTab() {
     () => api.get<PaymentsSettings>("/api/payments/settings"),
     [],
   );
+
+  // One-line assumption provenance stamp for the saved plan.
+  const provenance = useAsyncData(
+    () =>
+      api.get<{ provenance: string }>(
+        appliedMonths
+          ? `/api/overall/forecast/provenance?months=${appliedMonths}`
+          : "/api/overall/forecast/provenance",
+      ),
+    [appliedMonths],
+  );
+
+  async function exportForecastCsv() {
+    setExportBusy(true);
+    try {
+      await api.download(
+        "/api/overall/forecast/export.csv",
+        "micro-allocator-forecast.csv",
+      );
+    } catch (err) {
+      toast.error(safeErrorMessage(err));
+    } finally {
+      setExportBusy(false);
+    }
+  }
 
   const named = useNamedScenarios({
     section: "overall",
@@ -222,6 +248,14 @@ export function OverallForecastTab() {
               <Badge variant="outline">
                 Horizon {data.assumptions.forecast_months} months
               </Badge>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void exportForecastCsv()}
+                disabled={exportBusy}
+              >
+                {exportBusy ? "Exporting…" : "Export CSV"}
+              </Button>
               <Button size="sm" variant="outline" asChild>
                 <Link to="/incomes/forecast">Income assumptions</Link>
               </Button>
@@ -233,6 +267,11 @@ export function OverallForecastTab() {
               </Button>
             </div>
           )}
+          {provenance.data?.provenance ? (
+            <p className="break-words text-xs text-muted-foreground">
+              {provenance.data.provenance}
+            </p>
+          ) : null}
         </CardContent>
       </Card>
 

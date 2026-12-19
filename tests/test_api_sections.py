@@ -1054,6 +1054,36 @@ def test_sections_end_to_end(client: TestClient) -> None:
     assert sweep_off.status_code == 200, sweep_off.text
     assert sweep_off.json()["sweep_surplus"] is False
 
+    # --- Forecast export + provenance ------------------------------------
+    provenance = client.get("/api/overall/forecast/provenance")
+    assert provenance.status_code == 200, provenance.text
+    stamp = provenance.json()["provenance"]
+    assert stamp.startswith("saved plan · 12 mo")
+    assert "income schedules" in stamp
+    assert "payment schedules" in stamp
+    assert "return" in stamp and "deposit" in stamp
+
+    export = client.get("/api/overall/forecast/export.csv")
+    assert export.status_code == 200, export.text
+    assert export.headers["content-type"].startswith("text/csv")
+    assert (
+        export.headers["content-disposition"]
+        == 'attachment; filename="micro-allocator-forecast.csv"'
+    )
+    lines = export.text.strip().splitlines()
+    assert lines[0].startswith("# provenance,")
+    assert lines[1].startswith("month,")
+    # 12 projection rows + header + provenance row.
+    assert len(lines) == 14
+    # The provenance stamp in the CSV matches the provenance endpoint.
+    assert stamp in lines[0]
+
+    export_months = client.get("/api/overall/forecast/export.csv?months=6")
+    assert export_months.status_code == 200, export_months.text
+    months_lines = export_months.text.strip().splitlines()
+    assert "6 mo" in months_lines[0]
+    assert len(months_lines) == 8
+
     # --- Sensitivity ranking: which lever moves the horizon most ---------
     sensitivity = client.post(
         "/api/overall/sensitivity",

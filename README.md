@@ -213,6 +213,16 @@ payment-inflation rate, the Payments playground at its lever inflation rate,
 and the Investments playground at the dividend-yield proxy; a deflation
 failure falls back to the nominal curves.
 
+The Overall forecast also carries an **export + provenance stamp**:
+`GET /api/overall/forecast/export.csv` downloads the saved combined forecast
+as CSV (row 1 is `# provenance,<stamp>`, then the monthly columns), and
+`GET /api/overall/forecast/provenance` returns the one-line stamp built from
+the saved section settings — e.g. `saved plan · 12 mo · 6-mo mean income ·
+2 income schedules · growth +2.0%/mo · 1 payment schedules · inflation
++1.0%/mo · return 9.00%/yr · deposit $150.00/mo`. The Overall forecast tab
+renders the stamp under the settings badges and offers an Export CSV button
+(same download pattern as the Tax Center).
+
 ### Incomes
 
 - Income = transactions with `amount > 0`; categories are seeded as income
@@ -391,6 +401,8 @@ cd frontend && npm test && npm run build
 - `GET /api/overall/report|forecast|settings`, `PUT /api/overall/settings`
 - `POST /api/overall/sensitivity` (tornado: ranked lever impacts on net worth)
 - `POST /api/deflate` (today's-dollars: deflate a money curve at a monthly rate)
+- `GET /api/overall/forecast/export.csv` (CSV download with provenance stamp)
+- `GET /api/overall/forecast/provenance` (one-line assumption provenance)
 - `GET /api/incomes/report|forecast|settings`, `PUT /api/incomes/settings`
   (forecast accepts `baseline_method`/`baseline_exclude_outliers`)
 - `GET /api/payments/report|forecast|settings`, `PUT /api/payments/settings`

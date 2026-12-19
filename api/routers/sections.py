@@ -35,6 +35,7 @@ from api.schemas import (
     PaymentForecastResponse,
     PaymentReportResponse,
     PaymentsSettings,
+    ProvenanceResponse,
     SensitivityRequest,
     SensitivityResponse,
     IncomesSettings,
@@ -142,6 +143,44 @@ def overall_scenario(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
     return OverallScenarioResponse.model_validate(data)
+
+
+@router.get("/overall/forecast/export.csv")
+def overall_forecast_export_csv(
+    months: Optional[int] = Query(default=None, ge=1, le=120),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> Response:
+    """Saved combined forecast as a CSV download with a provenance stamp."""
+    try:
+        content = sections_service.forecast_export_csv(
+            db, _runtime_config(db), _months(months)
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return Response(
+        content=content,
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": 'attachment; filename="micro-allocator-forecast.csv"'
+        },
+    )
+
+
+@router.get("/overall/forecast/provenance", response_model=ProvenanceResponse)
+def overall_forecast_provenance(
+    months: Optional[int] = Query(default=None, ge=1, le=120),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> ProvenanceResponse:
+    """One-line assumption provenance stamp for the saved forecast."""
+    return ProvenanceResponse(
+        provenance=sections_service.forecast_provenance(
+            db, _runtime_config(db), _months(months)
+        )
+    )
 
 
 @router.post("/overall/sensitivity", response_model=SensitivityResponse)

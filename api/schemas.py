@@ -1164,6 +1164,12 @@ class CategoryBaselineResponse(BaseModel):
     exclude_outliers: bool = False
 
 
+class ProvenanceResponse(BaseModel):
+    """One-line assumption provenance stamp for a forecast export."""
+
+    provenance: str
+
+
 class OverallScenarioRequest(BaseModel):
     """What-if levers for the combined Overall playground."""
 

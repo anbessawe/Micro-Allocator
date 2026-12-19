@@ -8,6 +8,8 @@ persisted settings.
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -1850,3 +1852,113 @@ def payment_report(db: Session, days: int = 90) -> Dict[str, Any]:
 def deflate_values(payload: DeflateRequest) -> List[Decimal]:
     """Re-export the deterministic deflation helper for the routers."""
     return _deflate_values(payload)
+
+
+# ---------------------------------------------------------------------------
+# Forecast export + assumption provenance
+# ---------------------------------------------------------------------------
+
+
+def forecast_export_csv(
+    db: Session, cfg: Mapping[str, Any], months: Optional[int] = None
+) -> str:
+    """Render the saved combined forecast as a CSV download.
+
+    The first row carries the one-line assumption provenance stamp; the
+    remaining rows are the monthly projection. Deterministic: the saved
+    plan at the saved horizon (or ``months`` when overridden).
+    """
+    data = overall_forecast(db, cfg, months=months)
+    provenance = forecast_provenance(db, cfg, months=months)
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(["# provenance", provenance])
+    writer.writerow(
+        [
+            "month",
+            "projected_income",
+            "projected_payments",
+            "projected_net_cash_flow",
+            "cumulative_net_cash_flow",
+            "projected_cash_balance",
+            "projected_investment_value",
+            "projected_tax_escrow",
+            "projected_net_worth",
+        ]
+    )
+    for point in data["points"]:
+        writer.writerow(
+            [
+                point.month,
+                point.projected_income,
+                point.projected_payments,
+                point.projected_net_cash_flow,
+                point.cumulative_net_cash_flow,
+                point.projected_cash_balance,
+                point.projected_investment_value,
+                point.projected_tax_escrow,
+                point.projected_net_worth,
+            ]
+        )
+    return buffer.getvalue()
+
+
+def forecast_provenance(
+    db: Session, cfg: Mapping[str, Any], months: Optional[int] = None
+) -> str:
+    """One-line assumption provenance stamp for the saved forecast.
+
+    Format: ``saved plan · N mo · H-mo mean income · I income schedules ·
+    growth ±X%/mo · P payment schedules · inflation ±Y%/mo · return ±R%/yr
+    · deposit $D/mo``. The horizon is the saved ``forecast_months`` (or the
+    ``months`` override); every value comes from the saved section settings
+    so the stamp always matches the exported curve.
+    """
+    overall_settings: OverallSettings = get_section_settings(db, "overall")
+    income_settings: IncomesSettings = get_section_settings(db, "incomes")
+    payment_settings: PaymentsSettings = get_section_settings(db, "payments")
+    investments_settings: InvestmentsSettings = get_section_settings(
+        db, "investments"
+    )
+
+    count = months if months is not None else int(overall_settings.forecast_months)
+
+    income_schedules = len(tracker_service.list_recurring_entries(db, "income"))
+    payment_schedules = len(tracker_service.list_recurring_entries(db, "payment"))
+
+    income_growth = parse_decimal(
+        income_settings.monthly_growth_percent,
+        field="monthly_growth_percent",
+    )
+    payment_inflation = parse_decimal(
+        payment_settings.monthly_inflation_percent,
+        field="monthly_inflation_percent",
+    )
+    annual_return = parse_decimal(
+        investments_settings.expected_annual_return,
+        field="expected_annual_return",
+    )
+    deposit = money(parse_decimal(investments_settings.monthly_deposit))
+
+    return (
+        f"saved plan · {count} mo"
+        f" · {income_settings.history_months}-mo mean income"
+        f" · {income_schedules} income schedules"
+        f" · growth {_signed_percent(income_growth)}%/mo"
+        f" · {payment_schedules} payment schedules"
+        f" · inflation {_signed_percent(payment_inflation)}%/mo"
+        f" · return {_rate_percent(annual_return)}%/yr"
+        f" · deposit ${deposit}/mo"
+    )
+
+
+def _signed_percent(value: Decimal) -> str:
+    """Format a decimal fraction (e.g. 0.02) as a signed percent.
+
+    The value is already a fraction, so it is multiplied by 100 and shown
+    with one decimal place and an explicit sign (``+2.0`` / ``-1.5``).
+    """
+    scaled = (value * HUNDRED).quantize(
+        Decimal("0.1"), rounding=ROUND_HALF_UP
+    )
+    return f"{scaled:+}"
