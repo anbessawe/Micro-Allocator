@@ -1205,6 +1205,53 @@ class OverallScenarioResponse(BaseModel):
     scenarios: List[ForecastScenarioSeries]
 
 
+class SensitivityRequest(BaseModel):
+    """
+    One-lever-at-a-time sensitivity query for the combined playground.
+
+    Each entry nudges exactly one saved assumption by the given delta
+    (percentage points for rates, dollars for amounts) and measures the
+    change in net worth at the horizon versus the saved plan.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    months: Optional[int] = Field(default=None, ge=1, le=120)
+    return_delta_percent: Optional[Decimal] = None
+    deposit_delta: Optional[Decimal] = None
+    growth_delta_percent: Optional[Decimal] = None
+    inflation_delta_percent: Optional[Decimal] = None
+    payments_delta: Optional[Decimal] = None
+
+    @field_validator(
+        "return_delta_percent", "deposit_delta", "growth_delta_percent",
+        "inflation_delta_percent", "payments_delta", mode="before"
+    )
+    @classmethod
+    def _validate_deltas(cls, value: object) -> Optional[Decimal]:
+        if value is None:
+            return None
+        return _strict_decimal(value, "delta")
+
+
+class SensitivityEntry(BaseModel):
+    """One ranked lever and its net-worth impact at the horizon."""
+
+    lever: str
+    label: str
+    delta: Decimal
+    baseline_net_worth: Decimal
+    nudged_net_worth: Decimal
+    net_worth_delta: Decimal
+
+
+class SensitivityResponse(BaseModel):
+    assumptions: OverallSettings
+    horizon_months: int
+    baseline_net_worth: Decimal
+    entries: List[SensitivityEntry]
+
+
 # ---------------------------------------------------------------------------
 # Incomes section
 # ---------------------------------------------------------------------------

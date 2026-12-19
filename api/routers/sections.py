@@ -33,6 +33,8 @@ from api.schemas import (
     PaymentForecastResponse,
     PaymentReportResponse,
     PaymentsSettings,
+    SensitivityRequest,
+    SensitivityResponse,
     IncomesSettings,
     WatchlistSuggestionApplyResponse,
     WatchlistSuggestionResponse,
@@ -138,6 +140,27 @@ def overall_scenario(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
     return OverallScenarioResponse.model_validate(data)
+
+
+@router.post("/overall/sensitivity", response_model=SensitivityResponse)
+def overall_sensitivity(
+    payload: SensitivityRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> SensitivityResponse:
+    """
+    One-lever-at-a-time sensitivity ranking: which saved assumption moves
+    the horizon net worth the most.
+    """
+    try:
+        data = sections_service.overall_sensitivity(
+            db, _runtime_config(db), payload
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return SensitivityResponse.model_validate(data)
 
 
 @router.get("/overall/settings", response_model=OverallSettings)

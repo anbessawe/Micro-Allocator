@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ColDef } from "ag-grid-community";
-import { RefreshCw, TrendingUp } from "lucide-react";
+import { BarChart3, RefreshCw, TrendingUp } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
@@ -25,8 +25,10 @@ import { api } from "@/lib/api";
 import {
   formatMoney,
   formatPercent,
+  isDecimalInRange,
   isIntegerInRange,
   isNegativeMoneyString,
+  safeErrorMessage,
 } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import {
@@ -40,6 +42,8 @@ import type {
   OverallForecast,
   OverallForecastPoint,
   OverallScenario,
+  Sensitivity,
+  SensitivityRequest,
 } from "@/types";
 
 const forecastColumns: ColDef<OverallForecastPoint>[] = [
@@ -322,9 +326,132 @@ export function OverallForecastTab() {
               />
             }
           />
+
+          <SensitivityCard horizon={data.assumptions.forecast_months} />
         </>
       )}
     </div>
+  );
+}
+
+/**
+ * Tornado card: nudge one saved assumption at a time and rank the levers by
+ * their net-worth impact at the horizon.
+ */
+function SensitivityCard({ horizon }: { horizon: number }) {
+  const [deltas, setDeltas] = useState({
+    return_delta_percent: "1.00",
+    deposit_delta: "100.00",
+    growth_delta_percent: "1.00",
+    inflation_delta_percent: "1.00",
+    payments_delta: "50.00",
+  });
+  const [result, setResult] = useState<Sensitivity | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function run() {
+    setBusy(true);
+    setError(null);
+    try {
+      const request: SensitivityRequest = { months: horizon };
+      for (const [key, value] of Object.entries(deltas)) {
+        if (
+          isDecimalInRange(value, "-100000000", "100000000") &&
+          value.trim() !== ""
+        ) {
+          (request as Record<string, unknown>)[key] = value.trim();
+        }
+      }
+      const solved = await api.post<Sensitivity>(
+        "/api/overall/sensitivity",
+        request,
+      );
+      setResult(solved);
+    } catch (err) {
+      setError(safeErrorMessage(err));
+      setResult(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const labels: Record<string, string> = {
+    return_delta_percent: "Return Δ (pt/yr)",
+    deposit_delta: "Deposit Δ (USD/mo)",
+    growth_delta_percent: "Income growth Δ (pt/mo)",
+    inflation_delta_percent: "Inflation Δ (pt/mo)",
+    payments_delta: "Payments Δ (USD/mo)",
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <BarChart3 className="size-4" />
+          Sensitivity ranking
+        </CardTitle>
+        <CardDescription>
+          Nudge one saved assumption at a time and see which lever moves the
+          horizon net worth the most.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+          {Object.entries(deltas).map(([key, value]) => (
+            <Field key={key} label={labels[key]} htmlFor={`sens-${key}`}>
+              <Input
+                id={`sens-${key}`}
+                inputMode="decimal"
+                value={value}
+                onChange={(event) =>
+                  setDeltas((prev) => ({ ...prev, [key]: event.target.value }))
+                }
+                disabled={busy}
+              />
+            </Field>
+          ))}
+        </div>
+        <Button type="button" onClick={() => void run()} disabled={busy}>
+          {busy ? "Ranking…" : "Rank levers"}
+        </Button>
+        {error ? (
+          <Alert variant="destructive">
+            <AlertTitle>Could not rank the levers</AlertTitle>
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        ) : null}
+        {result && result.entries.length > 0 ? (
+          <div className="space-y-2">
+            {result.entries.map((entry) => (
+              <div
+                key={entry.lever}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"
+              >
+                <span className="font-medium">{entry.label}</span>
+                <span className="text-muted-foreground">
+                  Δ {formatMoney(entry.delta)} →{" "}
+                  <span
+                    className={
+                      entry.net_worth_delta.startsWith("-")
+                        ? "text-red-600"
+                        : "text-emerald-600"
+                    }
+                  >
+                    {formatMoney(entry.net_worth_delta)} net worth
+                  </span>
+                </span>
+              </div>
+            ))}
+            <p className="text-xs text-muted-foreground">
+              Baseline net worth at {result.horizon_months} month(s):{" "}
+              {formatMoney(result.baseline_net_worth)}. Ranked by absolute
+              impact.
+            </p>
+          </div>
+        ) : null}
+      </CardContent>
+    </Card>
   );
 }
 

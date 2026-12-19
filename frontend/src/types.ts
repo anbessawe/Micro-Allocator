@@ -393,6 +393,33 @@ export interface OverallScenario {
   scenarios: ForecastScenarioSeries[];
 }
 
+/* --------------------------- Sensitivity (tornado) ------------------------ */
+
+export interface SensitivityRequest {
+  months?: number;
+  return_delta_percent?: string;
+  deposit_delta?: string;
+  growth_delta_percent?: string;
+  inflation_delta_percent?: string;
+  payments_delta?: string;
+}
+
+export interface SensitivityEntry {
+  lever: string;
+  label: string;
+  delta: string;
+  baseline_net_worth: string;
+  nudged_net_worth: string;
+  net_worth_delta: string;
+}
+
+export interface Sensitivity {
+  assumptions: OverallSettings;
+  horizon_months: number;
+  baseline_net_worth: string;
+  entries: SensitivityEntry[];
+}
+
 /* ------------------------------ Goal solver ------------------------------ */
 
 export interface GoalSolveRequest {

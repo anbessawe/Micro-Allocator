@@ -195,6 +195,14 @@ worth (it already lives inside the investment value) and reports
 `swept_surplus_total`. The Investments forecast grid shows the per-month
 `swept_surplus` column.
 
+The Overall forecast tab also carries a **sensitivity ranking** (tornado):
+`POST /api/overall/sensitivity` nudges one saved assumption at a time —
+expected annual return (Δ percentage points), monthly deposit (Δ dollars),
+income growth (Δ points), payment inflation (Δ points), and every payment
+category (Δ dollars) — and reports each lever's net-worth impact at the
+horizon versus the saved plan, ranked by absolute impact. The card renders
+the five deltas and the ranked list.
+
 ### Incomes
 
 - Income = transactions with `amount > 0`; categories are seeded as income
@@ -371,6 +379,7 @@ cd frontend && npm test && npm run build
 - `GET /api/{incomes,payments,overall}/category-baselines`
   (`method=mean|median`, `exclude_outliers=true|false`)
 - `GET /api/overall/report|forecast|settings`, `PUT /api/overall/settings`
+- `POST /api/overall/sensitivity` (tornado: ranked lever impacts on net worth)
 - `GET /api/incomes/report|forecast|settings`, `PUT /api/incomes/settings`
   (forecast accepts `baseline_method`/`baseline_exclude_outliers`)
 - `GET /api/payments/report|forecast|settings`, `PUT /api/payments/settings`

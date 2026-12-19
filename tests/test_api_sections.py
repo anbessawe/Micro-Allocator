@@ -1054,6 +1054,59 @@ def test_sections_end_to_end(client: TestClient) -> None:
     assert sweep_off.status_code == 200, sweep_off.text
     assert sweep_off.json()["sweep_surplus"] is False
 
+    # --- Sensitivity ranking: which lever moves the horizon most ---------
+    sensitivity = client.post(
+        "/api/overall/sensitivity",
+        json={
+            "months": 6,
+            "return_delta_percent": "1.00",
+            "deposit_delta": "100.00",
+            "growth_delta_percent": "1.00",
+            "inflation_delta_percent": "1.00",
+            "payments_delta": "50.00",
+        },
+    )
+    assert sensitivity.status_code == 200, sensitivity.text
+    sens_data = sensitivity.json()
+    assert sens_data["horizon_months"] == 6
+    assert Decimal(sens_data["baseline_net_worth"]) >= Decimal("0.00")
+    levers = {entry["lever"]: entry for entry in sens_data["entries"]}
+    assert set(levers) == {"return", "deposit", "growth", "inflation", "payments"}
+    for entry in sens_data["entries"]:
+        assert Decimal(entry["net_worth_delta"]) == (
+            Decimal(entry["nudged_net_worth"])
+            - Decimal(entry["baseline_net_worth"])
+        )
+    # Ranked by absolute impact, largest first.
+    magnitudes = [
+        abs(Decimal(entry["net_worth_delta"]))
+        for entry in sens_data["entries"]
+    ]
+    assert magnitudes == sorted(magnitudes, reverse=True)
+    # A +1pt return and a +$100 deposit both grow net worth; the growth
+    # lever shifts income; the payments delta shrinks net worth (more
+    # payments). The deposit lever dominates at +$100/mo over 6 months.
+    assert Decimal(levers["return"]["net_worth_delta"]) >= Decimal("0.00")
+    assert Decimal(levers["deposit"]["net_worth_delta"]) >= Decimal("0.00")
+    assert Decimal(levers["payments"]["net_worth_delta"]) <= Decimal("0.00")
+    assert Decimal(levers["deposit"]["net_worth_delta"]) > Decimal(
+        levers["return"]["net_worth_delta"]
+    )
+
+    # An empty request returns the baseline with no entries.
+    sensitivity_empty = client.post("/api/overall/sensitivity", json={})
+    assert sensitivity_empty.status_code == 200, sensitivity_empty.text
+    assert sensitivity_empty.json()["entries"] == []
+    assert Decimal(
+        sensitivity_empty.json()["baseline_net_worth"]
+    ) >= Decimal("0.00")
+
+    # A float delta is rejected (strict decimal).
+    sensitivity_float = client.post(
+        "/api/overall/sensitivity", json={"deposit_delta": 100.0}
+    )
+    assert sensitivity_float.status_code == 422, sensitivity_float.text
+
     # --- Category baselines seed the lever sliders (rolling 3-month avg) ---
     income_baselines = client.get("/api/incomes/category-baselines")
     assert income_baselines.status_code == 200, income_baselines.text

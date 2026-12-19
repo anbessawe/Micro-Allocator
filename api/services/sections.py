@@ -36,6 +36,8 @@ from api.schemas import (
     PaymentForecastPoint,
     PaymentReportResponse,
     PaymentsSettings,
+    SensitivityEntry,
+    SensitivityRequest,
 )
 from api.services import ledger as ledger_service
 from api.services import tracker as tracker_service
@@ -70,6 +72,17 @@ PAYMENT_QUERY_OVERRIDE_FIELDS = {
     "history_months",
     "monthly_inflation_percent",
     "recurring_monthly_payments",
+}
+# Combined-playground levers applied on top of the saved section settings by
+# the sensitivity ranking (one lever at a time).
+OVERALL_SENSITIVITY_INCOME_FIELDS = INCOME_QUERY_OVERRIDE_FIELDS | {
+    "monthly_amounts"
+}
+OVERALL_SENSITIVITY_PAYMENT_FIELDS = PAYMENT_QUERY_OVERRIDE_FIELDS | {
+    "monthly_amounts"
+}
+OVERALL_SENSITIVITY_INVESTMENT_FIELDS = INVESTMENT_OVERRIDE_FIELDS | {
+    "monthly_deposit"
 }
 
 # Trailing calendar months used to seed the forecast playground's
@@ -119,6 +132,29 @@ def save_section_settings(db: Session, section: str, payload: BaseModel) -> Any:
         row.value = serialized
     db.commit()
     return payload
+
+
+def _pick(
+    overrides: Optional[Mapping[str, object]], allowed: set[str]
+) -> Optional[Dict[str, object]]:
+    """Keep only the override keys the target function understands."""
+    if not overrides:
+        return None
+    return {key: value for key, value in overrides.items() if key in allowed}
+
+
+def _pick_dict(
+    overrides: Optional[Mapping[str, object]], key: str
+) -> Optional[Dict[str, Decimal]]:
+    """Extract one mapping-valued override (e.g. monthly_amounts)."""
+    if not overrides:
+        return None
+    value = overrides.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError(f"Override {key} must be a mapping")
+    return {str(k): parse_decimal(v, field=f"{key}.{k}") for k, v in value.items()}
 
 
 def _apply_overrides(
@@ -1306,15 +1342,28 @@ def investment_goal_solve(
 
 
 def overall_forecast(
-    db: Session, cfg: Mapping[str, Any], months: Optional[int] = None
+    db: Session,
+    cfg: Mapping[str, Any],
+    months: Optional[int] = None,
+    overrides: Optional[Mapping[str, object]] = None,
 ) -> Dict[str, Any]:
     settings: OverallSettings = get_section_settings(db, "overall")
     count = months if months is not None else int(settings.forecast_months)
     if count < 1 or count > 120:
         raise ValueError("Forecast months must be between 1 and 120")
 
-    income = income_forecast(db, months=count)
-    payments = payment_forecast(db, months=count)
+    income = income_forecast(
+        db,
+        months=count,
+        overrides=_pick(overrides, INCOME_QUERY_OVERRIDE_FIELDS),
+        monthly_amounts=_pick_dict(overrides, "monthly_amounts"),
+    )
+    payments = payment_forecast(
+        db,
+        months=count,
+        overrides=_pick(overrides, PAYMENT_QUERY_OVERRIDE_FIELDS),
+        monthly_amounts=_pick_dict(overrides, "monthly_amounts"),
+    )
     # Surplus sweep: when enabled, each month's non-negative income−payments
     # surplus is invested at the expected return instead of sitting at 0% in
     # the cumulative net cash flow.
@@ -1328,7 +1377,11 @@ def overall_forecast(
             for idx in range(count)
         ]
     investments = investment_forecast(
-        db, cfg, months=count, sweep_amounts=sweep_amounts
+        db,
+        cfg,
+        months=count,
+        sweep_amounts=sweep_amounts,
+        overrides=_pick(overrides, OVERALL_SENSITIVITY_INVESTMENT_FIELDS),
     )
 
     starting_investment_value = money(
@@ -1535,6 +1588,174 @@ def overall_scenario(
         "starting_cash": baseline["starting_cash"],
         "horizon_months": count,
         "scenarios": scenarios,
+    }
+
+
+def overall_sensitivity(
+    db: Session,
+    cfg: Mapping[str, Any],
+    payload: SensitivityRequest,
+) -> Dict[str, Any]:
+    """
+    One-lever-at-a-time sensitivity ranking (tornado) for the combined
+    playground.
+
+    Each lever nudges exactly one saved assumption by its delta and measures
+    the change in projected net worth at the horizon versus the saved plan:
+
+    - ``return_delta_percent`` — expected annual return (percentage points).
+    - ``deposit_delta`` — monthly investment deposit (dollars).
+    - ``growth_delta_percent`` — monthly income growth (percentage points).
+    - ``inflation_delta_percent`` — monthly payment inflation (percentage
+      points).
+    - ``payments_delta`` — every payment category shifts by the delta
+      (dollars; negative deltas shrink payments).
+
+    The horizon is the saved ``forecast_months`` unless overridden. Entries
+    are ranked by absolute net-worth impact, largest first.
+    """
+    settings: OverallSettings = get_section_settings(db, "overall")
+    count = payload.months if payload.months is not None else int(settings.forecast_months)
+    if count < 1 or count > 120:
+        raise ValueError("Forecast months must be between 1 and 120")
+
+    baseline = overall_forecast(db, cfg, months=count)
+    baseline_net_worth = money(
+        parse_decimal(baseline["points"][-1].projected_net_worth)
+    )
+
+    investments_settings: InvestmentsSettings = get_section_settings(
+        db, "investments"
+    )
+    incomes_settings: IncomesSettings = get_section_settings(db, "incomes")
+    payments_settings: PaymentsSettings = get_section_settings(db, "payments")
+
+    saved_return = parse_decimal(
+        investments_settings.expected_annual_return,
+        field="expected_annual_return",
+    )
+    saved_deposit = money(parse_decimal(investments_settings.monthly_deposit))
+    saved_growth = parse_decimal(
+        incomes_settings.monthly_growth_percent,
+        field="monthly_growth_percent",
+    )
+    saved_inflation = parse_decimal(
+        payments_settings.monthly_inflation_percent,
+        field="monthly_inflation_percent",
+    )
+
+    def _clamped(value: Decimal, low: Decimal, high: Decimal) -> Decimal:
+        return min(max(value, low), high)
+
+    def _nudged_net_worth(overrides: Mapping[str, object]) -> Decimal:
+        result = overall_forecast(
+            db, cfg, months=count, overrides=overrides
+        )
+        return money(parse_decimal(result["points"][-1].projected_net_worth))
+
+    entries: List[SensitivityEntry] = []
+
+    if payload.return_delta_percent is not None:
+        nudged = _clamped(
+            saved_return + payload.return_delta_percent, ZERO, Decimal("1")
+        )
+        value = _nudged_net_worth(
+            {"expected_annual_return": str(nudged)}
+        )
+        entries.append(
+            SensitivityEntry(
+                lever="return",
+                label="Expected annual return",
+                delta=payload.return_delta_percent,
+                baseline_net_worth=baseline_net_worth,
+                nudged_net_worth=value,
+                net_worth_delta=money(value - baseline_net_worth),
+            )
+        )
+
+    if payload.deposit_delta is not None:
+        nudged = _clamped(saved_deposit + payload.deposit_delta, ZERO, Decimal("100000"))
+        value = _nudged_net_worth({"monthly_deposit": str(nudged)})
+        entries.append(
+            SensitivityEntry(
+                lever="deposit",
+                label="Monthly deposit",
+                delta=payload.deposit_delta,
+                baseline_net_worth=baseline_net_worth,
+                nudged_net_worth=value,
+                net_worth_delta=money(value - baseline_net_worth),
+            )
+        )
+
+    if payload.growth_delta_percent is not None:
+        nudged = _clamped(
+            saved_growth + payload.growth_delta_percent,
+            Decimal("-100"),
+            Decimal("100"),
+        )
+        value = _nudged_net_worth({"monthly_growth_percent": str(nudged)})
+        entries.append(
+            SensitivityEntry(
+                lever="growth",
+                label="Income growth %",
+                delta=payload.growth_delta_percent,
+                baseline_net_worth=baseline_net_worth,
+                nudged_net_worth=value,
+                net_worth_delta=money(value - baseline_net_worth),
+            )
+        )
+
+    if payload.inflation_delta_percent is not None:
+        nudged = _clamped(
+            saved_inflation + payload.inflation_delta_percent,
+            Decimal("-100"),
+            Decimal("100"),
+        )
+        value = _nudged_net_worth({"monthly_inflation_percent": str(nudged)})
+        entries.append(
+            SensitivityEntry(
+                lever="inflation",
+                label="Payment inflation %",
+                delta=payload.inflation_delta_percent,
+                baseline_net_worth=baseline_net_worth,
+                nudged_net_worth=value,
+                net_worth_delta=money(value - baseline_net_worth),
+            )
+        )
+
+    if payload.payments_delta is not None:
+        # Shift every payment category by the delta (dollars). The lever
+        # override replaces the schedule/history basis with the shifted
+        # per-category totals.
+        payment_baselines = _category_baselines(db, "payment")
+        shifted = {
+            category: money(
+                max(ZERO, amount + payload.payments_delta)
+            )
+            for category, amount in payment_baselines.items()
+        }
+        value = _nudged_net_worth({"monthly_amounts": shifted})
+        entries.append(
+            SensitivityEntry(
+                lever="payments",
+                label="Payments (all categories)",
+                delta=payload.payments_delta,
+                baseline_net_worth=baseline_net_worth,
+                nudged_net_worth=value,
+                net_worth_delta=money(value - baseline_net_worth),
+            )
+        )
+
+    entries.sort(
+        key=lambda entry: (abs(entry.net_worth_delta), entry.label),
+        reverse=True,
+    )
+
+    return {
+        "assumptions": settings,
+        "horizon_months": count,
+        "baseline_net_worth": baseline_net_worth,
+        "entries": entries,
     }
 
 
