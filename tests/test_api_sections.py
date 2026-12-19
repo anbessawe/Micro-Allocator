@@ -338,15 +338,16 @@ def test_sections_end_to_end(client: TestClient) -> None:
     assert by_key["no_growth"]["label"] == "No growth"
     for item in scenario_data["scenarios"]:
         assert len(item["points"]) == 12
+        assert set(item["points"][0]) == {"month", "value"}
     # The optimistic curve must end above the current curve, and the
     # conservative curve below it.
     assert (
-        Decimal(by_key["delta_+2bp"]["points"][-1]["projected_value"])
-        > Decimal(by_key["current"]["points"][-1]["projected_value"])
+        Decimal(by_key["delta_+2bp"]["points"][-1]["value"])
+        > Decimal(by_key["current"]["points"][-1]["value"])
     )
     assert (
-        Decimal(by_key["delta_-2bp"]["points"][-1]["projected_value"])
-        < Decimal(by_key["current"]["points"][-1]["projected_value"])
+        Decimal(by_key["delta_-2bp"]["points"][-1]["value"])
+        < Decimal(by_key["current"]["points"][-1]["value"])
     )
 
     # --- Trading mode: seeded paper, off zeroes the ledger -----------------
@@ -415,13 +416,11 @@ def test_sections_end_to_end(client: TestClient) -> None:
     assert scenario_data["horizon_months"] == 2
     by_key = {item["key"]: item for item in scenario_data["scenarios"]}
     assert set(by_key) == {"saved", "scenario"}
-    # The what-if curve projects 6000 income and 500 payments per month,
-    # so net cash flow is 5500/month; the saved plan keeps its own values.
-    assert Decimal(by_key["scenario"]["points"][0]["projected_income"]) == Decimal("6000.00")
-    assert Decimal(by_key["scenario"]["points"][0]["projected_payments"]) == Decimal("500.00")
-    assert Decimal(by_key["scenario"]["points"][0]["projected_net_cash_flow"]) == Decimal("5500.00")
-    assert Decimal(by_key["scenario"]["points"][-1]["projected_net_worth"]) > Decimal(
-        by_key["saved"]["points"][-1]["projected_net_worth"]
+    # Scenario points carry only the plotted net-worth value.
+    for item in scenario_data["scenarios"]:
+        assert set(item["points"][0]) == {"month", "value"}
+    assert Decimal(by_key["scenario"]["points"][-1]["value"]) > Decimal(
+        by_key["saved"]["points"][-1]["value"]
     )
     # Without levers only the saved curve is returned.
     plain = client.post("/api/overall/scenario", json={"months": 2})

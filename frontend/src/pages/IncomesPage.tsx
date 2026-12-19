@@ -472,8 +472,7 @@ function IncomesForecastContent({
         expected_annual_return: "0",
         points: forecast.points.map((point) => ({
           month: point.month,
-          projected_income: point.projected_income,
-          cumulative_income: point.cumulative_income,
+          value: point.projected_income,
         })),
       }
     : null;
@@ -500,8 +499,7 @@ function IncomesForecastContent({
         expected_annual_return: "0",
         points: result.points.map((point) => ({
           month: point.month,
-          projected_income: point.projected_income,
-          cumulative_income: point.cumulative_income,
+          value: point.projected_income,
         })),
       },
     ];
@@ -628,7 +626,6 @@ function IncomesForecastContent({
             />
           </div>
         }
-        valueKey="projected_income"
         valueLabel="income"
         baseline={savedCurve}
         buildWhatIf={buildWhatIf}

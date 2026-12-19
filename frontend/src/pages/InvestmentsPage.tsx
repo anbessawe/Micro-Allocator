@@ -783,8 +783,7 @@ function InvestmentsForecastContent({
         expected_annual_return: savedSettings.expected_annual_return,
         points: forecast.points.map((point) => ({
           month: point.month,
-          projected_value: point.projected_value,
-          after_tax_value: point.after_tax_value,
+          value: point.projected_value,
         })),
       }
     : null;
@@ -800,7 +799,7 @@ function InvestmentsForecastContent({
         key: item.key,
         label: item.label,
         note: `${(Number(item.expected_annual_return) * 100).toFixed(1)}%/yr`,
-        points: item.points as unknown as Record<string, unknown>[],
+        points: item.points,
       }));
   }, [scenarios.data]);
 
@@ -813,8 +812,7 @@ function InvestmentsForecastContent({
         expected_annual_return: "0",
         points: forecast.points.map((point) => ({
           month: point.month,
-          projected_value: point.projected_value,
-          after_tax_value: point.after_tax_value,
+          value: point.projected_value,
         })),
       },
     ];
@@ -942,7 +940,6 @@ function InvestmentsForecastContent({
               `${(Number(value || 0) * 100).toFixed(0)}%`,
           },
         ]}
-        valueKey="projected_value"
         valueLabel="portfolio value"
         baseline={savedCurve}
         overlays={scenarioOverlays}

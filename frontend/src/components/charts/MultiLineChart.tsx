@@ -1,6 +1,5 @@
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
-import type { ForecastScenarioSeries } from "@/types";
 
 export interface ChartSeriesStyle {
   color: string;
@@ -245,25 +244,4 @@ export function TimelineSlider({
       )}
     </div>
   );
-}
-
-/** Project a scenario series into chart series for MultiLineChart. */
-export function toChartSeries(
-  scenarios: ForecastScenarioSeries[],
-  valueKey: string,
-): ChartSeries[] {
-  return scenarios.map((scenario) => ({
-    key: scenario.key,
-    label: scenario.label,
-    note:
-      valueKey === "projected_income" || valueKey === "projected_payments"
-        ? undefined
-        : `${Number(scenario.expected_annual_return) * 100 >= 0 ? "+" : ""}${(
-            Number(scenario.expected_annual_return) * 100
-          ).toFixed(1)}%/yr`,
-    values: scenario.points.map(
-      (point) =>
-        String((point as unknown as Record<string, unknown>)[valueKey] ?? "0"),
-    ),
-  }));
 }

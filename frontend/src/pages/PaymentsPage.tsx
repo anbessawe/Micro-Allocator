@@ -469,8 +469,7 @@ function PaymentsForecastContent({
         expected_annual_return: "0",
         points: forecast.points.map((point) => ({
           month: point.month,
-          projected_payments: point.projected_payments,
-          cumulative_payments: point.cumulative_payments,
+          value: point.projected_payments,
         })),
       }
     : null;
@@ -497,8 +496,7 @@ function PaymentsForecastContent({
         expected_annual_return: "0",
         points: result.points.map((point) => ({
           month: point.month,
-          projected_payments: point.projected_payments,
-          cumulative_payments: point.cumulative_payments,
+          value: point.projected_payments,
         })),
       },
     ];
@@ -631,7 +629,6 @@ function PaymentsForecastContent({
             />
           </div>
         }
-        valueKey="projected_payments"
         valueLabel="payments"
         baseline={savedCurve}
         buildWhatIf={buildWhatIf}

@@ -288,11 +288,17 @@ export interface InvestmentsForecast {
 }
 
 /** One projection curve for the scenario-comparison chart. */
+/** One month on a scenario curve; value is the section's plotted metric. */
+export interface ForecastScenarioPoint {
+  month: string;
+  value: string;
+}
+
 export interface ForecastScenarioSeries {
   key: string;
   label: string;
   expected_annual_return: string;
-  points: Array<Record<string, unknown>>;
+  points: ForecastScenarioPoint[];
 }
 
 export interface ForecastScenarios {

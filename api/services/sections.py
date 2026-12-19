@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from api.database import money, parse_decimal
 from api.models import AppSetting, LedgerEntry, Transaction
 from api.schemas import (
+    ForecastScenarioPoint,
     ForecastScenarioSeries,
     IncomeForecastPoint,
     IncomeReportResponse,
@@ -866,7 +867,12 @@ def investment_forecast_scenarios(
                 key=key,
                 label=label,
                 expected_annual_return=rate,
-                points=result["points"],
+                points=[
+                    ForecastScenarioPoint(
+                        month=point.month, value=point.projected_value
+                    )
+                    for point in result["points"]
+                ],
             )
         )
 
@@ -999,12 +1005,20 @@ def overall_scenario(
                 )
             )
 
+    def _net_worth_points(
+        points: List[OverallForecastPoint],
+    ) -> List[ForecastScenarioPoint]:
+        return [
+            ForecastScenarioPoint(month=point.month, value=point.projected_net_worth)
+            for point in points
+        ]
+
     scenarios = [
         ForecastScenarioSeries(
             key="saved",
             label="Saved plan",
             expected_annual_return=ZERO,
-            points=baseline["points"],
+            points=_net_worth_points(baseline["points"]),
         )
     ]
     if scenario_points:
@@ -1013,7 +1027,7 @@ def overall_scenario(
                 key="scenario",
                 label="What-if",
                 expected_annual_return=ZERO,
-                points=scenario_points,
+                points=_net_worth_points(scenario_points),
             )
         )
 

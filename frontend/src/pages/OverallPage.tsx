@@ -603,7 +603,7 @@ function OverallPlaygroundCard({
     expected_annual_return: "0",
     points: savedForecast.points.map((point) => ({
       month: point.month,
-      projected_net_worth: point.projected_net_worth,
+      value: point.projected_net_worth,
     })),
   };
 
@@ -649,7 +649,6 @@ function OverallPlaygroundCard({
           </Button>
         </div>
       }
-      valueKey="projected_net_worth"
       valueLabel="net worth"
       baseline={savedCurve}
       buildWhatIf={buildWhatIf}

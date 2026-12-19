@@ -786,18 +786,25 @@ class InvestmentsForecastResponse(BaseModel):
     points: List[InvestmentForecastPoint]
 
 
-class ForecastScenarioSeries(BaseModel):
-    """One projection curve for the scenario-comparison chart.
+class ForecastScenarioPoint(BaseModel):
+    """One month on a scenario curve.
 
-    ``points`` holds either investment or overall forecast points; the
-    chart only reads ``month``/``projected_value``/``projected_net_worth``
-    geometry fields, so a permissive union keeps both sections reusable.
+    ``value`` is the section's plotted metric (portfolio value, net worth,
+    income, payments), already resolved by the service so the chart never
+    has to guess which section-specific field to read.
     """
+
+    month: str
+    value: Decimal
+
+
+class ForecastScenarioSeries(BaseModel):
+    """One projection curve for the scenario-comparison chart."""
 
     key: str
     label: str
     expected_annual_return: Decimal
-    points: List[Any]
+    points: List[ForecastScenarioPoint]
 
 
 class ForecastScenariosResponse(BaseModel):

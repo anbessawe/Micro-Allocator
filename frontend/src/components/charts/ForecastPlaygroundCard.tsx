@@ -16,7 +16,11 @@ import { ErrorState, LoadingState } from "@/components/common/States";
 import { formatMoney, safeErrorMessage } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { api } from "@/lib/api";
-import type { CategoryBaselines, ForecastScenarioSeries } from "@/types";
+import type {
+  CategoryBaselines,
+  ForecastScenarioPoint,
+  ForecastScenarioSeries,
+} from "@/types";
 
 export interface CategoryLever {
   category: string;
@@ -44,7 +48,7 @@ export interface OverlayCurve {
   key: string;
   label: string;
   note?: string;
-  points: Record<string, unknown>[];
+  points: ForecastScenarioPoint[];
 }
 
 export interface ForecastPlaygroundCardProps {
@@ -58,8 +62,7 @@ export interface ForecastPlaygroundCardProps {
   globalLevers?: GlobalLever[];
   /** Extra controls (schedule editors, toggles) rendered under the levers. */
   extraControls?: ReactNode;
-  /** Which point field the chart plots. */
-  valueKey: string;
+  /** Human label for the plotted metric (chart aria label + table summary). */
   valueLabel: string;
   /** Baseline (saved plan) curve. */
   baseline: ForecastScenarioSeries | null;
@@ -96,7 +99,6 @@ export function ForecastPlaygroundCard({
   leversEnabled = false,
   globalLevers = [],
   extraControls,
-  valueKey,
   valueLabel,
   baseline,
   overlays = [],
@@ -238,18 +240,14 @@ export function ForecastPlaygroundCard({
           {
             key: "saved",
             label: "Saved plan",
-            values: baseline.points.map((point) =>
-              String((point as Record<string, unknown>)[valueKey] ?? "0"),
-            ),
+            values: baseline.points.map((point) => point.value),
           },
         ]
       : []),
     ...whatIf.map((item) => ({
       key: item.key,
       label: item.label,
-      values: item.points.map((point) =>
-        String((point as Record<string, unknown>)[valueKey] ?? "0"),
-      ),
+      values: item.points.map((point) => point.value),
     })),
     ...overlays
       .filter((overlay) => overlayKeys.includes(overlay.key))
@@ -257,9 +255,7 @@ export function ForecastPlaygroundCard({
         key: overlay.key,
         label: overlay.label,
         note: overlay.note,
-        values: overlay.points.map((point) =>
-          String(point[valueKey] ?? "0"),
-        ),
+        values: overlay.points.map((point) => point.value),
       })),
   ];
 
@@ -392,7 +388,7 @@ export function ForecastPlaygroundCard({
             </p>
           )}
           <TimelineSlider
-            id={`timeline-${valueKey}`}
+            id={`timeline-${valueLabel.replace(/\s+/g, "-")}`}
             value={effectiveHorizon}
             max={maxHorizon}
             onChange={(next) => setTimeline(next)}
