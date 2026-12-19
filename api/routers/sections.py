@@ -212,6 +212,17 @@ def investments_forecast_preview(
         "monthly_deposit": payload.monthly_deposit,
         "tax_rate": payload.tax_rate,
         "contribution_months": payload.contribution_months,
+        "dividend_yield": (
+            str(payload.dividend_yield)
+            if payload.dividend_yield is not None
+            else None
+        ),
+        "dividend_tax_rate": (
+            str(payload.dividend_tax_rate)
+            if payload.dividend_tax_rate is not None
+            else None
+        ),
+        "return_convention": payload.return_convention,
     }
     try:
         data = sections_service.investment_forecast(

@@ -651,9 +651,13 @@ class InvestmentForecastPreviewRequest(BaseModel):
     monthly_deposit: Optional[Decimal] = None
     tax_rate: Optional[Decimal] = None
     contribution_months: Optional[int] = Field(default=None, ge=0, le=600)
+    dividend_yield: Optional[Decimal] = None
+    dividend_tax_rate: Optional[Decimal] = None
+    return_convention: Optional[Literal["nominal", "effective"]] = None
 
     @field_validator(
-        "expected_annual_return", "monthly_deposit", "tax_rate", mode="before"
+        "expected_annual_return", "monthly_deposit", "tax_rate",
+        "dividend_yield", "dividend_tax_rate", mode="before"
     )
     @classmethod
     def _validate_decimals(cls, value: object) -> Optional[Decimal]:
@@ -707,6 +711,18 @@ class InvestmentsSettings(BaseModel):
     tax_rate: Decimal = Field(
         default=Decimal("0.27"), ge=Decimal("0"), le=Decimal("1")
     )
+    # Dividend yield compounded annually on the portfolio value, taxed at
+    # dividend_tax_rate (income-style) instead of riding on gain × tax_rate.
+    dividend_yield: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"), le=Decimal("1"))
+    dividend_tax_rate: Decimal = Field(
+        default=Decimal("0.15"), ge=Decimal("0"), le=Decimal("1")
+    )
+    # How expected_annual_return is interpreted:
+    #   nominal   — APR compounded monthly (rate/12 per month); the historic
+    #               default, matching the ledger scorecard convention.
+    #   effective — effective annual rate converted to an equivalent monthly
+    #               rate ((1 + r)^(1/12) − 1).
+    return_convention: Literal["nominal", "effective"] = "nominal"
     min_order: Decimal = Field(default=Decimal("10.00"), ge=Decimal("0"))
     forecast_months: int = Field(default=12, ge=1, le=120)
     contribution_months: int = Field(default=0, ge=0, le=600)
@@ -750,6 +766,16 @@ class InvestmentsSettings(BaseModel):
     @classmethod
     def _validate_tax_rate(cls, value: object) -> Decimal:
         return _coerce_decimal(value, "tax_rate")
+
+    @field_validator("dividend_yield", mode="before")
+    @classmethod
+    def _validate_dividend_yield(cls, value: object) -> Decimal:
+        return _coerce_decimal(value, "dividend_yield")
+
+    @field_validator("dividend_tax_rate", mode="before")
+    @classmethod
+    def _validate_dividend_tax_rate(cls, value: object) -> Decimal:
+        return _coerce_decimal(value, "dividend_tax_rate")
 
     @field_validator("min_order", mode="before")
     @classmethod
@@ -985,6 +1011,7 @@ class InvestmentForecastPoint(BaseModel):
     month: str
     contributions: Decimal
     swept_surplus: Decimal
+    projected_dividends: Decimal
     projected_value: Decimal
     projected_gain: Decimal
     projected_tax_escrow: Decimal
@@ -996,6 +1023,7 @@ class InvestmentsForecastResponse(BaseModel):
     starting_value: Decimal
     starting_principal: Decimal
     swept_surplus_total: Decimal
+    dividend_total: Decimal
     points: List[InvestmentForecastPoint]
 
 

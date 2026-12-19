@@ -23,6 +23,13 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
@@ -42,6 +49,9 @@ const DEFAULT_INVESTMENT_SETTINGS: InvestmentsSettings = {
   expected_annual_return: "0.10",
   monthly_deposit: "100.00",
   tax_rate: "0.27",
+  dividend_yield: "0.00",
+  dividend_tax_rate: "0.15",
+  return_convention: "nominal",
   min_order: "10.00",
   forecast_months: 12,
   contribution_months: 0,
@@ -457,6 +467,9 @@ function InvestmentsSettingsForm({
     expected_annual_return: initial.expected_annual_return,
     monthly_deposit: initial.monthly_deposit,
     tax_rate: initial.tax_rate,
+    dividend_yield: initial.dividend_yield ?? "0.00",
+    dividend_tax_rate: initial.dividend_tax_rate ?? "0.15",
+    return_convention: initial.return_convention ?? "nominal",
     min_order: initial.min_order,
     forecast_months: String(initial.forecast_months),
     contribution_months: String(initial.contribution_months),
@@ -492,6 +505,12 @@ function InvestmentsSettingsForm({
     }
     if (!isDecimalInRange(form.tax_rate, "0", "1")) {
       return "Tax rate must be between 0 and 1.";
+    }
+    if (!isDecimalInRange(form.dividend_yield, "0", "1")) {
+      return "Dividend yield must be between 0 and 1.";
+    }
+    if (!isDecimalInRange(form.dividend_tax_rate, "0", "1")) {
+      return "Dividend tax rate must be between 0 and 1.";
     }
     if (!isNonNegativeDecimal(form.min_order, 2)) {
       return "Minimum order must be a non-negative money amount.";
@@ -570,6 +589,9 @@ function InvestmentsSettingsForm({
           expected_annual_return: form.expected_annual_return.trim(),
           monthly_deposit: form.monthly_deposit.trim(),
           tax_rate: form.tax_rate.trim(),
+          dividend_yield: form.dividend_yield.trim(),
+          dividend_tax_rate: form.dividend_tax_rate.trim(),
+          return_convention: form.return_convention,
           min_order: form.min_order.trim(),
           forecast_months: Number.parseInt(form.forecast_months, 10),
           contribution_months: Number.parseInt(form.contribution_months, 10),
@@ -603,6 +625,9 @@ function InvestmentsSettingsForm({
       expected_annual_return: DEFAULT_INVESTMENT_SETTINGS.expected_annual_return,
       monthly_deposit: DEFAULT_INVESTMENT_SETTINGS.monthly_deposit,
       tax_rate: DEFAULT_INVESTMENT_SETTINGS.tax_rate,
+      dividend_yield: DEFAULT_INVESTMENT_SETTINGS.dividend_yield,
+      dividend_tax_rate: DEFAULT_INVESTMENT_SETTINGS.dividend_tax_rate,
+      return_convention: DEFAULT_INVESTMENT_SETTINGS.return_convention,
       min_order: DEFAULT_INVESTMENT_SETTINGS.min_order,
       forecast_months: String(DEFAULT_INVESTMENT_SETTINGS.forecast_months),
       contribution_months: String(
@@ -702,6 +727,70 @@ function InvestmentsSettingsForm({
               }
               disabled={busy}
             />
+          </Field>
+          <Field
+            label="Dividend yield"
+            htmlFor="set-dividend-yield"
+            hint="Decimal from 0 to 1 (e.g. 0.015); taxed like income"
+          >
+            <Input
+              id="set-dividend-yield"
+              inputMode="decimal"
+              value={form.dividend_yield}
+              onChange={(event) =>
+                setForm((prev) => ({
+                  ...prev,
+                  dividend_yield: event.target.value,
+                }))
+              }
+              disabled={busy}
+            />
+          </Field>
+          <Field
+            label="Dividend tax rate"
+            htmlFor="set-dividend-tax"
+            hint="Decimal from 0 to 1 (e.g. 0.15)"
+          >
+            <Input
+              id="set-dividend-tax"
+              inputMode="decimal"
+              value={form.dividend_tax_rate}
+              onChange={(event) =>
+                setForm((prev) => ({
+                  ...prev,
+                  dividend_tax_rate: event.target.value,
+                }))
+              }
+              disabled={busy}
+            />
+          </Field>
+          <Field
+            label="Return convention"
+            htmlFor="set-return-convention"
+            hint="Nominal = APR compounded monthly; effective = effective annual rate"
+          >
+            <Select
+              value={form.return_convention}
+              onValueChange={(value) =>
+                setForm((prev) => ({
+                  ...prev,
+                  return_convention: value as "nominal" | "effective",
+                }))
+              }
+              disabled={busy}
+            >
+              <SelectTrigger id="set-return-convention">
+                <SelectValue placeholder="Select convention" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="nominal">
+                  Nominal (APR / 12 monthly)
+                </SelectItem>
+                <SelectItem value="effective">
+                  Effective annual
+                </SelectItem>
+              </SelectContent>
+            </Select>
           </Field>
           <Field label="Minimum order (USD)" htmlFor="set-min-order">
             <Input

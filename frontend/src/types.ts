@@ -158,6 +158,9 @@ export interface InvestmentsSettings {
   expected_annual_return: string;
   monthly_deposit: string;
   tax_rate: string;
+  dividend_yield: string;
+  dividend_tax_rate: string;
+  return_convention: "nominal" | "effective";
   min_order: string;
   forecast_months: number;
   contribution_months: number;
@@ -287,6 +290,7 @@ export interface InvestmentForecastPoint {
   month: string;
   contributions: string;
   swept_surplus: string;
+  projected_dividends: string;
   projected_value: string;
   projected_gain: string;
   projected_tax_escrow: string;
@@ -298,6 +302,7 @@ export interface InvestmentsForecast {
   starting_value: string;
   starting_principal: string;
   swept_surplus_total: string;
+  dividend_total: string;
   points: InvestmentForecastPoint[];
 }
 

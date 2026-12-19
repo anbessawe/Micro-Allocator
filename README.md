@@ -112,12 +112,26 @@ Notes:
   - `expected_annual_return` — decimal annual return, default `0.10`
   - `monthly_deposit` — planned monthly contribution, default `100.00`
   - `tax_rate` — tax escrow rate, default `0.27`
+  - `dividend_yield` — annual dividend yield compounded monthly on the
+    invested value, default `0.00` (between `0` and `1`)
+  - `dividend_tax_rate` — rate dividends are taxed at (income-style, matching
+    the Tax Center's dividends/escrow view), default `0.15`
+  - `return_convention` — `nominal` (APR / 12 monthly; the historic default,
+    matching the ledger scorecard) or `effective` (annual effective rate
+    converted to its monthly equivalent)
   - `min_order` — minimum order size, default `10.00`
   - `forecast_months` — default `12`, allowed `1..120`
   - `splits` — engine weights for `core`, `radar`, `shield`, must sum to `1.0`
   - `core_weights` — ticker weights, must be non-empty, non-negative, sum to `1.0`
   - `shield_ticker` — default `SGOV`
   - `watchlist` — ticker list
+- Forecast mechanics: monthly compounding uses the selected convention; each
+  month's dividends (`value × dividend_yield / 12`) are reinvested and taxed
+  at `dividend_tax_rate`, so `projected_tax_escrow = max(0, gain × tax_rate +
+  dividend_tax)`. Points expose `projected_dividends`; responses expose
+  `dividend_total`. The forecast playground has dividend-yield and dividend-tax
+  levers plus a nominal/effective convention switch, and the Settings tab owns
+  all three fields.
 - **Settings precedence:** persisted PostgreSQL investment settings override the
   YAML runtime config for reports, deposits, payouts, and forecasts. `config.yaml`
   remains the fallback/default source.

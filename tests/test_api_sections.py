@@ -538,6 +538,164 @@ def test_sections_end_to_end(client: TestClient) -> None:
     assert inv_points[1]["contributions"] == "100.00"
     assert inv_points[2]["contributions"] == "0.00"
     assert investment_preview.json()["starting_value"] == "100.00"
+    # Dividend defaults: zero yield, so no dividends and no dividend tax.
+    assert investment_preview.json()["dividend_total"] == "0.00"
+    for point in inv_points:
+        assert Decimal(point["projected_dividends"]) == Decimal("0.00")
+
+    # --- Return/tax fidelity: conventions + dividend yield ----------------
+    # Default settings echo the historic convention and zero dividend yield.
+    inv_settings = client.get("/api/investments/settings")
+    assert inv_settings.status_code == 200, inv_settings.text
+    assert inv_settings.json()["return_convention"] == "nominal"
+    assert Decimal(inv_settings.json()["dividend_yield"]) == Decimal("0.00")
+    assert Decimal(inv_settings.json()["dividend_tax_rate"]) == Decimal("0.15")
+
+    # Nominal vs effective: the same 12% APR produces different monthly
+    # rates. The nominal monthly rate is 1%; the effective monthly rate is
+    # (1.12)^(1/12) − 1 ≈ 0.9489%, so the nominal curve ends higher.
+    nominal_preview = client.post(
+        "/api/investments/forecast/preview",
+        json={
+            "months": 6,
+            "expected_annual_return": "0.12",
+            "monthly_deposit": "0.00",
+            "tax_rate": "0.00",
+            "return_convention": "nominal",
+        },
+    )
+    assert nominal_preview.status_code == 200, nominal_preview.text
+    effective_preview = client.post(
+        "/api/investments/forecast/preview",
+        json={
+            "months": 6,
+            "expected_annual_return": "0.12",
+            "monthly_deposit": "0.00",
+            "tax_rate": "0.00",
+            "return_convention": "effective",
+        },
+    )
+    assert effective_preview.status_code == 200, effective_preview.text
+    assert Decimal(
+        nominal_preview.json()["points"][-1]["projected_value"]
+    ) > Decimal(
+        effective_preview.json()["points"][-1]["projected_value"]
+    )
+
+    # Dividend yield: 1.2%/yr on the invested value, taxed at 15% like
+    # income. First month on the 100.00 starting value: 100 × 0.012/12 =
+    # 0.10 dividends, 0.015 → 0.02 escrow at 0.27 gain tax + 0.15 dividend
+    # tax (the dividend tax is 0.10 × 0.15 = 0.015; gain is 0 so the whole
+    # escrow comes from dividends — rounded to cents).
+    dividend_preview = client.post(
+        "/api/investments/forecast/preview",
+        json={
+            "months": 1,
+            "expected_annual_return": "0.00",
+            "monthly_deposit": "0.00",
+            "tax_rate": "0.00",
+            "dividend_yield": "0.012",
+            "dividend_tax_rate": "0.15",
+            "return_convention": "nominal",
+        },
+    )
+    assert dividend_preview.status_code == 200, dividend_preview.text
+    dividend_data = dividend_preview.json()
+    assert Decimal(dividend_data["dividend_total"]) == Decimal("0.10")
+    assert Decimal(dividend_data["points"][0]["projected_dividends"]) == Decimal(
+        "0.10"
+    )
+    assert Decimal(dividend_data["points"][0]["projected_tax_escrow"]) == Decimal(
+        "0.02"
+    )
+
+    # The settings round-trip the new fields (strict decimals).
+    inv_updated = client.put(
+        "/api/investments/settings",
+        json={
+            "expected_annual_return": "0.09",
+            "monthly_deposit": "150.00",
+            "tax_rate": "0.27",
+            "dividend_yield": "0.015",
+            "dividend_tax_rate": "0.15",
+            "return_convention": "effective",
+            "min_order": "10.00",
+            "forecast_months": 12,
+            "contribution_months": 6,
+            "splits": {
+                "core": "0.70",
+                "radar": "0.20",
+                "shield": "0.10",
+                "income": "0.00",
+            },
+            "core_weights": {"VOO": "0.80", "QQQ": "0.20"},
+            "shield_ticker": "SGOV",
+            "watchlist": ["VOO", "QQQ"],
+        },
+    )
+    assert inv_updated.status_code == 200, inv_updated.text
+    assert inv_updated.json()["return_convention"] == "effective"
+    assert Decimal(inv_updated.json()["dividend_yield"]) == Decimal("0.015")
+    assert Decimal(inv_updated.json()["dividend_tax_rate"]) == Decimal("0.15")
+
+    # A float dividend yield is rejected (strict decimal).
+    bad_dividend = client.put(
+        "/api/investments/settings",
+        json={
+            "expected_annual_return": "0.09",
+            "monthly_deposit": "150.00",
+            "tax_rate": "0.27",
+            "dividend_yield": 0.015,
+            "min_order": "10.00",
+            "forecast_months": 12,
+            "contribution_months": 6,
+            "splits": {
+                "core": "0.70",
+                "radar": "0.20",
+                "shield": "0.10",
+                "income": "0.00",
+            },
+            "core_weights": {"VOO": "0.80", "QQQ": "0.20"},
+            "shield_ticker": "SGOV",
+            "watchlist": ["VOO", "QQQ"],
+        },
+    )
+    assert bad_dividend.status_code == 422, bad_dividend.text
+
+    # An unknown convention is rejected by the Literal validator.
+    bad_convention = client.post(
+        "/api/investments/forecast/preview",
+        json={
+            "months": 2,
+            "return_convention": "continuously",
+        },
+    )
+    assert bad_convention.status_code == 422, bad_convention.text
+
+    # Restore the nominal/zero-dividend settings for the rest of the suite.
+    inv_restored = client.put(
+        "/api/investments/settings",
+        json={
+            "expected_annual_return": "0.09",
+            "monthly_deposit": "150.00",
+            "tax_rate": "0.27",
+            "min_order": "10.00",
+            "forecast_months": 12,
+            "contribution_months": 6,
+            "splits": {
+                "core": "0.70",
+                "radar": "0.20",
+                "shield": "0.10",
+                "income": "0.00",
+            },
+            "core_weights": {"VOO": "0.80", "QQQ": "0.20"},
+            "shield_ticker": "SGOV",
+            "watchlist": ["VOO", "QQQ"],
+        },
+    )
+    assert inv_restored.status_code == 200, inv_restored.text
+    assert inv_restored.json()["return_convention"] == "nominal"
+    assert Decimal(inv_restored.json()["dividend_yield"]) == Decimal("0.00")
 
     # --- Forecast scenarios: current + conservative/no-growth/optimistic ---
     scenarios = client.get("/api/investments/forecast/scenarios")

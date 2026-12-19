@@ -55,6 +55,9 @@ INVESTMENT_OVERRIDE_FIELDS = {
     "monthly_deposit",
     "tax_rate",
     "contribution_months",
+    "dividend_yield",
+    "dividend_tax_rate",
+    "return_convention",
 }
 
 INCOME_QUERY_OVERRIDE_FIELDS = {
@@ -877,6 +880,24 @@ def payment_forecast(
     }
 
 
+def _monthly_rate_from_annual(annual: Decimal, convention: str) -> Decimal:
+    """
+    Convert an annual return to its monthly compounding rate.
+
+    ``nominal`` keeps the historic convention (APR / 12, matching the ledger
+    scorecard). ``effective`` converts an effective annual rate to the
+    equivalent monthly rate: ``(1 + r) ** (1/12) − 1``, computed with a
+    fixed-precision decimal pow (quantized back to cents precision like
+    ``money``).
+    """
+    if convention == "effective":
+        root = (Decimal("1") + annual) ** (Decimal("1") / Decimal("12"))
+        return (root - Decimal("1")).quantize(
+            Decimal("1.000000000001"), rounding=ROUND_HALF_UP
+        )
+    return annual / Decimal("12")
+
+
 def investment_forecast(
     db: Session,
     cfg: Mapping[str, Any],
@@ -901,19 +922,32 @@ def investment_forecast(
     tax_rate = parse_decimal(settings.tax_rate, field="tax_rate")
     if tax_rate < ZERO or tax_rate > Decimal("1"):
         raise ValueError("Tax rate must be between 0 and 1")
+    dividend_yield = parse_decimal(
+        settings.dividend_yield, field="dividend_yield"
+    )
+    if dividend_yield < ZERO or dividend_yield > Decimal("1"):
+        raise ValueError("Dividend yield must be between 0 and 1")
+    dividend_tax_rate = parse_decimal(
+        settings.dividend_tax_rate, field="dividend_tax_rate"
+    )
+    if dividend_tax_rate < ZERO or dividend_tax_rate > Decimal("1"):
+        raise ValueError("Dividend tax rate must be between 0 and 1")
 
     buckets = ledger_service.get_buckets(db, {})
     starting_principal = money(parse_decimal(buckets["principal"]))
     starting_unrealized = money(parse_decimal(buckets["unrealized"]))
     starting_safe = money(parse_decimal(buckets["safe_to_pocket"]))
     starting_value = money(starting_principal + starting_unrealized + starting_safe)
-    monthly_rate = expected_annual / Decimal("12")
+    monthly_rate = _monthly_rate_from_annual(
+        expected_annual, settings.return_convention
+    )
     contribution_months = int(settings.contribution_months)
     labels = _next_month_labels(count)
 
     value = starting_value
     cumulative_contributions = ZERO
     cumulative_swept = ZERO
+    cumulative_dividends = ZERO
     points: List[InvestmentForecastPoint] = []
     for index, label in enumerate(labels):
         if contribution_months == 0 or index < contribution_months:
@@ -930,18 +964,27 @@ def investment_forecast(
             cumulative_contributions + contribution + swept
         )
         cumulative_swept = money(cumulative_swept + swept)
+        # Dividends accrue monthly on the invested value (annual yield / 12)
+        # and are taxed at the dividend rate like income — they do not ride
+        # on gain × tax_rate, so the forecast matches the Tax Center's
+        # dividends/escrow view.
+        dividends = money(value * dividend_yield / Decimal("12"))
+        dividend_tax = money(dividends * dividend_tax_rate)
+        cumulative_dividends = money(cumulative_dividends + dividends)
         value = money(
-            (value + contribution + swept) * (Decimal("1") + monthly_rate)
+            (value + contribution + swept + dividends)
+            * (Decimal("1") + monthly_rate)
         )
         projected_gain = money(
             value - starting_value - cumulative_contributions
         )
-        tax_escrow = money(max(ZERO, projected_gain * tax_rate))
+        tax_escrow = money(max(ZERO, projected_gain * tax_rate + dividend_tax))
         points.append(
             InvestmentForecastPoint(
                 month=label,
                 contributions=contribution,
                 swept_surplus=swept,
+                projected_dividends=dividends,
                 projected_value=value,
                 projected_gain=projected_gain,
                 projected_tax_escrow=tax_escrow,
@@ -954,6 +997,7 @@ def investment_forecast(
         "starting_value": starting_value,
         "starting_principal": starting_principal,
         "swept_surplus_total": cumulative_swept,
+        "dividend_total": cumulative_dividends,
         "points": points,
     }
 

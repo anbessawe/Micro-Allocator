@@ -9,6 +9,14 @@ import { StatCard } from "@/components/common/StatCard";
 import { DataGrid } from "@/components/grid/DataGrid";
 import { moneyFormatter, signedMoneyFormatter } from "@/components/grid/renderers";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { api } from "@/lib/api";
 import {
   addMoneyStrings,
@@ -36,6 +44,11 @@ const forecastColumns: ColDef<InvestmentForecastPoint>[] = [
     headerName: "Swept surplus",
     valueFormatter: moneyFormatter,
   },
+  {
+    field: "projected_dividends",
+    headerName: "Dividends",
+    valueFormatter: moneyFormatter,
+  },
   { field: "projected_value", headerName: "Projected value", valueFormatter: moneyFormatter },
   { field: "projected_gain", headerName: "Projected gain", valueFormatter: signedMoneyFormatter },
   {
@@ -52,6 +65,9 @@ interface InvestmentScenario {
   monthly_deposit: string;
   tax_rate: string;
   contribution_months: string;
+  dividend_yield: string;
+  dividend_tax_rate: string;
+  return_convention: "nominal" | "effective";
 }
 
 function scenarioFromSettings(settings: InvestmentsSettings): InvestmentScenario {
@@ -61,6 +77,9 @@ function scenarioFromSettings(settings: InvestmentsSettings): InvestmentScenario
     monthly_deposit: settings.monthly_deposit,
     tax_rate: settings.tax_rate,
     contribution_months: String(settings.contribution_months),
+    dividend_yield: settings.dividend_yield ?? "0.00",
+    dividend_tax_rate: settings.dividend_tax_rate ?? "0.15",
+    return_convention: settings.return_convention ?? "nominal",
   };
 }
 
@@ -79,6 +98,18 @@ function validateScenario(scenario: InvestmentScenario): string | null {
   }
   if (!isIntegerInRange(scenario.contribution_months, 0, 600)) {
     return "Contribution duration must be 0 (whole horizon) or a month count up to 600.";
+  }
+  if (!isDecimalInRange(scenario.dividend_yield, "0", "1")) {
+    return "Dividend yield must be between 0 and 1 (e.g. 0.015).";
+  }
+  if (!isDecimalInRange(scenario.dividend_tax_rate, "0", "1")) {
+    return "Dividend tax rate must be between 0 and 1 (e.g. 0.15).";
+  }
+  if (
+    scenario.return_convention !== "nominal" &&
+    scenario.return_convention !== "effective"
+  ) {
+    return "Return convention must be nominal or effective.";
   }
   return null;
 }
@@ -152,6 +183,16 @@ function InvestmentsForecastContent({
         monthly_deposit,
         tax_rate,
         contribution_months,
+        dividend_yield:
+          typeof payload.dividend_yield === "string"
+            ? payload.dividend_yield
+            : "0.00",
+        dividend_tax_rate:
+          typeof payload.dividend_tax_rate === "string"
+            ? payload.dividend_tax_rate
+            : "0.15",
+        return_convention:
+          payload.return_convention === "effective" ? "effective" : "nominal",
       };
       const validation = validateScenario(candidate);
       if (validation) {
@@ -187,6 +228,9 @@ function InvestmentsForecastContent({
           monthly_deposit: scenario.monthly_deposit.trim(),
           tax_rate: scenario.tax_rate.trim(),
           contribution_months: Number.parseInt(scenario.contribution_months, 10),
+          dividend_yield: scenario.dividend_yield.trim(),
+          dividend_tax_rate: scenario.dividend_tax_rate.trim(),
+          return_convention: scenario.return_convention,
         })
         .then((result) => {
           if (!active) return;
@@ -213,6 +257,9 @@ function InvestmentsForecastContent({
     scenario.monthly_deposit,
     scenario.tax_rate,
     scenario.contribution_months,
+    scenario.dividend_yield,
+    scenario.dividend_tax_rate,
+    scenario.return_convention,
   ]);
 
   const isDirty =
@@ -220,7 +267,10 @@ function InvestmentsForecastContent({
     scenario.expected_annual_return !== savedSettings.expected_annual_return ||
     scenario.monthly_deposit !== savedSettings.monthly_deposit ||
     scenario.tax_rate !== savedSettings.tax_rate ||
-    scenario.contribution_months !== String(savedSettings.contribution_months);
+    scenario.contribution_months !== String(savedSettings.contribution_months) ||
+    scenario.dividend_yield !== (savedSettings.dividend_yield ?? "0.00") ||
+    scenario.dividend_tax_rate !== (savedSettings.dividend_tax_rate ?? "0.15") ||
+    scenario.return_convention !== (savedSettings.return_convention ?? "nominal");
 
   async function saveScenario() {
     const validation = validateScenario(scenario);
@@ -238,6 +288,9 @@ function InvestmentsForecastContent({
         monthly_deposit: scenario.monthly_deposit.trim(),
         tax_rate: scenario.tax_rate.trim(),
         contribution_months: Number.parseInt(scenario.contribution_months, 10),
+        dividend_yield: scenario.dividend_yield.trim(),
+        dividend_tax_rate: scenario.dividend_tax_rate.trim(),
+        return_convention: scenario.return_convention,
       };
       const updated = await api.put<InvestmentsSettings>(
         "/api/investments/settings",
@@ -433,7 +486,79 @@ function InvestmentsForecastContent({
             formatValue: (value: string) =>
               `${(Number(value || 0) * 100).toFixed(0)}%`,
           },
+          {
+            id: "inv-dividend-yield",
+            label: "Dividend yield",
+            value: scenario.dividend_yield,
+            onChange: (value: string) =>
+              setScenario((prev) => ({ ...prev, dividend_yield: value })),
+            min: 0,
+            max: 0.1,
+            step: 0.001,
+            baseline: savedSettings.dividend_yield ?? "0.00",
+            onReset: () =>
+              setScenario((prev) => ({
+                ...prev,
+                dividend_yield: savedSettings.dividend_yield ?? "0.00",
+              })),
+            formatValue: (value: string) =>
+              `${(Number(value || 0) * 100).toFixed(1)}% / yr`,
+          },
+          {
+            id: "inv-dividend-tax",
+            label: "Dividend tax rate",
+            value: scenario.dividend_tax_rate,
+            onChange: (value: string) =>
+              setScenario((prev) => ({ ...prev, dividend_tax_rate: value })),
+            min: 0,
+            max: 0.5,
+            step: 0.01,
+            baseline: savedSettings.dividend_tax_rate ?? "0.15",
+            onReset: () =>
+              setScenario((prev) => ({
+                ...prev,
+                dividend_tax_rate: savedSettings.dividend_tax_rate ?? "0.15",
+              })),
+            formatValue: (value: string) =>
+              `${(Number(value || 0) * 100).toFixed(0)}%`,
+          },
         ]}
+        extraControls={
+          <div className="flex flex-wrap items-center gap-2">
+            <Label htmlFor="inv-return-convention" className="text-sm">
+              Return convention
+            </Label>
+            <Select
+              value={scenario.return_convention}
+              onValueChange={(value) =>
+                setScenario((prev) => ({
+                  ...prev,
+                  return_convention: value as "nominal" | "effective",
+                }))
+              }
+            >
+              <SelectTrigger
+                id="inv-return-convention"
+                className="h-8 w-48"
+                aria-label="Return convention"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="nominal">
+                  Nominal (APR / 12 monthly)
+                </SelectItem>
+                <SelectItem value="effective">
+                  Effective annual
+                </SelectItem>
+              </SelectContent>
+            </Select>
+            <span className="text-xs text-muted-foreground">
+              Nominal compounds the APR monthly; effective converts an annual
+              effective rate to its monthly equivalent.
+            </span>
+          </div>
+        }
         valueLabel="portfolio value"
         baseline={savedCurve}
         overlays={scenarioOverlays}
@@ -486,6 +611,13 @@ function InvestmentsForecastContent({
             value={formatMoney(lastPoint?.after_tax_value)}
             hint={`Tax escrow ${formatMoney(lastPoint?.projected_tax_escrow)}`}
           />
+          {Number(forecast.assumptions.dividend_yield ?? "0") > 0 ? (
+            <StatCard
+              label="Projected dividends"
+              value={formatMoney(forecast.dividend_total)}
+              hint={`Dividend tax ${(Number(forecast.assumptions.dividend_tax_rate ?? "0") * 100).toFixed(0)}%`}
+            />
+          ) : null}
         </div>
       ) : null}
     </div>
