@@ -1107,6 +1107,42 @@ def test_sections_end_to_end(client: TestClient) -> None:
     )
     assert sensitivity_float.status_code == 422, sensitivity_float.text
 
+    # --- Today's-dollars deflation ---------------------------------------
+    deflate = client.post(
+        "/api/deflate",
+        json={
+            "values": ["100.00", "102.00", "104.04"],
+            "monthly_rate_percent": "2.00",
+        },
+    )
+    assert deflate.status_code == 200, deflate.text
+    values = deflate.json()["values"]
+    # 102 / 1.02 = 100.00 and 104.04 / 1.02^2 = 100.00 — the curve deflates
+    # to flat purchasing power.
+    assert values == ["100.00", "100.00", "100.00"]
+
+    # A zero rate is the identity.
+    deflate_zero = client.post(
+        "/api/deflate",
+        json={"values": ["100.00", "101.00"], "monthly_rate_percent": "0.00"},
+    )
+    assert deflate_zero.status_code == 200, deflate_zero.text
+    assert deflate_zero.json()["values"] == ["100.00", "101.00"]
+
+    # A rate at or below -100% is rejected.
+    deflate_bad = client.post(
+        "/api/deflate",
+        json={"values": ["100.00"], "monthly_rate_percent": "-100.00"},
+    )
+    assert deflate_bad.status_code == 400, deflate_bad.text
+
+    # A float rate is rejected (strict decimal).
+    deflate_float = client.post(
+        "/api/deflate",
+        json={"values": ["100.00"], "monthly_rate_percent": 2.0},
+    )
+    assert deflate_float.status_code == 422, deflate_float.text
+
     # --- Category baselines seed the lever sliders (rolling 3-month avg) ---
     income_baselines = client.get("/api/incomes/category-baselines")
     assert income_baselines.status_code == 200, income_baselines.text

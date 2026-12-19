@@ -42,6 +42,7 @@ import type {
   OverallForecast,
   OverallForecastPoint,
   OverallScenario,
+  PaymentsSettings,
   Sensitivity,
   SensitivityRequest,
 } from "@/types";
@@ -102,6 +103,13 @@ export function OverallForecastTab() {
           : "/api/overall/forecast",
       ),
     [appliedMonths],
+  );
+
+  // The today's-dollars toggle deflates at the saved monthly payment
+  // inflation rate, so fetch the payments settings once.
+  const payments = useAsyncData(
+    () => api.get<PaymentsSettings>("/api/payments/settings"),
+    [],
   );
 
   const named = useNamedScenarios({
@@ -316,6 +324,9 @@ export function OverallForecastTab() {
             onApplyMonths={applyMonths}
             applying={forecast.loading}
             scenarios={scenarioControls}
+            deflateRatePercent={
+              payments.data?.monthly_inflation_percent ?? "0.00"
+            }
             table={
               <DataGrid<OverallForecastPoint>
                 rowData={data.points}
@@ -467,6 +478,7 @@ function OverallPlaygroundCard({
   onApplyMonths,
   applying,
   scenarios,
+  deflateRatePercent,
   table,
 }: {
   savedForecast: OverallForecast;
@@ -475,6 +487,8 @@ function OverallPlaygroundCard({
   onApplyMonths: () => void;
   applying: boolean;
   scenarios: ScenarioControls;
+  /** Monthly payment inflation percent used by the today's-dollars toggle. */
+  deflateRatePercent: string;
   table: React.ReactNode;
 }) {
   const horizon = savedForecast.assumptions.forecast_months;
@@ -559,6 +573,10 @@ function OverallPlaygroundCard({
       buildWhatIf={buildWhatIf}
       maxHorizon={horizon}
       scenarios={scenarios}
+      deflate={{
+        monthlyRatePercent: deflateRatePercent,
+        label: "Show net worth in today's dollars",
+      }}
       table={table}
     />
   );

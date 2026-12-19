@@ -580,6 +580,10 @@ function InvestmentsForecastContent({
         isDirty={isDirty}
         maxHorizon={maxHorizon}
         scenarios={scenarioControls}
+        deflate={{
+          monthlyRatePercent: savedSettings.dividend_yield?.trim() || "0.00",
+          label: "Show portfolio value in today's dollars",
+        }}
         table={
           forecast ? (
             <DataGrid<InvestmentForecastPoint>

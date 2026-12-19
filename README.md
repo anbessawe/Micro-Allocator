@@ -203,6 +203,16 @@ category (Δ dollars) — and reports each lever's net-worth impact at the
 horizon versus the saved plan, ranked by absolute impact. The card renders
 the five deltas and the ranked list.
 
+The forecast playgrounds also support a **today's-dollars toggle**:
+`POST /api/deflate` divides each plotted value by `(1 + rate)^i` (rate =
+`monthly_rate_percent`/100; the first value is never discounted) using
+Decimal cents math, and the card deflates the baseline, what-if and overlay
+curves so the chart shows real purchasing power while the monthly table
+keeps the nominal values. The Overall playground deflates at the saved
+payment-inflation rate, the Payments playground at its lever inflation rate,
+and the Investments playground at the dividend-yield proxy; a deflation
+failure falls back to the nominal curves.
+
 ### Incomes
 
 - Income = transactions with `amount > 0`; categories are seeded as income
@@ -380,6 +390,7 @@ cd frontend && npm test && npm run build
   (`method=mean|median`, `exclude_outliers=true|false`)
 - `GET /api/overall/report|forecast|settings`, `PUT /api/overall/settings`
 - `POST /api/overall/sensitivity` (tornado: ranked lever impacts on net worth)
+- `POST /api/deflate` (today's-dollars: deflate a money curve at a monthly rate)
 - `GET /api/incomes/report|forecast|settings`, `PUT /api/incomes/settings`
   (forecast accepts `baseline_method`/`baseline_exclude_outliers`)
 - `GET /api/payments/report|forecast|settings`, `PUT /api/payments/settings`

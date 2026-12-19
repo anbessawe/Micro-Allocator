@@ -447,6 +447,11 @@ function PaymentsForecastContent({
         isDirty={isDirty}
         maxHorizon={maxHorizon}
         scenarios={scenarioControls}
+        deflate={{
+          monthlyRatePercent:
+            scenario.monthly_inflation_percent.trim() || "0.00",
+          label: "Show payments in today's dollars",
+        }}
         table={
           forecast ? (
             <DataGrid<PaymentForecastPoint>

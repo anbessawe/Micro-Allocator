@@ -14,6 +14,8 @@ from api.database import get_db, parse_decimal
 from api.schemas import (
     CategoryBaselineResponse,
     DashboardResponse,
+    DeflateRequest,
+    DeflateResponse,
     ForecastScenariosResponse,
     GoalSolveRequest,
     GoalSolveResponse,
@@ -161,6 +163,23 @@ def overall_sensitivity(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
     return SensitivityResponse.model_validate(data)
+
+
+@router.post("/deflate", response_model=DeflateResponse)
+def deflate(
+    payload: DeflateRequest,
+    _user: str = Depends(require_user),
+) -> DeflateResponse:
+    """
+    Deflate a money curve to today's purchasing power at a monthly rate.
+    """
+    try:
+        values = sections_service.deflate_values(payload)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return DeflateResponse(values=values)
 
 
 @router.get("/overall/settings", response_model=OverallSettings)

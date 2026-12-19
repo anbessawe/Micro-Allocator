@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/card";
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { categoryBaselinesUrl } from "@/lib/baselines";
+import { deflateMoneyCurve } from "@/lib/deflate";
 import { formatMoney, safeErrorMessage } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { api } from "@/lib/api";
@@ -95,6 +96,17 @@ export interface ForecastPlaygroundCardProps {
   maxHorizon: number;
   /** Monthly projection table rendered collapsed beneath the chart. */
   table?: ReactNode;
+  /**
+   * Enables the today's-dollars toggle. When provided, the card renders a
+   * checkbox that deflates every plotted curve at the given monthly rate so
+   * the chart shows real purchasing power. Pure presentation: the tables
+   * keep the nominal values.
+   */
+  deflate?: {
+    /** Monthly inflation rate as a decimal string (e.g. "0.02" = 2%/mo). */
+    monthlyRatePercent: string;
+    label?: string;
+  };
 }
 
 const moneyFormat = (value: string) => formatMoney(value);
@@ -123,6 +135,7 @@ export function ForecastPlaygroundCard({
   isDirty = false,
   maxHorizon,
   table,
+  deflate,
 }: ForecastPlaygroundCardProps) {
   const [baselineMethod, setBaselineMethod] = useState<BaselineMethod>("mean");
   const [excludeOutliers, setExcludeOutliers] = useState(false);
@@ -194,6 +207,89 @@ export function ForecastPlaygroundCard({
   const [whatIf, setWhatIf] = useState<ForecastScenarioSeries[]>([]);
   const [whatIfError, setWhatIfError] = useState<string | null>(null);
   const [overlayKeys, setOverlayKeys] = useState<string[]>([]);
+
+  // Today's-dollars toggle: deflate every plotted curve at the monthly
+  // inflation rate so the chart shows real purchasing power. The table keeps
+  // the nominal values; only the chart is deflated.
+  const [realDollars, setRealDollars] = useState(false);
+  useEffect(() => {
+    if (!deflate) setRealDollars(false);
+  }, [deflate]);
+  const [deflatedValues, setDeflatedValues] = useState<
+    Map<string, string[]> | null
+  >(null);
+  const [deflateError, setDeflateError] = useState<string | null>(null);
+
+  const nominalChartSeries = [
+    ...(baseline
+      ? [
+          {
+            key: "saved",
+            label: "Saved plan",
+            values: baseline.points.map((point) => point.value),
+          },
+        ]
+      : []),
+    ...whatIf.map((item) => ({
+      key: item.key,
+      label: item.label,
+      values: item.points.map((point) => point.value),
+    })),
+    ...overlays
+      .filter((overlay) => overlayKeys.includes(overlay.key))
+      .map((overlay) => ({
+        key: overlay.key,
+        label: overlay.label,
+        note: overlay.note,
+        values: overlay.points.map((point) => point.value),
+      })),
+  ];
+
+  const chartSeriesKey = JSON.stringify(
+    nominalChartSeries.map((item) => [item.key, item.values]),
+  );
+  useEffect(() => {
+    if (!deflate || !realDollars) {
+      setDeflatedValues(null);
+      return;
+    }
+    let cancelled = false;
+    Promise.all(
+      nominalChartSeries.map((item) =>
+        deflateMoneyCurve(item.values, deflate.monthlyRatePercent),
+      ),
+    )
+      .then((results) => {
+        if (cancelled) return;
+        setDeflatedValues(
+          new Map(
+            nominalChartSeries.map((item, index) => [item.key, results[index]]),
+          ),
+        );
+        setDeflateError(null);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setDeflatedValues(null);
+          setDeflateError(safeErrorMessage(err));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deflate?.monthlyRatePercent, realDollars, chartSeriesKey]);
+
+  const chartSeries = useMemo(() => {
+    if (!deflate || !realDollars || !deflatedValues) {
+      return nominalChartSeries;
+    }
+    return nominalChartSeries.map((item) => ({
+      ...item,
+      values: deflatedValues.get(item.key) ?? item.values,
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deflate, realDollars, deflatedValues, chartSeriesKey]);
 
   const whatIfKey = JSON.stringify([
     active.map((lever) => [lever.category, lever.amount]),
@@ -308,31 +404,6 @@ export function ForecastPlaygroundCard({
       </Card>
     );
   }
-
-  const chartSeries = [
-    ...(baseline
-      ? [
-          {
-            key: "saved",
-            label: "Saved plan",
-            values: baseline.points.map((point) => point.value),
-          },
-        ]
-      : []),
-    ...whatIf.map((item) => ({
-      key: item.key,
-      label: item.label,
-      values: item.points.map((point) => point.value),
-    })),
-    ...overlays
-      .filter((overlay) => overlayKeys.includes(overlay.key))
-      .map((overlay) => ({
-        key: overlay.key,
-        label: overlay.label,
-        note: overlay.note,
-        values: overlay.points.map((point) => point.value),
-      })),
-  ];
 
   return (
     <Card>
@@ -578,12 +649,44 @@ export function ForecastPlaygroundCard({
           </div>
         ) : null}
 
+        {deflate ? (
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <input
+                id="deflate-real-dollars"
+                type="checkbox"
+                checked={realDollars}
+                onChange={(event) => setRealDollars(event.target.checked)}
+                className="h-4 w-4 cursor-pointer accent-indigo-600"
+                aria-label="Show the chart in today's dollars"
+              />
+              <label
+                htmlFor="deflate-real-dollars"
+                className="cursor-pointer select-none text-sm"
+              >
+                {deflate.label ?? "Show in today's dollars"}
+              </label>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Deflates the chart curves at{" "}
+              {(Number(deflate.monthlyRatePercent) * 100).toFixed(2)}%/month
+              so you see real purchasing power. The monthly table keeps the
+              nominal values.
+            </p>
+            {deflateError ? (
+              <p className="text-xs text-red-600">
+                Deflation failed — showing nominal values.
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
         <div className="space-y-3 border-t pt-4">
           {chartSeries.length > 0 ? (
             <MultiLineChart
               series={chartSeries}
               horizonMonths={effectiveHorizon}
-              ariaLabel={`${valueLabel} comparison: saved plan versus scenarios over ${effectiveHorizon} months`}
+              ariaLabel={`${valueLabel} comparison: saved plan versus scenarios over ${effectiveHorizon} months${realDollars ? ", in today's dollars" : ""}`}
             />
           ) : (
             <p className="text-sm text-muted-foreground">

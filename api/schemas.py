@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -1250,6 +1250,61 @@ class SensitivityResponse(BaseModel):
     horizon_months: int
     baseline_net_worth: Decimal
     entries: List[SensitivityEntry]
+
+
+class DeflateRequest(BaseModel):
+    """Deflate a money curve to today's purchasing power."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    values: List[Decimal]
+    # Monthly deflation rate in percent (e.g. "2.00" for 2%/month).
+    monthly_rate_percent: Decimal
+
+    @field_validator("values", mode="before")
+    @classmethod
+    def _validate_values(cls, value: object) -> List[Decimal]:
+        if not isinstance(value, list):
+            raise ValueError("Values must be a list of decimal strings")
+        return [_strict_decimal(item, "value") for item in value]
+
+    @field_validator("monthly_rate_percent", mode="before")
+    @classmethod
+    def _validate_rate(cls, value: object) -> Decimal:
+        return _strict_decimal(value, "monthly_rate_percent")
+
+
+class DeflateResponse(BaseModel):
+    values: List[Decimal]
+
+
+def deflate_values(payload: DeflateRequest) -> List[Decimal]:
+    """
+    Deflate a money curve to today's purchasing power.
+
+    Value i (0-based) is divided by ``(1 + rate)^i`` where
+    ``rate = monthly_rate_percent / 100``; the first value is always
+    undiscounted. The division uses Decimal arithmetic with cents
+    precision (ROUND_HALF_UP), so the result is a money string the UI can
+    format directly.
+    """
+    rate = payload.monthly_rate_percent / Decimal("100")
+    factor = Decimal("1") + rate
+    if factor <= Decimal("0"):
+        raise ValueError("Deflation rate must be greater than -100%")
+    out: List[Decimal] = []
+    for index, value in enumerate(payload.values):
+        if index == 0:
+            out.append(value)
+            continue
+        divisor = factor ** Decimal(index)
+        if divisor == Decimal("0"):
+            out.append(Decimal("0.00"))
+            continue
+        out.append((value / divisor).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        ))
+    return out
 
 
 # ---------------------------------------------------------------------------

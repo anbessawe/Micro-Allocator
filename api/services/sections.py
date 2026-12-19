@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from api.database import money, parse_decimal
 from api.models import AppSetting, LedgerEntry, Transaction
 from api.schemas import (
+    DeflateRequest,
     ForecastScenarioPoint,
     ForecastScenarioSeries,
     GoalSolveRequest,
@@ -39,6 +40,7 @@ from api.schemas import (
     SensitivityEntry,
     SensitivityRequest,
 )
+from api.schemas import deflate_values as _deflate_values
 from api.services import ledger as ledger_service
 from api.services import tracker as tracker_service
 
@@ -1843,3 +1845,8 @@ def payment_report(db: Session, days: int = 90) -> Dict[str, Any]:
         "monthly": monthly_points,
         "transactions": transactions,
     }
+
+
+def deflate_values(payload: DeflateRequest) -> List[Decimal]:
+    """Re-export the deterministic deflation helper for the routers."""
+    return _deflate_values(payload)
