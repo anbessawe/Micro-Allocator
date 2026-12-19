@@ -163,6 +163,8 @@ class RecurringEntry(Base):
         DateTime(timezone=True), nullable=False
     )
     duration_months: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    #: ``monthly`` (default), ``quarterly``, ``annual`` or ``one_time``.
+    cadence: Mapped[str] = mapped_column(String(16), nullable=False, default="monthly")
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow

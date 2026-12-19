@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import {
   addMoneyStrings,
+  CADENCE_LABELS,
+  CADENCE_VALUES,
   decimalToScaled,
   formatMoney,
   formatPercent,
   formatQuantity,
   formatSignedMoney,
+  isCadenceValue,
   isDecimalInRange,
   isIntegerInRange,
   isIsoDateString,
@@ -168,4 +171,22 @@ describe("isIntegerInRange", () => {
     expect(isIntegerInRange("1.5", 1, 3)).toBe(false);
     expect(isIntegerInRange("abc", 1, 3)).toBe(false);
   });
+});
+
+describe("cadence helpers", () => {
+  it("accepts exactly the four backend cadence values", () => {
+    expect(CADENCE_VALUES).toEqual(["monthly", "quarterly", "annual", "one_time"]);
+    for (const value of CADENCE_VALUES) {
+      expect(isCadenceValue(value)).toBe(true);
+    }
+    expect(CADENCE_LABELS.monthly).toBe("Monthly");
+    expect(CADENCE_LABELS.one_time).toBe("One-time");
+  });
+
+  it.each(["weekly", "Monthly", "", "biennially", "daily"])(
+    "rejects %s",
+    (value) => {
+      expect(isCadenceValue(value)).toBe(false);
+    },
+  );
 });

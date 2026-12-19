@@ -333,6 +333,7 @@ def create_recurring_entry(
         amount=amount,
         start_date=datetime.combine(payload.start_date, time.min),
         duration_months=int(payload.duration_months),
+        cadence=payload.cadence,
         notes=payload.notes.strip(),
     )
     db.add(entry)
@@ -373,6 +374,8 @@ def update_recurring_entry(
         entry.start_date = datetime.combine(data["start_date"], time.min)
     if data.get("duration_months") is not None:
         entry.duration_months = int(data["duration_months"])
+    if data.get("cadence") is not None:
+        entry.cadence = str(data["cadence"])
     if data.get("notes") is not None:
         entry.notes = data["notes"].strip()
     db.commit()

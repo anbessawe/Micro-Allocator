@@ -435,6 +435,19 @@ class MerchantRuleResponse(BaseModel):
 # Recurring income / payment schedules
 # ---------------------------------------------------------------------------
 
+#: Allowed cadence values for recurring schedules.
+CADENCE_VALUES = ("monthly", "quarterly", "annual", "one_time")
+
+
+def _validate_cadence(value: object) -> str:
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if cleaned in CADENCE_VALUES:
+            return cleaned
+    raise ValueError(
+        "Cadence must be one of: " + ", ".join(CADENCE_VALUES)
+    )
+
 
 class RecurringEntryCreate(BaseModel):
     kind: Literal["income", "payment"]
@@ -443,6 +456,7 @@ class RecurringEntryCreate(BaseModel):
     amount: Decimal
     start_date: date
     duration_months: int = Field(default=0, ge=0, le=600)
+    cadence: str = Field(default="monthly")
     notes: str = Field(default="", max_length=2000)
 
     @field_validator("amount", mode="before")
@@ -452,6 +466,11 @@ class RecurringEntryCreate(BaseModel):
         if parsed <= Decimal("0.00"):
             raise ValueError("Recurring amount must be positive")
         return parsed
+
+    @field_validator("cadence")
+    @classmethod
+    def _validate_cadence_field(cls, value: str) -> str:
+        return _validate_cadence(value)
 
     @field_validator("description", "category", "notes")
     @classmethod
@@ -466,6 +485,7 @@ class RecurringEntryUpdate(BaseModel):
     amount: Optional[Decimal] = None
     start_date: Optional[date] = None
     duration_months: Optional[int] = Field(default=None, ge=0, le=600)
+    cadence: Optional[str] = None
     notes: Optional[str] = Field(default=None, max_length=2000)
 
     @field_validator("amount", mode="before")
@@ -477,6 +497,13 @@ class RecurringEntryUpdate(BaseModel):
         if parsed <= Decimal("0.00"):
             raise ValueError("Recurring amount must be positive")
         return parsed
+
+    @field_validator("cadence")
+    @classmethod
+    def _validate_cadence_field(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return _validate_cadence(value)
 
     @field_validator("description", "category", "notes")
     @classmethod
@@ -494,6 +521,7 @@ class RecurringEntryResponse(BaseModel):
     amount: Decimal
     start_date: date
     duration_months: int
+    cadence: str
     notes: str
 
 
@@ -503,6 +531,7 @@ class RecurringScenarioEntry(BaseModel):
     amount: Decimal
     start_date: date
     duration_months: int = Field(default=0, ge=0, le=600)
+    cadence: str = Field(default="monthly")
 
     @field_validator("amount", mode="before")
     @classmethod
@@ -511,6 +540,11 @@ class RecurringScenarioEntry(BaseModel):
         if parsed <= Decimal("0.00"):
             raise ValueError("Recurring amount must be positive")
         return parsed
+
+    @field_validator("cadence")
+    @classmethod
+    def _validate_cadence_field(cls, value: str) -> str:
+        return _validate_cadence(value)
 
 
 class IncomeForecastPreviewRequest(BaseModel):

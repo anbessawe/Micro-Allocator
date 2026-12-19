@@ -220,3 +220,19 @@ export function isIntegerInRange(raw: string, min: number, max: number): boolean
   const value = Number.parseInt(raw.trim(), 10);
   return value >= min && value <= max;
 }
+
+/** Recurring schedule cadences, matching the backend ``CADENCE_VALUES``. */
+export const CADENCE_VALUES = ["monthly", "quarterly", "annual", "one_time"] as const;
+
+export type CadenceValue = (typeof CADENCE_VALUES)[number];
+
+export const CADENCE_LABELS: Record<CadenceValue, string> = {
+  monthly: "Monthly",
+  quarterly: "Quarterly",
+  annual: "Annual",
+  one_time: "One-time",
+};
+
+export function isCadenceValue(raw: string): raw is CadenceValue {
+  return (CADENCE_VALUES as readonly string[]).includes(raw);
+}

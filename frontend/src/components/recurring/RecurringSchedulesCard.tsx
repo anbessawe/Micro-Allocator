@@ -24,6 +24,9 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import {
+  CADENCE_LABELS,
+  CADENCE_VALUES,
+  isCadenceValue,
   isIntegerInRange,
   isIsoDateString,
   safeErrorMessage,
@@ -39,6 +42,7 @@ export interface RecurringDraft {
   amount: string;
   start_date: string;
   duration_months: string;
+  cadence: string;
   notes: string;
 }
 
@@ -49,6 +53,7 @@ function draftFromEntry(entry: RecurringEntry): RecurringDraft {
     amount: entry.amount,
     start_date: entry.start_date,
     duration_months: String(entry.duration_months),
+    cadence: entry.cadence,
     notes: entry.notes,
   };
 }
@@ -70,6 +75,9 @@ export function validateRecurringDraft(
   if (!isIntegerInRange(draft.duration_months, 0, 600)) {
     return "Duration must be 0 (ongoing) or a whole number of months up to 600.";
   }
+  if (!isCadenceValue(draft.cadence)) {
+    return "Cadence must be monthly, quarterly, annual or one-time.";
+  }
   if (draft.notes.length > 2000) {
     return "Notes must be 2000 characters or fewer.";
   }
@@ -83,6 +91,7 @@ function emptyDraft(categoryOptions: string[]): RecurringDraft {
     amount: "",
     start_date: todayIsoDate(),
     duration_months: "0",
+    cadence: "monthly",
     notes: "",
   };
 }
@@ -155,6 +164,7 @@ export function RecurringSchedulesCard({
         amount: draft.amount.trim(),
         start_date: draft.start_date.trim(),
         duration_months: Number.parseInt(draft.duration_months, 10),
+        cadence: draft.cadence,
         notes: draft.notes.trim(),
       });
       toast.success(`Recurring ${label} updated`);
@@ -205,6 +215,7 @@ export function RecurringSchedulesCard({
         amount: newEntry.amount.trim(),
         start_date: newEntry.start_date.trim(),
         duration_months: Number.parseInt(newEntry.duration_months, 10),
+        cadence: newEntry.cadence,
         notes: newEntry.notes.trim(),
       });
       toast.success(`Recurring ${label} added`);
@@ -229,9 +240,9 @@ export function RecurringSchedulesCard({
             Recurring {label} schedules
           </CardTitle>
           <CardDescription>
-            Fixed monthly {label} amounts with a start date and duration. Use
-            duration <strong>0</strong> for an open-ended schedule; otherwise
-            the schedule runs for that many forecast months.
+            Recurring {label} amounts with a start date, duration and cadence.
+            Use duration <strong>0</strong> for an open-ended schedule;
+            otherwise the schedule runs for that many forecast months.
           </CardDescription>
         </div>
         <Button
@@ -306,7 +317,7 @@ export function RecurringSchedulesCard({
                   <AlertDescription>{error}</AlertDescription>
                 </Alert>
               )}
-              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-6">
+              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-7">
                 <Field
                   label="Description"
                   htmlFor={`rec-${kind}-${entry.id}-desc`}
@@ -390,6 +401,30 @@ export function RecurringSchedulesCard({
                   />
                 </Field>
                 <Field
+                  label="Cadence"
+                  htmlFor={`rec-${kind}-${entry.id}-cadence`}
+                  hint="How often it pays"
+                >
+                  <Select
+                    value={draft.cadence}
+                    onValueChange={(value) =>
+                      updateDraft(entry.id, { cadence: value })
+                    }
+                    disabled={busy}
+                  >
+                    <SelectTrigger id={`rec-${kind}-${entry.id}-cadence`}>
+                      <SelectValue placeholder="Cadence" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {CADENCE_VALUES.map((value) => (
+                        <SelectItem key={value} value={value}>
+                          {CADENCE_LABELS[value]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field
                   label="Notes"
                   htmlFor={`rec-${kind}-${entry.id}-notes`}
                   className="md:col-span-2 xl:col-span-6"
@@ -431,7 +466,7 @@ export function RecurringSchedulesCard({
               <AlertDescription>{createError}</AlertDescription>
             </Alert>
           )}
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-6">
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-7">
             <Field
               label="Description"
               htmlFor={`rec-${kind}-new-desc`}
@@ -519,6 +554,30 @@ export function RecurringSchedulesCard({
                 }
                 disabled={createBusy}
               />
+            </Field>
+            <Field
+              label="Cadence"
+              htmlFor={`rec-${kind}-new-cadence`}
+              hint="How often it pays"
+            >
+              <Select
+                value={newEntry.cadence}
+                onValueChange={(value) =>
+                  setNewEntry((prev) => ({ ...prev, cadence: value }))
+                }
+                disabled={createBusy}
+              >
+                <SelectTrigger id={`rec-${kind}-new-cadence`}>
+                  <SelectValue placeholder="Cadence" />
+                </SelectTrigger>
+                <SelectContent>
+                  {CADENCE_VALUES.map((value) => (
+                    <SelectItem key={value} value={value}>
+                      {CADENCE_LABELS[value]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </Field>
             <Field
               label="Notes"

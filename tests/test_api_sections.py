@@ -260,6 +260,149 @@ def test_sections_end_to_end(client: TestClient) -> None:
     assert pay_points[2]["projected_payments"] == "1500.00"
     assert pay_points[3]["projected_payments"] == "0.00"
 
+    # --- Cadence: quarterly / annual / one-time schedules ------------------
+    def _months_ahead(count: int) -> str:
+        # Must match `_next_month_labels`: the horizon starts next month, so
+        # forecast label index 0 is the month after `date.today()`.
+        base = date.today()
+        year, month = base.year, base.month
+        for _ in range(count + 1):
+            month += 1
+            if month > 12:
+                month = 1
+                year += 1
+        return date(year, month, 1).isoformat()
+
+    cadence_preview = client.post(
+        "/api/incomes/forecast/preview",
+        json={
+            "months": 13,
+            "recurring_entries": [
+                {
+                    "amount": "1000.00",
+                    "start_date": _months_ahead(0),
+                    "duration_months": 0,
+                    "cadence": "quarterly",
+                },
+                {
+                    "amount": "5000.00",
+                    "start_date": _months_ahead(0),
+                    "duration_months": 0,
+                    "cadence": "annual",
+                },
+                {
+                    "amount": "250.00",
+                    "start_date": _months_ahead(5),
+                    "duration_months": 0,
+                    "cadence": "one_time",
+                },
+            ],
+        },
+    )
+    assert cadence_preview.status_code == 200, cadence_preview.text
+    cadence_points = [
+        Decimal(point["projected_income"])
+        for point in cadence_preview.json()["points"]
+    ]
+    # Labels start at the first forecast month: the quarterly schedule pays
+    # at label indices 0, 3, 6, 9, 12; the annual schedule at 0 and 12; the
+    # one-time item (starting 5 months into the horizon) pays at index 5.
+    assert cadence_points == [
+        Decimal("6000.00"),  # 1000 + 5000
+        Decimal("0.00"),
+        Decimal("0.00"),
+        Decimal("1000.00"),
+        Decimal("0.00"),
+        Decimal("250.00"),  # one-time item month
+        Decimal("1000.00"),
+        Decimal("0.00"),
+        Decimal("0.00"),
+        Decimal("1000.00"),
+        Decimal("0.00"),
+        Decimal("0.00"),
+        Decimal("6000.00"),  # quarter + year anniversary
+    ]
+
+    # Duration still cuts off occurrences for non-monthly cadences.
+    capped = client.post(
+        "/api/incomes/forecast/preview",
+        json={
+            "months": 13,
+            "recurring_entries": [
+                {
+                    "amount": "1000.00",
+                    "start_date": _months_ahead(0),
+                    "duration_months": 4,
+                    "cadence": "quarterly",
+                }
+            ],
+        },
+    )
+    assert capped.status_code == 200, capped.text
+    capped_points = [
+        Decimal(point["projected_income"])
+        for point in capped.json()["points"]
+    ]
+    assert capped_points[0] == Decimal("1000.00")
+    assert capped_points[3] == Decimal("1000.00")
+    assert capped_points[6] == Decimal("0.00")
+
+    # A saved recurring entry persists and round-trips its cadence.
+    quarterly = client.post(
+        "/api/tracker/recurring",
+        json={
+            "kind": "income",
+            "description": "Bonus",
+            "category": "Salary",
+            "amount": "2000.00",
+            "start_date": _months_ahead(2),
+            "duration_months": 0,
+            "cadence": "quarterly",
+            "notes": "",
+        },
+    )
+    assert quarterly.status_code == 201, quarterly.text
+    assert quarterly.json()["cadence"] == "quarterly"
+    updated = client.put(
+        f"/api/tracker/recurring/{quarterly.json()['id']}",
+        json={"cadence": "annual"},
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["cadence"] == "annual"
+    listed = client.get("/api/tracker/recurring?kind=income")
+    assert listed.status_code == 200
+    assert {item["description"]: item["cadence"] for item in listed.json()}[
+        "Bonus"
+    ] == "annual"
+    assert client.delete(f"/api/tracker/recurring/{quarterly.json()['id']}").status_code == 200
+
+    bad_cadence = client.post(
+        "/api/tracker/recurring",
+        json={
+            "kind": "income",
+            "description": "Bad cadence",
+            "category": "Salary",
+            "amount": "100.00",
+            "start_date": _months_ahead(0),
+            "cadence": "weekly",
+        },
+    )
+    assert bad_cadence.status_code == 422, bad_cadence.text
+    bad_scenario_cadence = client.post(
+        "/api/incomes/forecast/preview",
+        json={
+            "months": 3,
+            "recurring_entries": [
+                {
+                    "amount": "100.00",
+                    "start_date": _months_ahead(0),
+                    "cadence": "weekly",
+                }
+            ],
+        },
+    )
+    assert bad_scenario_cadence.status_code == 422, bad_scenario_cadence.text
+
     # --- Investment settings override runtime config ----------------------
     response = client.put(
         "/api/investments/settings",

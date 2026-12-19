@@ -1,6 +1,6 @@
 # Handoff Note — micro-allocator
 
-**Snapshot:** 2026-12-19 · code HEAD `7f5df94` (pushed, CI green, deployed to https://money.cascadeplanner.com, prod DB at `0003_bank_imports`); docs commits `33b019e` + `e43dbca` precede it
+**Snapshot:** 2026-12-19 · code HEAD = cadence slice commit (pushed, CI green, deployed to https://money.cascadeplanner.com, prod DB at `0004_schedule_cadence`); prior docs HEAD `7384f69`
 **For:** whoever picks up next (another agent or qwen4), especially if the previous model's free quota runs out.
 Read this file top-to-bottom before editing anything, then read `AGENTS.md`, `.opencode/rules/*.md`, and `README.md`.
 
@@ -8,11 +8,11 @@ Read this file top-to-bottom before editing anything, then read `AGENTS.md`, `.o
 
 ## 0. TL;DR
 
-- **Just shipped (live in prod):** CSV bank importer — `/api/imports` preview/commit + `merchant_rules` CRUD, migration `0003_bank_imports`, multiset dedupe via `transactions.import_hash`, `BankImportCard` + `MerchantRulesCard` wired into Incomes/Payments Settings (design in `specs/csv_bank_import_design.md`, contract in §5.4). Prod verified: DB at `0003_bank_imports`, bundled JS contains the import cards.
-- **Earlier (live in prod):** Investments Tax Center, robust category baselines (mean/median + outlier exclusion), named forecast scenarios with URL restore and save-diff confirmation.
-- **Next work (already approved by the user — they answered "all of them"):** the 12 forecast improvements in §7. Recommended order is in §7.3.
+- **Just shipped (live in prod):** Forecast Phase A #1 — **schedule cadence & one-offs**. `recurring_entries.cadence` (`monthly` (default) | `quarterly` | `annual` | `one_time`, migration `0004_schedule_cadence`); occurrence math in `api/services/sections.py` (`_occurrence_offsets` returns `(label_index, months_from_start)` pairs so `duration_months` cuts off from the schedule's own start month); cadence selects in both settings schedule editors + both forecast scenario editors; legacy named scenarios default to `monthly` on apply.
+- **Earlier (live in prod):** CSV bank importer — `/api/imports` preview/commit + `merchant_rules` CRUD, migration `0003_bank_imports`, multiset dedupe via `transactions.import_hash`, `BankImportCard` + `MerchantRulesCard` wired into Incomes/Payments Settings (design in `specs/csv_bank_import_design.md`, contract in §5.4). Investments Tax Center, robust category baselines (mean/median + outlier exclusion), named forecast scenarios with URL restore and save-diff confirmation.
+- **Next work (already approved by the user — they answered "all of them"):** the 12 forecast improvements in §7. Phase A #1 is done; **#2 cash runway is next**, then #3 surplus sweep → #4 baseline consistency → #5 investment fidelity. Recommended order is in §7.3.
 - **Also wanted by the user (design approved in principle):** AI document ingestion — bank statements (CSV/PDF), mortgage statements (PDF), W-2s (PDF) → extracted, validated, previewed, then committed to transactions / recurring schedules / tax records. Full design + OCR choice in §8; CSV foundation (§8.5 step 1) is done.
-- **Working tree:** clean at `7f5df94`.
+- **Working tree:** clean after the cadence commit (HEAD `7384f69` + cadence slice commit).
 
 ---
 
@@ -39,7 +39,7 @@ As of `946e45e` (updated after the CSV importer slice):
 | --- | --- | --- |
 | Backend tests | `python -m pytest tests/ -q` | **88 passed** |
 | Frontend typecheck | `cd frontend && npx tsc --noEmit` | clean |
-| Frontend tests | `cd frontend && npx vitest run` | **98 passed**, 5 files |
+| Frontend tests | `cd frontend && npx vitest run` | **114 passed**, 6 files |
 | Frontend prod build | `cd frontend && npm run build` | ok (Vite warns on >500 kB chunk; expected) |
 
 Notes:
@@ -66,7 +66,7 @@ Notes:
    curl -sS -o /dev/null -w "%{http_code}\n" https://money.cascadeplanner.com/api/investments/tax
    curl -sS -o /dev/null -w "%{http_code}\n" https://money.cascadeplanner.com/api/scenarios
    ```
-5. Containers: `micro-allocator-web-1`, `-scheduler-1`, `-postgres-1`. The web container runs `alembic upgrade head` on startup under a Postgres advisory lock. Prod DB is currently at `0003_bank_imports` (`merchant_rules` exists, `transactions.import_hash` added).
+5. Containers: `micro-allocator-web-1`, `-scheduler-1`, `-postgres-1`. The web container runs `alembic upgrade head` on startup under a Postgres advisory lock. Prod DB is currently at `0004_schedule_cadence` (`recurring_entries.cadence` added; `0003` brought `merchant_rules` + `transactions.import_hash`).
 
 ---
 
@@ -89,7 +89,7 @@ Notes:
 - `api/services/ledger.py`, `api/services/tracker.py`.
 - `api/services/imports.py` — CSV bank import parser + commit/dedupe (`preview_import`, `commit_import`, `import_hash`) and merchant rule CRUD; router `api/routers/imports.py` mounted at `/api/imports`. Design: `specs/csv_bank_import_design.md`.
 - `api/migrations.py` — runs Alembic upgrade at startup (stamps legacy DBs at `0001_baseline`).
-- `alembic/versions/0001_baseline_baseline_schema.py`, `0002_named_scenarios.py`, `0003_bank_imports.py` (merchant rules + `transactions.import_hash`).
+- `alembic/versions/0001_baseline_baseline_schema.py`, `0002_named_scenarios.py`, `0003_bank_imports.py` (merchant rules + `transactions.import_hash`), `0004_schedule_cadence.py` (`recurring_entries.cadence`).
 - `core/`, `engines/`, `ai/`, `ops/`, `runner.py` — deterministic engine + scanner/runner/security. `ai/gate.py` is the existing OpenAI-compatible LLM client pattern (stdlib `urllib` to `LLM_HOST`, Pydantic `model_json_schema()`, `temperature=0.0`, fail-safe) to copy for future `ai/extract.py`. `ops/config.py` defaults `llm_model` (`Qwen4-35B-A3B-Uncensored-oQ4e-mtp`); prod `LLM_HOST` defaults to `http://host.docker.internal:11434` (local Ollama/omlx). Tests: `tests/test_migrations.py`, `tests/test_core.py`, `tests/test_engines.py`, `tests/test_gate.py`, `tests/test_runner.py`, etc.
 
 ### Frontend (`frontend/src/`)
@@ -182,21 +182,21 @@ Notes:
 - **Commit payload `filename`.** `BankImportCard` sends `filename ?? ""` because the backend field defaults to `""`; the backend renders `"Imported from CSV"` when no filename is given.
 - **Category levers vs assumptions.** Save assumptions persists the section settings; category lever overrides only persist via named scenarios.
 - **Scenario apply path.** `useNamedScenarios` calls the page callback (`applyScenario`); on success it applies `appliedLevers` into the card (keyed by `appliedToken`). When adding scenario fields, update: page state, build/validate functions, and the defensive key checks in each `applyScenario`.
-- **Recurring schedules are monthly-only today** (`_schedule_values` builds month offsets from `start_date`; `duration_months = 0` means ongoing). Cadence/one-off support is item #1 below.
+- **Recurring schedules now support cadence.** `recurring_entries.cadence` is one of `monthly` (default) | `quarterly` | `annual` | `one_time` (migration `0004_schedule_cadence`; `tests/test_migrations.py` asserts that head). Occurrence math lives in `api/services/sections.py::_occurrence_offsets`, which returns `(label_index, months_from_start)` pairs — `label_index` buckets into the forecast array, `months_from_start` is what `duration_months` must be compared against (a schedule starting mid-horizon still pays on its first month). Scenario rows carry `cadence` optionally (omitted = `monthly`, the backend default); legacy named scenarios saved before cadence existed default to `monthly` on apply in both forecast tabs.
 - **`_forecast_series`** computes the saved income/payment base from the trailing `history_months` **mean**, while playground levers seed from the 3-month baseline (mean/median + outliers). Item #4 unifies this.
 - **Overall forecast** currently chains income/payments/investments and reports `projected_net_worth = investment value + cumulative net cash flow` with no starting cash buffer (item #2) and no surplus sweep (item #3).
-- **Alembic test parity.** `tests/test_migrations.py` asserts head revision == `0003_bank_imports` today; every new migration must update that assertion and keep model↔migration parity.
+- **Alembic test parity.** `tests/test_migrations.py` asserts head revision == `0004_schedule_cadence` today; every new migration must update that assertion and keep model↔migration parity.
 - **Subagent/non-interactive shells** don't have the temp venv on PATH; always invoke the venv python explicitly or recreate it (see §2).
 
 ---
 
 ## 7. Immediate roadmap — forecast improvements ("all of them")
 
-The user asked what would help forecasts; the list below was proposed and the user said **"all of them"**. Effort tags are rough (S/M/L). None are started — the tree is at `946e45e` + the CSV importer slice.
+The user asked what would help forecasts; the list below was proposed and the user said **"all of them"**. Effort tags are rough (S/M/L). Progress: **#1 (cadence/one-offs) is done** — live in prod behind migration `0004_schedule_cadence`; the tree was at `7384f69` + the cadence slice when this was written.
 
 ### Tier 1 — Modeling realism
 
-1. **One-off & non-monthly planned items (cadence on recurring schedules).** Add a cadence (`monthly | quarterly | annual | one-time`) and optional category to recurring entries/schedules; apply in `_schedule_values`/`_apply_growth` and the previews. This is the biggest realism gap (bonuses, quarterly taxes, insurance premiums, one-time purchases/payoffs). Touches: `api/models.py` + migration, tracker recurring schemas/router, `api/services/sections.py` (`_schedule_values` ~646, `_apply_growth` ~665, forecasts), `api/services/scenarios.py`/tabs' schedule validation (`key,label,amount,start_date,duration_months` rows), `ScenarioScheduleEditor.tsx`, `RecurringSchedulesCard.tsx`. **Effort: M.**
+1. **One-off & non-monthly planned items (cadence on recurring schedules).** ✅ **Done.** Added `cadence` (`monthly | quarterly | annual | one_time`, default `monthly`) to `recurring_entries` + migration `0004_schedule_cadence`; tracker create/update/list round-trip it; `_occurrence_offsets`/`_schedule_values` apply it (occurrences at month-offsets 1/3/12 from `start_date`, one-time pays only on its start month, `duration_months` still cuts off occurrences measured from the schedule's own start month). Scenario rows accept optional `cadence`; both settings editors and both forecast scenario editors have cadence selects; legacy named scenarios default to `monthly` on apply. Touches: `api/models.py`, `api/schemas.py`, `api/services/tracker.py`, `api/routers/tracker.py`, `api/services/sections.py`, `RecurringSchedulesCard.tsx`, `ScenarioScheduleEditor.tsx`, both forecast tabs, `lib/format.ts` (`CADENCE_VALUES`/`CADENCE_LABELS`/`isCadenceValue`). **Effort: M.**
 2. **Liquid-cash runway in Overall.** Add `starting_cash` (persisted Overall setting, default `0.00`) plus a projected cash-balance series and a "lowest cash month" marker/alert when projected cash goes negative. Touches `OverallSettings` (`api/schemas.py:480`, today only `forecast_months` + `savings_target_percent`), `overall_forecast`/`overall_scenario` (~938/~995), `OverallForecastTab.tsx` chart inputs, `OverallSettingsTab.tsx`. **Effort: M.**
 3. **Sweep monthly surplus into investments.** Optional switch in Overall assumptions so income − payments surplus is compounded at the investment return instead of sitting at 0% in `cumulative_net_cash_flow`, plus optional starting cash interaction. Reconciles Overall with Investments' `monthly_deposit`. Touches `overall_forecast`, Overall settings schema + migration only if persisted, forecast tabs. **Effort: S–M.**
 4. **Consistent baseline basis between saved plan and what-if.** Make saved income/payment forecasts use the same baseline settings (mean/median/outliers) as the playground levers, let the saved curve respect the chosen basis, stop the lever what-if from ignoring recurring schedules, and surface which basis the saved curve uses. Touches `_forecast_series` (~599), `income_forecast`/`payment_forecast`, baseline query params on forecast routes, playground hint text. **Effort: S–M.**
@@ -217,8 +217,8 @@ The user asked what would help forecasts; the list below was proposed and the us
 
 ### 7.3 Recommended build order
 
-- **Phase A — modeling fixes (do first, highest leverage):** #1 cadence/one-offs → #2 cash runway → #3 surplus sweep → #4 consistent baseline basis → #5 investment return/tax fidelity.
-  - #1 needs a migration (+ `tests/test_migrations.py` head assertion update) and touches schedule editors; #2–#4 mostly `api/services/sections.py` + settings schemas + tabs; #5 is isolated to Investments.
+- **Phase A — modeling fixes (do first, highest leverage):** #1 cadence/one-offs ✅ done → **#2 cash runway (next)** → #3 surplus sweep → #4 consistent baseline basis → #5 investment return/tax fidelity.
+  - #2–#4 mostly `api/services/sections.py` + settings schemas + tabs; #5 is isolated to Investments.
 - **Phase B — decision support:** #6 goal solver → #7 sensitivity ranking → #8 today's-dollars toggle → #12 forecast export/provenance (all low-risk, no schema except possibly goal presets if desired).
 - **Phase C — comparison & calibration:** #10 named-scenario overlays → #11 confidence bands → #9 calibration snapshots (new table + migration + monthly snapshot job/at-save capture).
 
@@ -339,7 +339,7 @@ Chosen approach for scanned/image PDFs, applied after deterministic text-layer t
 
 ## 10. Open decisions (confirm with user as needed)
 
-- Whether #1 cadence should extend `recurring_entries` with new columns vs. a new `planned_items` table (new columns is less churn; new table cleaner if many one-offs).
+- ~~Whether #1 cadence should extend `recurring_entries` with new columns vs. a new `planned_items` table~~ — resolved: **new `cadence` column** on `recurring_entries` (migration `0004_schedule_cadence`); less churn, one-offs fit as `cadence = one_time` rows.
 - Whether #2/#3 Overall switches and `starting_cash` persist in `section:overall` settings (recommended) or stay what-if-only.
 - Whether #9 calibration snapshots are written at "Save assumptions" time only, or also by a monthly scheduler job.
 - Return convention for #5 (nominal APR compounded monthly vs. effective annual) — default: make it explicit and keep backward-compatible default behavior unless the user chooses otherwise.

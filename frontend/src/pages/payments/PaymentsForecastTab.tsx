@@ -134,7 +134,11 @@ function PaymentsForecastContent({
             typeof (row as ScenarioScheduleDraft).label === "string" &&
             typeof (row as ScenarioScheduleDraft).amount === "string" &&
             typeof (row as ScenarioScheduleDraft).start_date === "string" &&
-            typeof (row as ScenarioScheduleDraft).duration_months === "string",
+            typeof (row as ScenarioScheduleDraft).duration_months === "string" &&
+            // Cadence is optional: scenarios saved before the cadence
+            // feature default to "monthly" instead of being rejected.
+            ((row as ScenarioScheduleDraft).cadence === undefined ||
+              typeof (row as ScenarioScheduleDraft).cadence === "string"),
         )
       ) {
         toast.error("Scenario payload is malformed.");
@@ -151,6 +155,12 @@ function PaymentsForecastContent({
           amount: (row as ScenarioScheduleDraft).amount,
           start_date: (row as ScenarioScheduleDraft).start_date,
           duration_months: (row as ScenarioScheduleDraft).duration_months,
+          // Saved scenarios created before cadence existed default to
+          // monthly, matching the backend's default.
+          cadence:
+            typeof (row as ScenarioScheduleDraft).cadence === "string"
+              ? (row as ScenarioScheduleDraft).cadence
+              : "monthly",
         })),
       };
       const validation = validatePaymentScenario(candidate);

@@ -4,9 +4,20 @@ import { Field } from "@/components/forms/Field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  CADENCE_LABELS,
+  CADENCE_VALUES,
+  isCadenceValue,
   isIntegerInRange,
   isIsoDateString,
   validatePositiveAmount,
+  type CadenceValue,
 } from "@/lib/format";
 import type { RecurringEntry, RecurringScenarioEntry } from "@/types";
 
@@ -16,6 +27,7 @@ export interface ScenarioScheduleDraft {
   amount: string;
   start_date: string;
   duration_months: string;
+  cadence: string;
 }
 
 export function scenarioFromRecurring(
@@ -27,6 +39,7 @@ export function scenarioFromRecurring(
     amount: entry.amount,
     start_date: entry.start_date,
     duration_months: String(entry.duration_months),
+    cadence: entry.cadence,
   }));
 }
 
@@ -45,6 +58,9 @@ export function validateScenarioSchedules(
     if (!isIntegerInRange(row.duration_months, 0, 600)) {
       return `${prefix}duration must be 0 (ongoing) or a whole number up to 600 months.`;
     }
+    if (!isCadenceValue(row.cadence)) {
+      return `${prefix}cadence must be monthly, quarterly, annual or one-time.`;
+    }
   }
   return null;
 }
@@ -52,11 +68,20 @@ export function validateScenarioSchedules(
 export function scenarioRequestEntries(
   rows: ScenarioScheduleDraft[],
 ): RecurringScenarioEntry[] {
-  return rows.map((row) => ({
-    amount: row.amount.trim(),
-    start_date: row.start_date.trim(),
-    duration_months: Number.parseInt(row.duration_months, 10),
-  }));
+  return rows.map((row) => {
+    const cadence: CadenceValue = isCadenceValue(row.cadence)
+      ? row.cadence
+      : "monthly";
+    const entry: RecurringScenarioEntry = {
+      amount: row.amount.trim(),
+      start_date: row.start_date.trim(),
+      duration_months: Number.parseInt(row.duration_months, 10),
+    };
+    if (cadence !== "monthly") {
+      entry.cadence = cadence;
+    }
+    return entry;
+  });
 }
 
 export function ScenarioScheduleEditor({
@@ -85,6 +110,7 @@ export function ScenarioScheduleEditor({
         amount: "",
         start_date: new Date().toISOString().slice(0, 10),
         duration_months: "0",
+        cadence: "monthly",
       },
     ]);
   }
@@ -103,7 +129,7 @@ export function ScenarioScheduleEditor({
         return (
           <div
             key={row.key}
-            className="grid gap-3 rounded-lg border bg-muted/30 p-3 md:grid-cols-[minmax(0,1.4fr)_1fr_1fr_auto]"
+            className="grid gap-3 rounded-lg border bg-muted/30 p-3 md:grid-cols-[minmax(0,1.4fr)_1fr_1fr_1fr_auto]"
           >
             <Field label="Schedule" htmlFor={`${suffix}-label`}>
               <Input
@@ -170,6 +196,26 @@ export function ScenarioScheduleEditor({
                   <Trash2 className="size-4" />
                 </Button>
               </div>
+            </Field>
+            <Field label="Cadence" htmlFor={`${suffix}-cadence`}>
+              <Select
+                value={isCadenceValue(row.cadence) ? row.cadence : "monthly"}
+                onValueChange={(value) =>
+                  updateRow(row.key, { cadence: value })
+                }
+                disabled={disabled}
+              >
+                <SelectTrigger id={`${suffix}-cadence`}>
+                  <SelectValue placeholder="Cadence" />
+                </SelectTrigger>
+                <SelectContent>
+                  {CADENCE_VALUES.map((value) => (
+                    <SelectItem key={value} value={value}>
+                      {CADENCE_LABELS[value]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </Field>
           </div>
         );

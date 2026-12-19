@@ -643,22 +643,63 @@ def _month_offset(start: date, label: str) -> int:
     return (int(year_str) - start.year) * 12 + (int(month_str) - start.month)
 
 
+#: Cadence values expressed in whole months. A one-time item uses ``None``
+#: (no recurring occurrences) rather than a 0-month cadence.
+_CADENCE_MONTHS = {
+    "monthly": 1,
+    "quarterly": 3,
+    "annual": 12,
+}
+
+
+def _occurrence_offsets(
+    entry: Any, labels: List[str]
+) -> List[Tuple[int, int]]:
+    """``(label_index, months_from_start)`` pairs for each payment month.
+
+    ``entry`` is a recurring schedule (ORM row or scenario row). Monthly/
+    quarterly/annual schedules repeat every N months from ``start_date``; a
+    one-time schedule pays exactly on its start month. ``label_index`` is
+    the position of the paying month within ``labels`` (labels[0] is the
+    first forecast month), while ``months_from_start`` is the offset in
+    months from the schedule's own ``start_date`` — that offset is what
+    ``duration_months`` must be compared against, since a schedule starting
+    mid-horizon still pays on its first month.
+    """
+    raw_start = entry.start_date
+    start = raw_start.date() if isinstance(raw_start, datetime) else raw_start
+    if not isinstance(start, date):
+        raise ValueError("Recurring entry start_date must be a date")
+    raw_cadence = getattr(entry, "cadence", None)
+    cadence = str(raw_cadence) if raw_cadence is not None else "monthly"
+    if cadence == "one_time":
+        step: Optional[int] = None
+    else:
+        step = _CADENCE_MONTHS.get(cadence)
+        if step is None:
+            raise ValueError(f"Unknown recurring cadence: {cadence}")
+    occurrences: List[Tuple[int, int]] = []
+    for label_index, label in enumerate(labels):
+        offset = _month_offset(start, label)
+        if offset < 0:
+            continue
+        if step is None:
+            if offset == 0:
+                occurrences.append((label_index, offset))
+        elif offset % step == 0:
+            occurrences.append((label_index, offset))
+    return occurrences
+
+
 def _schedule_values(entries: Iterable[Any], labels: List[str]) -> List[Decimal]:
     values = [ZERO for _ in labels]
     for entry in entries:
-        raw_start = entry.start_date
-        start = raw_start.date() if isinstance(raw_start, datetime) else raw_start
-        if not isinstance(start, date):
-            raise ValueError("Recurring entry start_date must be a date")
         duration = int(entry.duration_months or 0)
         amount = parse_decimal(entry.amount, field="recurring.amount")
-        for idx, label in enumerate(labels):
-            offset = _month_offset(start, label)
-            if offset < 0:
+        for label_index, months_from_start in _occurrence_offsets(entry, labels):
+            if duration > 0 and months_from_start >= duration:
                 continue
-            if duration > 0 and offset >= duration:
-                continue
-            values[idx] += amount
+            values[label_index] += amount
     return values
 
 

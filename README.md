@@ -151,14 +151,17 @@ tax escrow, and projected net worth.
 - Forecast uses a trailing monthly average over `history_months` (default 6) of
   recorded income, or `recurring_monthly_income` as an explicit override.
 - Recurring income schedules are persisted in `recurring_entries` with
-  description, category, amount, start date and duration in months (`0` means
-  ongoing/open-ended). When at least one recurring schedule exists it takes
-  precedence over the history average and monthly override.
+  description, category, amount, start date, duration in months (`0` means
+  ongoing/open-ended) and cadence (`monthly` (default), `quarterly`, `annual`,
+  `one_time`). Schedules repeat every N months from their start date; a
+  one-time schedule pays only on its start month. When at least one recurring
+  schedule exists it takes precedence over the history average and monthly
+  override.
 - `monthly_growth_percent` compounds monthly starting from month 1's base value.
 - Forecast what-ifs can override `history_months`, `monthly_growth_percent`,
   `recurring_monthly_income` and the recurring schedule rows (`amount`,
-  `start_date`, `duration_months`) without saving. Saved schedules are edited in
-  the Incomes Settings tab.
+  `start_date`, `duration_months`, `cadence`) without saving. Saved schedules
+  are edited in the Incomes Settings tab.
 - Imported bank CSV credits land as ordinary positive transactions (source
   `CSV Import`); card/statement rows do not bypass the income/payment sign
   rules of their chosen category.
@@ -172,8 +175,8 @@ tax escrow, and projected net worth.
   child-support impact totals. Mortgage is likewise a standard category.
 - Forecast uses the trailing monthly average or `recurring_monthly_payments`
   override, inflated by `monthly_inflation_percent`. Saved recurring payment
-  schedules (with editable amount, start date and duration months) take
-  precedence over both when present.
+  schedules (with editable amount, start date, duration months and cadence)
+  take precedence over both when present.
 - Forecast what-ifs can override `history_months`, `monthly_inflation_percent`,
   `recurring_monthly_payments` and the recurring schedule rows without saving.
   Saved schedules are edited in the Payments Settings tab.
@@ -266,7 +269,7 @@ Health check: `GET /api/health`
 PostgreSQL schemas are managed by Alembic (`alembic/`). `init_db()` runs
 `alembic upgrade head` on startup, serialized by a PostgreSQL advisory lock, and
 stamps databases created before Alembic at the baseline revision
-(`0001_baseline`) before upgrading to head (currently `0003_bank_imports`).
+(`0001_baseline`) before upgrading to head (currently `0004_schedule_cadence`).
 SQLite test/local databases keep using `create_all`, and
 `tests/test_migrations.py` proves the revision matches the ORM models.
 
@@ -335,4 +338,6 @@ Forecast endpoints accept an optional `months` query parameter. Section
 forecast endpoints also accept temporary what-if query overrides matching their
 assumption fields. `POST /api/{investments,incomes,payments}/forecast/preview`
 accepts JSON what-if bodies; income and payment previews additionally accept a
-temporary `recurring_entries` array (`amount`, `start_date`, `duration_months`).
+temporary `recurring_entries` array (`amount`, `start_date`, `duration_months`,
+and optional `cadence` — `monthly` (default), `quarterly`, `annual` or
+`one_time`).

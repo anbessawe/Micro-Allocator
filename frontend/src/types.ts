@@ -1,3 +1,5 @@
+import type { CadenceValue } from "@/lib/format";
+
 export interface User {
   authenticated: boolean;
   username: string;
@@ -131,6 +133,7 @@ export interface RecurringEntry {
   amount: string;
   start_date: string;
   duration_months: number;
+  cadence: CadenceValue;
   notes: string;
 }
 
@@ -138,6 +141,8 @@ export interface RecurringScenarioEntry {
   amount: string;
   start_date: string;
   duration_months: number;
+  /** Omitted when ``"monthly"`` so the backend applies its default. */
+  cadence?: CadenceValue;
 }
 
 /* ----------------------------- Section settings ---------------------------- */

@@ -136,6 +136,7 @@ def _recurring_response(entry: object) -> RecurringEntryResponse:
         amount=entry.amount,  # type: ignore[attr-defined]
         start_date=entry.start_date.date(),  # type: ignore[attr-defined]
         duration_months=entry.duration_months,  # type: ignore[attr-defined]
+        cadence=entry.cadence,  # type: ignore[attr-defined]
         notes=entry.notes,  # type: ignore[attr-defined]
     )
 
