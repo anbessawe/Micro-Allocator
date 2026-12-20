@@ -6,6 +6,7 @@ import {
   fileToBase64,
   kindLabel,
   mortgageFieldRows,
+  mortgageSummaryRows,
   totalWithholding,
   w2FieldRows,
 } from "./documents";
@@ -137,6 +138,33 @@ describe("mortgageFieldRows", () => {
     expect(rows).toContainEqual({ label: "Due day", value: "—" });
     expect(rows).toContainEqual({ label: "Total payment", value: "—" });
     expect(rows).toContainEqual({ label: "Interest rate", value: "—" });
+  });
+});
+
+describe("mortgageSummaryRows", () => {
+  it("keeps every money/lender/date row but drops loan number and due day", () => {
+    const rows = mortgageSummaryRows(MORTGAGE_FIELDS);
+    const labels = rows.map((row) => row.label);
+    expect(labels).toContain("Lender");
+    expect(labels).toContain("Statement date");
+    expect(labels).toContain("Total payment");
+    expect(labels).toContain("Principal");
+    expect(labels).toContain("Interest");
+    expect(labels).toContain("Escrow");
+    expect(labels).toContain("Remaining balance");
+    expect(labels).toContain("Interest rate");
+    expect(labels).not.toContain("Loan number");
+    expect(labels).not.toContain("Due day");
+    // Values match the full helper exactly (no formatting drift).
+    const full = mortgageFieldRows(MORTGAGE_FIELDS);
+    for (const row of rows) {
+      expect(full).toContainEqual(row);
+    }
+  });
+
+  it("returns rows for an empty fields object without throwing", () => {
+    const rows = mortgageSummaryRows({});
+    expect(rows.length).toBe(mortgageFieldRows({}).length - 2);
   });
 });
 

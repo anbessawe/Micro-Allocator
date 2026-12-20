@@ -31,6 +31,7 @@ import {
   MAX_DOCUMENT_TEXT_CHARS,
   MAX_UPLOAD_BYTES,
   mortgageFieldRows,
+  mortgageSummaryRows,
   w2FieldRows,
 } from "@/lib/documents";
 import { formatDateTime, formatMoney, safeErrorMessage } from "@/lib/format";
@@ -535,7 +536,7 @@ export function MortgageSummaryCard() {
   const latest = (statements.data ?? [])[0] ?? null;
   const summaryRows =
     latest !== null
-      ? mortgageFieldRows({
+      ? mortgageSummaryRows({
           lender: latest.lender,
           loan_number: latest.loan_number,
           statement_date: latest.statement_date,
@@ -593,27 +594,15 @@ export function MortgageSummaryCard() {
         {latest !== null && (
           <>
             <dl className="grid gap-x-6 gap-y-1.5 rounded-lg border bg-muted/30 p-3 text-sm sm:grid-cols-2">
-              {summaryRows
-                .filter(
-                  (row) =>
-                    row.label === "Lender" ||
-                    row.label === "Statement date" ||
-                    row.label === "Total payment" ||
-                    row.label === "Principal" ||
-                    row.label === "Interest" ||
-                    row.label === "Escrow" ||
-                    row.label === "Remaining balance" ||
-                    row.label === "Interest rate",
-                )
-                .map((row) => (
-                  <div
-                    key={row.label}
-                    className="flex items-baseline justify-between gap-3"
-                  >
-                    <dt className="text-muted-foreground">{row.label}</dt>
-                    <dd className="text-right font-medium">{row.value}</dd>
-                  </div>
-                ))}
+              {summaryRows.map((row) => (
+                <div
+                  key={row.label}
+                  className="flex items-baseline justify-between gap-3"
+                >
+                  <dt className="text-muted-foreground">{row.label}</dt>
+                  <dd className="text-right font-medium">{row.value}</dd>
+                </div>
+              ))}
             </dl>
 
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 p-2">

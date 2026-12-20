@@ -322,6 +322,41 @@ def test_commit_bank_statement_dedupes(client: TestClient, monkeypatch) -> None:
     assert again.json()["skipped_duplicates"] == 2
 
 
+def test_commit_bank_quotes_comma_descriptions(client: TestClient, monkeypatch) -> None:
+    """Descriptions containing commas survive the CSV bridge unsplit."""
+    _login(client)
+    bank = BankStatementFields(
+        account="checking",
+        rows=[
+            BankRow(
+                date="2026-02-01",
+                description="SMITH, JONES & CO",
+                amount="-12.00",
+                running_balance=None,
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    result = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "comma-statement.txt",
+            "content_type": "text/plain",
+            "text": "Bank statement with a comma in a description",
+            "kind": "bank_statement",
+        },
+    )
+    assert result.status_code == 201, result.text
+    assert result.json()["imported"] == 1
+    from api.database import SessionLocal
+
+    with SessionLocal() as db:
+        descriptions = [
+            row.description for row in db.query(models.Transaction).all()
+        ]
+        assert descriptions == ["SMITH, JONES & CO"]
+
+
 def test_list_and_delete_document_audit_rows(client: TestClient, monkeypatch) -> None:
     _login(client)
     monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(_good_w2()))

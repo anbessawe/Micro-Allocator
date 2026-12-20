@@ -1,5 +1,6 @@
 import {
   CreditCard,
+  FileText,
   LayoutDashboard,
   Landmark,
   LogOut,
@@ -62,6 +63,12 @@ const NAV_ITEMS = [
     label: "Payments",
     description: "Outflows & commitments",
     icon: CreditCard,
+  },
+  {
+    section: "tax",
+    label: "Tax",
+    description: "Tax center & W-2 records",
+    icon: FileText,
   },
 ] as const;
 

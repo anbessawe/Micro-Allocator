@@ -316,11 +316,6 @@ def bank_warnings(fields: BankStatementFields) -> List[str]:
             warnings.append(
                 f"Row '{label}': amount '{row.amount}' could not be parsed."
             )
-    if len(fields.rows) > MAX_BANK_ROWS:
-        warnings.append(
-            f"Statement has more than {MAX_BANK_ROWS} rows; only the first "
-            f"{MAX_BANK_ROWS} were extracted (truncated)."
-        )
     return warnings
 
 
@@ -573,13 +568,22 @@ def _commit_mortgage(
     return row.id
 
 
+def _csv_quote(value: str) -> str:
+    """Quote one CSV cell when it contains a comma, quote or newline."""
+    if any(char in value for char in (",", '"', "\n")):
+        return '"' + value.replace('"', '""') + '"'
+    return value
+
+
 def _commit_bank(
     db: Session, fields: BankStatementFields, filename: str, warnings: List[str]
 ) -> Tuple[int, int]:
     """Feed extracted bank rows through the CSV imports preview/commit path."""
     csv_lines = ["Date,Description,Amount"]
     for row in fields.rows[:MAX_BANK_ROWS]:
-        csv_lines.append(f"{row.date},{row.description},{row.amount}")
+        csv_lines.append(
+            f"{_csv_quote(row.date)},{_csv_quote(row.description)},{_csv_quote(row.amount)}"
+        )
     csv_text = "\n".join(csv_lines) + "\n"
     preview = imports_service.preview_import(
         db, ImportPreviewRequest(csv_text=csv_text, account=fields.account)

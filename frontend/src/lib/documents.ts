@@ -168,6 +168,17 @@ export function mortgageFieldRows(fields: Record<string, unknown>): FieldRow[] {
 }
 
 /**
+ * The subset of mortgage display rows shown on the Payments summary card
+ * (everything except the loan number and due day, which the upload preview
+ * already shows in full). Built from the same helper so labels can never
+ * drift out of sync.
+ */
+export function mortgageSummaryRows(fields: Record<string, unknown>): FieldRow[] {
+  const skip = new Set(["Loan number", "Due day"]);
+  return mortgageFieldRows(fields).filter((row) => !skip.has(row.label));
+}
+
+/**
  * Bank-statement display rows. Only the three documented fields
  * (date, description, amount) are read; missing/wrong-typed rows are
  * skipped. Amounts stay decimal strings for the grid formatters.

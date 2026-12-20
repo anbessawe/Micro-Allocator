@@ -37,15 +37,17 @@ ledger operations and tests.
 
 ## Information architecture
 
-Primary navigation order: **Overall → Investments → Incomes → Payments**.
-Each section has three URL-addressable tabs:
+Primary navigation order: **Overall → Investments → Incomes → Payments → Tax**.
+Each section has URL-addressable tabs (Investments/Incomes/Payments carry
+report/forecast/settings; Tax is a read-only report section):
 
 | Section | Routes | Tabs |
 | --- | --- | --- |
 | Overall (default) | `/overall/report`, `/overall/forecast`, `/overall/settings` | Consolidated flows and standing, combined projection, targets |
-| Investments | `/investments/report`, `/investments/forecast`, `/investments/settings`, `/investments/tax` | Current portfolio, what-if forecast, persisted strategy settings, tax center (realized gains, estimated tax, wash-sale locks) |
+| Investments | `/investments/report`, `/investments/forecast`, `/investments/settings` | Current portfolio, what-if forecast, persisted strategy settings |
 | Incomes | `/incomes/report`, `/incomes/forecast`, `/incomes/settings` | Income summary and transactions, income projection, assumptions |
 | Payments | `/payments/report`, `/payments/forecast`, `/payments/settings` | Outflow summary and transactions, payment projection, assumptions |
+| Tax | `/tax/report` | Tax center: realized gains, estimated tax, wash-sale locks, W-2 withholding records, CSV export |
 
 Notes:
 
@@ -74,9 +76,9 @@ Notes:
   follow the CSV importer's preview → warnings/duplicate badge → commit flow;
   PDFs are read client-side as base64 (caps: 10 MB raw, 400,000 characters of
   text) and PDFs without a text layer are rejected until OCR lands (§8.5
-  step 3). Committed W-2s feed `GET /api/tax-documents` into the Tax Center's
-  read-only "Employment income & withholding" grid; committed mortgage
-  statements feed the Payments summary card.
+  step 3). Committed W-2s feed `GET /api/documents/tax-documents` into the
+  Tax section's read-only "Employment income & withholding" grid; committed
+  mortgage statements feed the Payments summary card.
 - Forecast what-ifs are temporary scenario overrides in the Forecast tab. Saving
   them is an explicit action; durable assumptions live in Settings.
 - The forecast playground seeds category levers from the trailing 3-month
@@ -130,7 +132,7 @@ Notes:
   - `dividend_yield` — annual dividend yield compounded monthly on the
     invested value, default `0.00` (between `0` and `1`)
   - `dividend_tax_rate` — rate dividends are taxed at (income-style, matching
-    the Tax Center's dividends/escrow view), default `0.15`
+    the Tax section's dividends/escrow view), default `0.15`
   - `return_convention` — `nominal` (APR / 12 monthly; the historic default,
     matching the ledger scorecard) or `effective` (annual effective rate
     converted to its monthly equivalent)
@@ -161,7 +163,7 @@ Notes:
 - **Settings precedence:** persisted PostgreSQL investment settings override the
   YAML runtime config for reports, deposits, payouts, and forecasts. `config.yaml`
   remains the fallback/default source.
-- **Tax center** (`GET /api/investments/tax`, tab `/investments/tax`): aggregates
+- **Tax center** (`GET /api/investments/tax`, section `/tax`): aggregates
   recorded `SELL` profit/loss, `DIVIDEND` income and `PAYOUT` totals by calendar
   year using `Decimal` math. Estimated tax uses the same `tax_rate` (default
   `0.27`, federal + Georgia) as the escrow bucket: `estimated_tax = max(0,
@@ -248,7 +250,7 @@ the saved section settings — e.g. `saved plan · 12 mo · 6-mo mean income ·
 2 income schedules · growth +2.0%/mo · 1 payment schedules · inflation
 +1.0%/mo · return 9.00%/yr · deposit $150.00/mo`. The Overall forecast tab
 renders the stamp under the settings badges and offers an Export CSV button
-(same download pattern as the Tax Center).
+(same download pattern as the Tax section).
 
 The Overall forecast tab also carries **forecast-vs-actual calibration**:
 `forecast_snapshots` (migration `0005_calibration_snapshots`) stores one
@@ -287,7 +289,7 @@ verdict alert and a Capture now button.
   rules of their chosen category.
 - **W-2 uploads** (Incomes Settings) extract employer, EIN, tax year, state
   and the money boxes into `tax_documents` (upserted per tax year + issuer);
-  they are listed read-only in the Tax Center under "Employment income &
+  they are listed read-only in the Tax section under "Employment income &
   withholding" with a Box 2 + Box 17 total-withholding column.
 
 ### Payments
@@ -479,9 +481,9 @@ cd frontend && npm test && npm run build
   flags, then an explicit commit (preview-only until confirmed).
 - `GET /api/documents`, `DELETE /api/documents/{id}` — document-upload audit
   history (newest first) and per-row delete.
-- `GET /api/tax-documents` — read-only committed W-2 records, newest tax year
-  first, money boxes as decimal strings (feeds the Tax Center's "Employment
-  income & withholding" section).
+- `GET /api/documents/tax-documents` — read-only committed W-2 records, newest
+  tax year first, money boxes as decimal strings (feeds the Tax section's
+  "Employment income & withholding" grid).
 - `GET /api/documents/mortgage-statements` — committed mortgage statements,
   newest first (feeds the Payments Settings mortgage summary card).
 

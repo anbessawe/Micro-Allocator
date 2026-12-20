@@ -11,6 +11,7 @@ import { InvestmentsPage } from "@/pages/InvestmentsPage";
 import { LoginPage } from "@/pages/LoginPage";
 import { OverallPage } from "@/pages/OverallPage";
 import { PaymentsPage } from "@/pages/PaymentsPage";
+import { TaxPage } from "@/pages/TaxPage";
 import type { User } from "@/types";
 
 export default function App() {
@@ -117,6 +118,7 @@ export default function App() {
           <Route path="investments/:tab" element={<InvestmentsPage />} />
           <Route path="incomes/:tab" element={<IncomesPage />} />
           <Route path="payments/:tab" element={<PaymentsPage />} />
+          <Route path="tax/:tab" element={<TaxPage />} />
           <Route path="*" element={<Navigate to="/overall/report" replace />} />
         </Route>
       </Routes>

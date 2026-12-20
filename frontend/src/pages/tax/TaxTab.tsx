@@ -70,7 +70,7 @@ function isZeroMoney(value: string): boolean {
   return /^[+-]?0+(?:\.0+)?$/.test(value.trim());
 }
 
-export function InvestmentsTaxTab() {
+export function TaxTab() {
   const tax = useAsyncData(() => api.get<InvestmentsTax>("/api/investments/tax"), []);
   const w2s = useAsyncData(() => api.get<TaxDocument[]>("/api/documents/tax-documents"), []);
   const [exportBusy, setExportBusy] = useState(false);
