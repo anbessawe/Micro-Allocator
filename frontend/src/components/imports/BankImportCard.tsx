@@ -133,7 +133,14 @@ function makePreviewColumnDefs(): ColDef<ImportPreviewRow>[] {
   ];
 }
 
-export function BankImportCard({ categories }: { categories: Category[] }) {
+export function BankImportCard({
+  categories,
+  onImported,
+}: {
+  categories: Category[];
+  /** Called after a successful commit (the history card refreshes on it). */
+  onImported?: () => void;
+}) {
   const [csvText, setCsvText] = useState<string | null>(null);
   const [filename, setFilename] = useState<string | null>(null);
   const [account, setAccount] = useState("");
@@ -231,6 +238,7 @@ export function BankImportCard({ categories }: { categories: Category[] }) {
       }
       toast.success(parts.join(" "));
       resetFileState();
+      onImported?.();
     } catch (err) {
       setCommitError(safeErrorMessage(err));
     } finally {

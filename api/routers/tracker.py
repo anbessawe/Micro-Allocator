@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
@@ -16,6 +16,8 @@ from api.schemas import (
     RecurringEntryCreate,
     RecurringEntryResponse,
     RecurringEntryUpdate,
+    RecurringSuggestion,
+    RecurringSuggestionsResponse,
     TrackerSummaryResponse,
     TransactionCreate,
     TransactionResponse,
@@ -138,6 +140,30 @@ def _recurring_response(entry: object) -> RecurringEntryResponse:
         duration_months=entry.duration_months,  # type: ignore[attr-defined]
         cadence=entry.cadence,  # type: ignore[attr-defined]
         notes=entry.notes,  # type: ignore[attr-defined]
+    )
+
+
+@router.get("/recurring/suggestions", response_model=RecurringSuggestionsResponse)
+def get_recurring_suggestions(
+    months: int = Query(default=6, ge=1, le=24),
+    min_occurrences: int = Query(default=3, ge=2, le=12),
+    kind: Optional[Literal["income", "payment"]] = Query(default=None),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> RecurringSuggestionsResponse:
+    """Detected repeating monthly patterns, suggested as recurring schedules."""
+    try:
+        rows = tracker_service.suggest_recurring_entries(
+            db, months=months, min_occurrences=min_occurrences, kind=kind
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return RecurringSuggestionsResponse(
+        suggestions=[RecurringSuggestion.model_validate(row) for row in rows],
+        window_months=months,
+        min_occurrences=min_occurrences,
     )
 
 

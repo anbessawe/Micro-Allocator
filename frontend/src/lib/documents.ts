@@ -328,3 +328,127 @@ export function totalWithholding(
   if (box2FederalWithheld === null && box17StateTax === null) return null;
   return addMoneyStrings(box2FederalWithheld, box17StateTax);
 }
+
+// ---------------------------------------------------------------------------
+// §11.5a — editable fields before commit
+// ---------------------------------------------------------------------------
+
+/**
+ * Fields the backend accepts per kind, in preview order. The commit
+ * ``fields`` object must carry every key of the kind's model; the edit form
+ * builds exactly these keys so a required-key omission cannot slip through.
+ */
+const EDITABLE_FIELD_KEYS: Record<Exclude<DocumentKind, "bank_statement">, string[]> = {
+  w2: [
+    "employer",
+    "ein",
+    "tax_year",
+    "state",
+    "box1_wages",
+    "box2_federal_withheld",
+    "box3_ss_wages",
+    "box4_ss_tax",
+    "box5_medicare_wages",
+    "box6_medicare_tax",
+    "box16_state_wages",
+    "box17_state_tax",
+  ],
+  tax_1099: [
+    "form",
+    "payer",
+    "tin",
+    "tax_year",
+    "interest_income",
+    "federal_withheld",
+    "ordinary_dividends",
+    "qualified_dividends",
+  ],
+  mortgage: [
+    "lender",
+    "loan_number",
+    "statement_date",
+    "due_day",
+    "total_payment",
+    "principal",
+    "interest",
+    "escrow",
+    "remaining_balance",
+    "interest_rate_percent",
+  ],
+};
+
+/** The editable keys for one kind (bank statements expose ``account`` only). */
+export function editableKeysFor(kind: DocumentKind): string[] {
+  if (kind === "bank_statement") return ["account"];
+  return EDITABLE_FIELD_KEYS[kind];
+}
+
+/**
+ * Flatten a preview ``fields`` payload into the edit form's string state:
+ * every editable key maps to its raw value as a string (``null``/absent →
+ * `""`; numbers via `String()` — display only, never parsed for math here).
+ */
+export function editableFieldsFor(
+  kind: DocumentKind,
+  fields: Record<string, unknown>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of editableKeysFor(kind)) {
+    const value = fields[key];
+    if (value === null || value === undefined) {
+      out[key] = "";
+    } else if (typeof value === "string") {
+      out[key] = value;
+    } else {
+      out[key] = String(value);
+    }
+  }
+  return out;
+}
+
+/**
+ * Rebuild the commit ``fields`` object from the edit state. Strings are
+ * trimmed; `""` becomes `null` (the backend models treat null as absent);
+ * whole-number fields (`tax_year`, `due_day`) become numbers; every other
+ * non-empty value is sent as a trimmed decimal string (the backend's
+ * Decimal boundary validates it — an invalid value there surfaces as a
+ * commit error). Returns `null` when a whole-number field is not a plain
+ * integer (the caller blocks the commit and shows an inline error).
+ */
+export function commitFieldsFor(
+  kind: DocumentKind,
+  edited: Record<string, string>,
+): Record<string, unknown> | null {
+  const out: Record<string, unknown> = {};
+  const integerKeys = new Set(["tax_year", "due_day"]);
+  for (const key of editableKeysFor(kind)) {
+    const raw = (edited[key] ?? "").trim();
+    if (raw === "") {
+      out[key] = null;
+      continue;
+    }
+    if (integerKeys.has(key)) {
+      if (!/^\d+$/.test(raw)) return null;
+      out[key] = Number(raw);
+      continue;
+    }
+    out[key] = raw;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// §11.5b — TIN/EIN masking (display only; stored values are untouched)
+// ---------------------------------------------------------------------------
+
+/**
+ * Mask a TIN/EIN for display: show only the last 4 characters (e.g.
+ * ``12-3456789`` → ``•••••789``). Values of 4 characters or fewer are
+ * already fully masked-equivalent and pass through; empty → `"—"`.
+ */
+export function maskTin(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed === "") return "—";
+  if (trimmed.length <= 4) return trimmed;
+  return "•".repeat(trimmed.length - 4) + trimmed.slice(-4);
+}

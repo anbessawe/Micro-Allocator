@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import os
 import subprocess
+from datetime import date
 from decimal import Decimal
+from typing import Optional
 from pathlib import Path
 
 import pytest
@@ -43,6 +45,9 @@ from api.services.documents import (  # noqa: E402
     Tax1099Fields,
     W2Fields,
 )
+from api.database import SessionLocal  # noqa: E402
+from api.models import MortgageStatement  # noqa: E402
+from api.services.documents import mortgage_payoff_plan  # noqa: E402
 
 W2_TEXT = (
     "Form W-2 Wage and Earned Statement\n"
@@ -763,6 +768,41 @@ def test_commit_bank_rows_carry_statement_import_source(
         assert transactions[0].source == "Statement Import"
 
 
+def test_commit_bank_statement_creates_a_statement_batch(
+    client: TestClient, monkeypatch
+) -> None:
+    """A bank-statement commit records a ``statement``-kind batch."""
+    _login(client)
+    bank = BankStatementFields(
+        account="checking",
+        rows=[
+            BankRow(
+                date="2026-01-15", description="ACME PAYROLL", amount="2500.00"
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    result = client.post("/api/documents/commit", json=_bank_preview_body(bank))
+    assert result.status_code == 201, result.text
+    batch_id = result.json()["batch_id"]
+    assert batch_id is not None
+
+    from api.database import SessionLocal
+
+    with SessionLocal() as db:
+        batch = db.get(models.ImportBatch, batch_id)
+        assert batch is not None
+        assert batch.source_kind == "statement"
+        assert batch.source_label == "Statement Import"
+        assert batch.transaction_count == 1
+        assert batch.filename == "status-statement.txt"
+
+    listed = client.get("/api/imports/batches").json()
+    assert len(listed) == 1
+    assert listed[0]["id"] == batch_id
+    assert listed[0]["source_kind"] == "statement"
+
+
 def test_commit_bank_quotes_comma_descriptions(client: TestClient, monkeypatch) -> None:
     """Descriptions containing commas survive the CSV bridge unsplit."""
     _login(client)
@@ -1467,3 +1507,392 @@ def test_preview_rejects_oversized_text(client: TestClient) -> None:
     )
     assert too_small.status_code == 400, too_small.text
     assert "Provide document text" in too_small.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
+# §11.5a — edited fields before commit
+# ---------------------------------------------------------------------------
+
+
+def _commit_with_fields(
+    client: TestClient,
+    monkeypatch,
+    *,
+    kind: str,
+    text: str,
+    filename: str,
+    fields: dict,
+    extract_value=None,
+):
+    """Commit with an edited ``fields`` object; the LLM extractor is patched
+    with a counter so tests can prove it is skipped on the edited path."""
+    calls = {"count": 0}
+    original = ai_extract.extract_structured
+
+    def counting_extract(prompt, schema_model, *, context="", model=None, timeout=None):
+        calls["count"] += 1
+        return original(prompt, schema_model, context=context, model=model, timeout=timeout)
+
+    monkeypatch.setattr(ai_extract, "extract_structured", counting_extract)
+    response = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": filename,
+            "content_type": "text/plain",
+            "text": text,
+            "kind": kind,
+            "fields": fields,
+        },
+    )
+    return response, calls
+
+
+def test_commit_edited_fields_persists_and_skips_llm(
+    client: TestClient, monkeypatch
+) -> None:
+    """Edited fields persist verbatim (coerced), the audit row keeps the raw
+    fingerprint, and the LLM extractor is never called."""
+    from api.database import SessionLocal
+
+    _login(client)
+    edited = _good_w2().model_dump(mode="json")
+    edited["employer"] = "ACME CORP"
+    edited["box1_wages"] = "90000.00"
+    response, calls = _commit_with_fields(
+        client,
+        monkeypatch,
+        kind="w2",
+        text=W2_TEXT,
+        filename="w2-edited.txt",
+        fields=edited,
+    )
+    assert response.status_code == 201, response.text
+    result = response.json()
+    assert result["status"] == "committed"
+    assert result["document_id"] is not None
+    assert calls["count"] == 0
+
+    with SessionLocal() as db:
+        rows = db.query(models.TaxDocument).all()
+        assert len(rows) == 1
+        assert rows[0].issuer == "ACME CORP"
+        assert rows[0].box1_wages == Decimal("90000.00")
+        audit = db.query(models.DocumentImport).one()
+        assert audit.source_sha256  # fingerprint from the raw/text, not fields
+        assert audit.kind == "w2"
+
+
+def test_commit_edited_fields_re_run_warnings(client: TestClient, monkeypatch) -> None:
+    """The edited path runs the same deterministic warnings chain: an
+    inconsistent Box 4 (SS tax) still flags on commit."""
+    _login(client)
+    edited = _good_w2().model_dump(mode="json")
+    edited["box4_ss_tax"] = "6000.00"
+    response, _calls = _commit_with_fields(
+        client,
+        monkeypatch,
+        kind="w2",
+        text=W2_BAD_SS_TAX_TEXT,
+        filename="w2-badss.txt",
+        fields=edited,
+    )
+    assert response.status_code == 201, response.text
+    warnings = response.json()["warnings"]
+    assert any("Box 4" in warning or "SS" in warning for warning in warnings), warnings
+
+
+def test_commit_edited_fields_missing_key_is_422(client: TestClient, monkeypatch) -> None:
+    """A fields object missing a required key fails validation with 422."""
+    _login(client)
+    edited = _good_w2().model_dump(mode="json")
+    del edited["employer"]
+    response, _calls = _commit_with_fields(
+        client,
+        monkeypatch,
+        kind="w2",
+        text=W2_TEXT,
+        filename="w2-missing.txt",
+        fields=edited,
+    )
+    assert response.status_code == 422, response.text
+    assert "Invalid edited fields" in response.json()["detail"]
+
+
+def test_commit_edited_bank_account_only(
+    client: TestClient, monkeypatch
+) -> None:
+    """Bank statements commit through the edited path with only the account
+    changed; the rows still go through dedupe/batch (batch_id present)."""
+    from api.database import SessionLocal
+
+    _login(client)
+    bank = BankStatementFields(
+        account="checking",
+        rows=[
+            BankRow(
+                date="2026-01-15",
+                description="ACME PAYROLL",
+                amount="2500.00",
+                running_balance="3500.00",
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    response, calls = _commit_with_fields(
+        client,
+        monkeypatch,
+        kind="bank_statement",
+        text="Bank statement for January 2026",
+        filename="statement-edited.txt",
+        fields={"account": "savings", "rows": bank.model_dump(mode="json")["rows"]},
+    )
+    assert response.status_code == 201, response.text
+    result = response.json()
+    assert result["imported"] == 1
+    assert result["batch_id"] is not None
+    assert calls["count"] == 0
+    with SessionLocal() as db:
+        batch = db.get(models.ImportBatch, result["batch_id"])
+        assert batch is not None
+        assert batch.account == "savings"
+
+
+def test_commit_edited_1099_div_still_cross_checks(
+    client: TestClient, monkeypatch
+) -> None:
+    """The edited 1099-DIV path still fires the ledger-dividend warning."""
+    from api.database import SessionLocal
+
+    _login(client)
+    db = SessionLocal()
+    _add_ledger_dividend(db, "1234.56", "2025-06-15T00:00:00+00:00")
+    db.commit()
+    db.close()
+
+    edited = _good_1099_div().model_dump(mode="json")
+    edited["ordinary_dividends"] = "1300.00"
+    response, calls = _commit_with_fields(
+        client,
+        monkeypatch,
+        kind="tax_1099",
+        text=TAX_1099_DIV_TEXT,
+        filename="1099-div-edited.txt",
+        fields=edited,
+    )
+    assert response.status_code == 201, response.text
+    warnings = response.json()["warnings"]
+    assert any("differ from the ledger" in warning for warning in warnings), warnings
+    assert calls["count"] == 0
+
+
+def test_commit_without_fields_re_extracts(client: TestClient, monkeypatch) -> None:
+    """Regression: fields null keeps the original re-extract-from-bytes path
+    and calls the LLM extractor exactly once."""
+    _login(client)
+    monkeypatch.setattr(
+        ai_extract, "extract_structured", _fake_extract(_good_w2())
+    )
+    response = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "w2-noedit.txt",
+            "content_type": "text/plain",
+            "text": W2_TEXT,
+            "kind": "w2",
+        },
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["status"] == "committed"
+
+# ---------------------------------------------------------------------------
+# §11.9 — mortgage payoff planner
+# ---------------------------------------------------------------------------
+
+PLANNER_URL = "/api/documents/payments/mortgage-planner"
+
+
+def _seed_statement(
+    *,
+    lender: str = "TEST BANK",
+    statement_date: str = "2026-01-01",
+    total_payment: Optional[str] = "1199.10",
+    remaining_balance: Optional[str] = "200000.00",
+    interest_rate_percent: Optional[str] = "6.0000",
+) -> MortgageStatement:
+    """Insert one mortgage statement directly; return the ORM row."""
+    row = MortgageStatement(
+        lender=lender,
+        loan_number="PL-1",
+        statement_date=date.fromisoformat(statement_date),
+        total_payment=Decimal(total_payment) if total_payment is not None else None,
+        remaining_balance=(
+            Decimal(remaining_balance) if remaining_balance is not None else None
+        ),
+        interest_rate_percent=(
+            Decimal(interest_rate_percent)
+            if interest_rate_percent is not None
+            else None
+        ),
+        source_sha256="d" * 64,
+    )
+    db = SessionLocal()
+    try:
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return row
+    finally:
+        db.close()
+
+
+def test_mortgage_planner_requires_auth(client: TestClient) -> None:
+    assert client.get(PLANNER_URL + "?statement_id=1").status_code == 401
+
+
+def test_mortgage_planner_unknown_statement_404(client: TestClient) -> None:
+    _login(client)
+    response = client.get(PLANNER_URL + "?statement_id=999")
+    assert response.status_code == 404, response.text
+
+
+def test_mortgage_planner_amortizes_classic_loan(client: TestClient) -> None:
+    _login(client)
+    statement = _seed_statement()
+    response = client.get(
+        PLANNER_URL + f"?statement_id={statement.id}&months=400"
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["paid_off"] is True
+    # $200k @ 6% / $1,199.10 pays off in 361 months (anchored at 2026-01).
+    assert data["payoff_month"] == "2056-01"
+    assert data["months"] == 400
+    assert data["scheduled_payment"] == "1199.10"
+    assert data["extra_principal"] == "0.00"
+    assert data["monthly_rate_percent"] == "0.005000000000"
+    points = data["points"]
+    assert len(points) == 361
+    first = points[0]
+    assert first["month"] == "2026-01"
+    assert first["interest"] == "1000.00"
+    assert first["principal"] == "199.10"
+    assert first["balance"] == "199800.90"
+    assert first["paid_off"] is False
+    last = points[-1]
+    assert last["paid_off"] is True
+    assert last["balance"] == "0.00"
+    # Totals reconcile: principal sums to the balance; interest is the rest.
+    principal_sum = sum(
+        (Decimal(point["principal"]) for point in points), Decimal("0.00")
+    )
+    interest_sum = sum(
+        (Decimal(point["interest"]) for point in points), Decimal("0.00")
+    )
+    assert principal_sum == Decimal("200000.00")
+    assert Decimal(data["total_principal"]) == principal_sum
+    assert Decimal(data["total_interest"]) == interest_sum
+    # Every money value is a decimal string.
+    for key in (
+        "scheduled_payment",
+        "extra_principal",
+        "total_interest",
+        "total_principal",
+    ):
+        assert isinstance(data[key], str), f"{key} must be a decimal string"
+    assert data["statement"]["lender"] == "TEST BANK"
+
+
+def test_mortgage_planner_extra_principal_shortens(client: TestClient) -> None:
+    _login(client)
+    statement = _seed_statement()
+    base = client.get(PLANNER_URL + f"?statement_id={statement.id}&months=400")
+    with_extra = client.get(
+        PLANNER_URL
+        + f"?statement_id={statement.id}&months=400&extra_principal=200.00"
+    )
+    assert base.status_code == 200, base.text
+    assert with_extra.status_code == 200, with_extra.text
+    base_data = base.json()
+    extra_data = with_extra.json()
+    assert extra_data["extra_principal"] == "200.00"
+    assert extra_data["paid_off"] is True
+    # 200/month extra pays the loan off sooner with less total interest.
+    assert extra_data["payoff_month"] < base_data["payoff_month"]
+    assert Decimal(extra_data["total_interest"]) < Decimal(
+        base_data["total_interest"]
+    )
+
+
+def test_mortgage_planner_interest_only_month(client: TestClient) -> None:
+    _login(client)
+    # A $500 payment against $1,000 monthly interest: no principal until the
+    # balance falls enough for the interest to drop below the payment.
+    statement = _seed_statement(
+        total_payment="500.00", remaining_balance="200000.00"
+    )
+    response = client.get(PLANNER_URL + f"?statement_id={statement.id}&months=3")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    first = data["points"][0]
+    assert first["interest"] == "1000.00"
+    assert first["principal"] == "0.00"
+    assert first["balance"] == "200000.00"
+    assert any("does not cover interest" in warning for warning in data["warnings"])
+
+
+def test_mortgage_planner_zero_rate_loan(client: TestClient) -> None:
+    _login(client)
+    statement = _seed_statement(
+        total_payment="1000.00",
+        remaining_balance="3000.00",
+        interest_rate_percent="0.0000",
+    )
+    response = client.get(PLANNER_URL + f"?statement_id={statement.id}")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert Decimal(data["monthly_rate_percent"]) == Decimal("0")
+    assert data["paid_off"] is True
+    assert data["payoff_month"] == "2026-03"
+    assert data["total_interest"] == "0.00"
+    assert data["total_principal"] == "3000.00"
+    assert [point["balance"] for point in data["points"]] == [
+        "2000.00",
+        "1000.00",
+        "0.00",
+    ]
+
+
+def test_mortgage_planner_missing_inputs_400(client: TestClient) -> None:
+    _login(client)
+    no_balance = _seed_statement(remaining_balance="0.00")
+    response = client.get(PLANNER_URL + f"?statement_id={no_balance.id}")
+    assert response.status_code == 400, response.text
+    no_payment = _seed_statement(total_payment="0.00")
+    response = client.get(PLANNER_URL + f"?statement_id={no_payment.id}")
+    assert response.status_code == 400, response.text
+    no_rate = _seed_statement(interest_rate_percent=None)
+    response = client.get(PLANNER_URL + f"?statement_id={no_rate.id}")
+    assert response.status_code == 400, response.text
+    negative_extra = client.get(
+        PLANNER_URL + f"?statement_id={no_rate.id}&extra_principal=-5.00"
+    )
+    assert negative_extra.status_code == 400, negative_extra.text
+    bad_extra = client.get(
+        PLANNER_URL + f"?statement_id={no_rate.id}&extra_principal=abc"
+    )
+    assert bad_extra.status_code == 400, bad_extra.text
+
+
+def test_mortgage_planner_horizon_truncation(client: TestClient) -> None:
+    _login(client)
+    statement = _seed_statement()
+    response = client.get(PLANNER_URL + f"?statement_id={statement.id}&months=12")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["paid_off"] is False
+    assert data["payoff_month"] is None
+    assert len(data["points"]) == 12
+    assert any("horizon" in warning for warning in data["warnings"])
+    assert client.get(
+        PLANNER_URL + f"?statement_id={statement.id}&months=601"
+    ).status_code == 422

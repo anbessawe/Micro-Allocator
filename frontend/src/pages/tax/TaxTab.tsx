@@ -1,6 +1,12 @@
 import { useState } from "react";
 import type { ColDef, ICellRendererParams } from "ag-grid-community";
-import { Calculator, Download, RefreshCw } from "lucide-react";
+import {
+  CalendarClock,
+  Calculator,
+  Download,
+  Package,
+  RefreshCw,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
@@ -24,12 +30,16 @@ import {
 import { api } from "@/lib/api";
 import { formatDate, formatMoney, formatSignedMoney, safeErrorMessage, todayIsoDate } from "@/lib/format";
 import { totalWithholding } from "@/lib/documents";
+import { safeHarborStatusBadge, washCalendarWeeks } from "@/lib/tax";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import type {
   InvestmentsTax,
   TaxDocument,
   TaxQuarterSummary,
+  TaxSafeHarbor,
+  TaxWashCalendar,
+  TaxWashLockCalendarEntry,
   TaxWashLockView,
   TaxYearSummary,
 } from "@/types";
@@ -78,7 +88,19 @@ function isTax1099Form(formType: string): boolean {
 export function TaxTab() {
   const tax = useAsyncData(() => api.get<InvestmentsTax>("/api/investments/tax"), []);
   const w2s = useAsyncData(() => api.get<TaxDocument[]>("/api/documents/tax-documents"), []);
+  /** §11.6a: safe-harbor tracker for the current tax year. */
+  const safeHarbor = useAsyncData(
+    () => api.get<TaxSafeHarbor>("/api/tax/safe-harbor"),
+    [],
+  );
+  /** §11.6b: wash-sale locks grouped by unlock week. */
+  const washCalendar = useAsyncData(
+    () => api.get<TaxWashCalendar>("/api/tax/wash-calendar"),
+    [],
+  );
   const [exportBusy, setExportBusy] = useState(false);
+  /** §11.6c: tax-package CSV download busy state. */
+  const [packageBusy, setPackageBusy] = useState(false);
   const data = tax.data;
 
   async function exportCsv() {
@@ -92,6 +114,21 @@ export function TaxTab() {
       toast.error(safeErrorMessage(err));
     } finally {
       setExportBusy(false);
+    }
+  }
+
+  /** §11.6c: one filing-season CSV reconciling tax documents + ledger totals. */
+  async function exportPackage() {
+    setPackageBusy(true);
+    try {
+      await api.download(
+        "/api/tax/package.csv",
+        "micro-allocator-tax-package.csv",
+      );
+    } catch (err) {
+      toast.error(safeErrorMessage(err));
+    } finally {
+      setPackageBusy(false);
     }
   }
 
@@ -179,6 +216,9 @@ export function TaxTab() {
     },
   ];
 
+  /** §11.6b: the wash-calendar grid shares the flat lock columns (same shape). */
+  const washCalendarColumns: ColDef<TaxWashLockCalendarEntry>[] = washColumns;
+
   const taxDocColumns: ColDef<TaxDocument>[] = [
     {
       field: "form_type",
@@ -257,6 +297,17 @@ export function TaxTab() {
           >
             <Download className="size-3.5" />
             {exportBusy ? "Exporting…" : "Export CSV"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void exportPackage()}
+            disabled={packageBusy}
+            aria-label="Download the tax-time package CSV"
+          >
+            <Package className="size-3.5" />
+            {packageBusy ? "Packaging…" : "Tax package"}
           </Button>
         </div>
       </div>
@@ -351,23 +402,84 @@ export function TaxTab() {
       </Card>
 
       <Card>
-        <CardHeader>
-          <CardTitle>Wash-sale lockouts</CardTitle>
-          <CardDescription>
-            Tickers locked for 31 days after a realized loss. A lock stays active
-            through its unlock date (days remaining of 0 still counts as locked).
-          </CardDescription>
+        <CardHeader className="flex-row flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <CardTitle className="flex items-center gap-2">
+              <CalendarClock className="size-4" />
+              Wash-sale calendar
+            </CardTitle>
+            <CardDescription>
+              The same lockouts grouped by unlock week (Monday-anchored,
+              earliest week first). A lock stays active through its unlock
+              date.
+            </CardDescription>
+          </div>
+          <div className="flex items-center gap-2">
+            {washCalendar.data?.next_unlock && (
+              <Badge variant="outline">
+                Next: {washCalendar.data.next_unlock.ticker} unlocks{" "}
+                {formatDate(washCalendar.data.next_unlock.unlock_date)}
+              </Badge>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={washCalendar.reload}
+              disabled={washCalendar.loading}
+            >
+              <RefreshCw
+                className={cn("size-3.5", washCalendar.loading && "animate-spin")}
+              />
+              Refresh
+            </Button>
+          </div>
         </CardHeader>
-        <CardContent>
-          <DataGrid<TaxWashLockView>
-            rowData={data.wash_locks}
-            columnDefs={washColumns}
-            height={220}
-            getRowId={({ data: row }) => `${row.ticker}-${row.unlock_date}`}
-            emptyMessage="No wash-sale locks — nothing is blocked from repurchase."
-          />
+        <CardContent className="space-y-3">
+          {washCalendar.loading && !washCalendar.data && (
+            <LoadingState label="Loading wash-sale calendar…" />
+          )}
+          {washCalendar.error && !washCalendar.data && (
+            <ErrorState
+              message={washCalendar.error}
+              onRetry={washCalendar.reload}
+            />
+          )}
+          {washCalendar.data && washCalendar.data.weeks.length === 0 && (
+            <EmptyState
+              title="No wash-sale locks"
+              description="Nothing is blocked from repurchase — locks appear here after a realized loss."
+            />
+          )}
+          {washCalendar.data &&
+            washCalendar.data.weeks.length > 0 &&
+            washCalendar.data.weeks.map((week) => {
+              const copy = washCalendarWeeks({ ...washCalendar.data!, weeks: [week] })[0];
+              return (
+                <div key={week.week_start} className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <span className="font-medium">{copy.label}</span>
+                    <Badge variant={copy.activeCount > 0 ? "warning" : "secondary"}>
+                      {copy.lockCount} lock(s)
+                      {copy.activeCount > 0 ? ` · ${copy.activeCount} active` : ""}
+                    </Badge>
+                  </div>
+                  <DataGrid<TaxWashLockCalendarEntry>
+                    rowData={week.locks}
+                    columnDefs={washCalendarColumns}
+                    height={Math.min(320, Math.max(120, 60 + week.locks.length * 40))}
+                    getRowId={({ data: row }) =>
+                      `${row.ticker}-${row.unlock_date}`
+                    }
+                    emptyMessage="No locks this week."
+                  />
+                </div>
+              );
+            })}
         </CardContent>
       </Card>
+
+      <SafeHarborCard state={safeHarbor} />
 
       <Card>
         <CardHeader className="flex-row items-start justify-between gap-3">
@@ -418,5 +530,94 @@ export function TaxTab() {
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+/**
+ * §11.6a: the safe-harbor tracker card — withheld + passed-quarter estimates
+ * against the 90%-of-current-year target, with a status badge and the
+ * shortfall. Loading/empty/error states included.
+ */
+function SafeHarborCard({
+  state,
+}: {
+  state: ReturnType<typeof useAsyncData<TaxSafeHarbor>>;
+}) {
+  return (
+    <Card>
+      <CardHeader className="flex-row flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <CardTitle className="flex items-center gap-2">
+            <Calculator className="size-4" />
+            Safe harbor
+          </CardTitle>
+          <CardDescription>
+            Withholding (W-2 Box 2 + 1099 federal boxes) plus the estimated
+            tax of every quarter whose due date has passed, against 90% of
+            this year's estimated investment tax.
+          </CardDescription>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={state.reload}
+          disabled={state.loading}
+        >
+          <RefreshCw
+            className={cn("size-3.5", state.loading && "animate-spin")}
+          />
+          Refresh
+        </Button>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {state.loading && state.data === null && (
+          <LoadingState label="Loading safe-harbor status…" />
+        )}
+        {state.error !== null && state.data === null && (
+          <ErrorState message={state.error} onRetry={state.reload} />
+        )}
+        {state.data !== null && (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge
+                variant={safeHarborStatusBadge(state.data.status).variant}
+              >
+                {safeHarborStatusBadge(state.data.status).label}
+              </Badge>
+              <span className="text-sm text-muted-foreground">
+                Tax year {state.data.year}
+                {state.data.status === "short"
+                  ? ` · shortfall ${formatMoney(state.data.shortfall)}`
+                  : ""}
+              </span>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <StatCard
+                label="Withheld"
+                value={formatMoney(state.data.withheld_total)}
+                hint="Box 2 federal withheld across the year's documents"
+              />
+              <StatCard
+                label="Paid to date"
+                value={formatMoney(state.data.paid_to_date)}
+                hint="Withholding + past-due quarterly estimates"
+              />
+              <StatCard
+                label="Safe-harbor target"
+                value={formatMoney(state.data.safe_harbor_target)}
+                hint="90% of this year's estimated tax"
+              />
+              <StatCard
+                label="Estimated tax"
+                value={formatMoney(state.data.estimated_tax_total)}
+                hint="Full-year estimate at the configured rate"
+                tone={state.data.status === "short" ? "warning" : "neutral"}
+              />
+            </div>
+          </>
+        )}
+      </CardContent>
+    </Card>
   );
 }

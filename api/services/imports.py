@@ -21,7 +21,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
-from api.models import FinancialCategory, MerchantRule, Transaction
+from api.models import FinancialCategory, ImportBatch, MerchantRule, Transaction
 from api.schemas import (
     MAX_IMPORT_ROWS,
     ImportCommitRequest,
@@ -549,12 +549,32 @@ def commit_import(db: Session, payload: ImportCommitRequest) -> ImportCommitResu
     note_text = (
         f"Imported from {payload.filename}" if payload.filename else "Imported from CSV"
     )
+    # First pass: apply the multiset dedupe so we know which rows insert.
+    insertable: List[Tuple[ImportCommitRow, Decimal, str]] = []
     for row, amount, row_hash in validated:
         if seen[row_hash] < existing.get(row_hash, 0):
             seen[row_hash] += 1
             skipped_lines.append(row.line)
             continue
         seen[row_hash] += 1
+        insertable.append((row, amount, row_hash))
+    # One batch groups every row this commit inserts so the history card can
+    # list and revert the import as a unit. A fully-duplicate commit inserts
+    # nothing and creates no batch.
+    batch: Optional[ImportBatch] = None
+    if insertable:
+        batch = ImportBatch(
+            source_kind="statement"
+            if source == STATEMENT_IMPORT_SOURCE
+            else "csv",
+            filename=payload.filename,
+            account=payload.account,
+            source_label=source,
+            transaction_count=len(insertable),
+        )
+        db.add(batch)
+        db.flush()
+    for row, amount, row_hash in insertable:
         transaction = Transaction(
             date=datetime.combine(row.date, time.min),
             description=row.description.strip(),
@@ -565,6 +585,7 @@ def commit_import(db: Session, payload: ImportCommitRequest) -> ImportCommitResu
             source=source,
             notes=row.notes.strip() or note_text,
             import_hash=row_hash,
+            import_batch_id=batch.id if batch is not None else None,
         )
         db.add(transaction)
         created.append(transaction)
@@ -580,7 +601,43 @@ def commit_import(db: Session, payload: ImportCommitRequest) -> ImportCommitResu
         skipped_duplicates=len(skipped_lines),
         transaction_ids=transaction_ids,
         skipped_lines=skipped_lines,
+        batch_id=batch.id if batch is not None else None,
     )
+
+
+def list_import_batches(db: Session) -> List[ImportBatch]:
+    """Import history, newest first (``created_at desc, id desc``)."""
+    return list(
+        db.scalars(
+            select(ImportBatch).order_by(
+                ImportBatch.created_at.desc(), ImportBatch.id.desc()
+            )
+        )
+    )
+
+
+def revert_import_batch(db: Session, batch_id: int) -> int:
+    """Delete one batch's transactions and stamp ``reverted_at``.
+
+    Returns the number of transactions deleted. Only tracker transactions
+    are touched (never ledger rows). Raises ``ValueError`` when the batch is
+    missing or was already reverted.
+    """
+    batch = db.get(ImportBatch, batch_id)
+    if batch is None:
+        raise ValueError("Import batch not found")
+    if batch.reverted_at is not None:
+        raise ValueError("Import batch was already reverted")
+    deleted = db.execute(
+        select(Transaction).where(Transaction.import_batch_id == batch_id)
+    ).scalars().all()
+    count = 0
+    for transaction in deleted:
+        db.delete(transaction)
+        count += 1
+    batch.reverted_at = datetime.now(timezone.utc)
+    db.commit()
+    return count
 
 
 # ---------------------------------------------------------------------------

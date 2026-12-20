@@ -10,6 +10,8 @@ from sqlalchemy.orm import Session
 from api.auth import require_user
 from api.database import get_db
 from api.schemas import (
+    ImportBatchRevertResponse,
+    ImportBatchResponse,
     ImportCommitRequest,
     ImportCommitResult,
     ImportPreviewRequest,
@@ -55,6 +57,39 @@ def commit_import(
         return imports_service.commit_import(db, payload)
     except ValueError as exc:
         raise _bad_request(exc) from exc
+
+
+@router.get("/batches", response_model=List[ImportBatchResponse])
+def list_import_batches(
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> List[ImportBatchResponse]:
+    """Import history (CSV + statement commits), newest first."""
+    return [
+        ImportBatchResponse.model_validate(batch)
+        for batch in imports_service.list_import_batches(db)
+    ]
+
+
+@router.post("/batches/{batch_id}/revert", response_model=ImportBatchRevertResponse)
+def revert_import_batch(
+    batch_id: int,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> ImportBatchRevertResponse:
+    """Delete one batch's transactions; the file can then re-import cleanly.
+
+    404 when the batch is missing; 400 when it was already reverted.
+    """
+    try:
+        reverted = imports_service.revert_import_batch(db, batch_id)
+    except ValueError as exc:
+        if str(exc) == "Import batch not found":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+            ) from exc
+        raise _bad_request(exc) from exc
+    return ImportBatchRevertResponse(batch_id=batch_id, reverted=reverted)
 
 
 @router.get("/rules", response_model=List[MerchantRuleResponse])

@@ -12,12 +12,16 @@ from api.auth import require_user
 from api.config import get_settings
 from api.database import get_db, parse_decimal
 from api.schemas import (
+    AlertsResponse,
+    BudgetStatusResponse,
     CalibrationEntry,
     CalibrationResponse,
     CalibrationSnapshotResponse,
     CalibrationSummary,
     CaptureSnapshotsResponse,
     CategoryBaselineResponse,
+    CashFlowCalendarEntry,
+    CashFlowCalendarResponse,
     ConfidenceBandsRequest,
     ConfidenceBandsResponse,
     DashboardResponse,
@@ -48,9 +52,12 @@ from api.schemas import (
     SensitivityRequest,
     SensitivityResponse,
     IncomesSettings,
+    TaxSafeHarborResponse,
+    TaxWashCalendarResponse,
     WatchlistSuggestionApplyResponse,
     WatchlistSuggestionResponse,
 )
+from api.services import alerts as alerts_service
 from api.services import ledger as ledger_service
 from api.services import sections as sections_service
 from api.services import tax as tax_service
@@ -110,6 +117,26 @@ def overall_report(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
     return OverallReportResponse.model_validate(data)
+
+
+@router.get(
+    "/overall/cash-flow-calendar", response_model=CashFlowCalendarResponse
+)
+def overall_cash_flow_calendar(
+    months: Optional[int] = Query(default=None, ge=1, le=120),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> CashFlowCalendarResponse:
+    """Day-level scheduled income/payments with a running cash balance."""
+    try:
+        data = sections_service.overall_cash_flow_calendar(
+            db, months if months is not None else 6
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return CashFlowCalendarResponse.model_validate(data)
 
 
 @router.get("/overall/forecast", response_model=OverallForecastResponse)
@@ -296,6 +323,22 @@ def calibration(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
     return CalibrationResponse.model_validate(data)
+
+
+@router.get("/alerts", response_model=AlertsResponse)
+def alerts_feed(
+    horizon_days: int = Query(default=14, ge=1, le=90),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> AlertsResponse:
+    """
+    §11.7: deterministic web-only alerts feed — bills due within the
+    horizon, projected balance dips (§11.2 calendar), calibration drift
+    over the threshold, and low-OCR-confidence committed documents. Every
+    source is fail-safe: a raising source contributes no alerts.
+    """
+    data = alerts_service.alerts(db, cfg=_runtime_config(db), horizon_days=horizon_days)
+    return AlertsResponse.model_validate(data)
 
 
 @router.get(
@@ -582,6 +625,43 @@ def investments_tax_export_csv(
     )
 
 
+@router.get("/tax/safe-harbor", response_model=TaxSafeHarborResponse)
+def tax_safe_harbor(
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> TaxSafeHarborResponse:
+    """§11.6a: withholding + passed-quarter estimates vs the 90% target."""
+    return TaxSafeHarborResponse.model_validate(
+        tax_service.safe_harbor(db, tax_rate=_investments_tax_rate(db))
+    )
+
+
+@router.get("/tax/wash-calendar", response_model=TaxWashCalendarResponse)
+def tax_wash_calendar(
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> TaxWashCalendarResponse:
+    """§11.6b: wash-sale locks grouped by unlock week, ascending."""
+    return TaxWashCalendarResponse.model_validate(
+        tax_service.wash_sale_calendar(db)
+    )
+
+
+@router.get("/tax/package.csv")
+def tax_package_csv(
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> Response:
+    """§11.6c: tax documents + ledger totals as one filing-season CSV."""
+    return Response(
+        content=tax_service.tax_package_csv(db, tax_rate=_investments_tax_rate(db)),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": 'attachment; filename="micro-allocator-tax-package.csv"'
+        },
+    )
+
+
 @router.get("/incomes/report", response_model=IncomeReportResponse)
 def incomes_report(
     days: int = Query(default=90, ge=1, le=3650),
@@ -833,6 +913,22 @@ def payments_forecast_preview(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
     return PaymentForecastResponse.model_validate(data)
+
+
+@router.get("/payments/budget-status", response_model=BudgetStatusResponse)
+def payments_budget_status(
+    months: int = Query(default=3, ge=1, le=12),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> BudgetStatusResponse:
+    """§11.8: budget targets vs. trailing-month actual spend (mean basis)."""
+    try:
+        data = sections_service.budget_status(db, months)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return BudgetStatusResponse.model_validate(data)
 
 
 @router.get("/payments/settings", response_model=PaymentsSettings)

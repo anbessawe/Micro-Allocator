@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, useCallback, useEffect, useState, Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 
 import { AppShell } from "@/components/layout/AppShell";
@@ -6,13 +6,41 @@ import { ErrorState, LoadingState } from "@/components/common/States";
 import { Toaster } from "@/components/ui/sonner";
 import { api } from "@/lib/api";
 import { safeErrorMessage } from "@/lib/format";
-import { IncomesPage } from "@/pages/IncomesPage";
-import { InvestmentsPage } from "@/pages/InvestmentsPage";
-import { LoginPage } from "@/pages/LoginPage";
-import { OverallPage } from "@/pages/OverallPage";
-import { PaymentsPage } from "@/pages/PaymentsPage";
-import { TaxPage } from "@/pages/TaxPage";
 import type { User } from "@/types";
+
+// Route-level code splitting: each section page (and the login screen)
+// becomes its own chunk, fetched on demand instead of shipping one ~1.7 MB
+// bundle. The auth guard and redirects below stay in the entry chunk.
+const IncomesPage = lazy(() =>
+  import("@/pages/IncomesPage").then((module) => ({
+    default: module.IncomesPage,
+  })),
+);
+const InvestmentsPage = lazy(() =>
+  import("@/pages/InvestmentsPage").then((module) => ({
+    default: module.InvestmentsPage,
+  })),
+);
+const LoginPage = lazy(() =>
+  import("@/pages/LoginPage").then((module) => ({
+    default: module.LoginPage,
+  })),
+);
+const OverallPage = lazy(() =>
+  import("@/pages/OverallPage").then((module) => ({
+    default: module.OverallPage,
+  })),
+);
+const PaymentsPage = lazy(() =>
+  import("@/pages/PaymentsPage").then((module) => ({
+    default: module.PaymentsPage,
+  })),
+);
+const TaxPage = lazy(() =>
+  import("@/pages/TaxPage").then((module) => ({
+    default: module.TaxPage,
+  })),
+);
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -95,33 +123,49 @@ export default function App() {
 
   if (!user || !user.authenticated) {
     return (
-      <LoginPage
-        configured={user?.configured ?? true}
-        onSuccess={(nextUser) => setUser(nextUser)}
-      />
+      <Suspense
+        fallback={
+          <div className="flex min-h-screen items-center justify-center p-6">
+            <LoadingState label="Loading sign-in…" />
+          </div>
+        }
+      >
+        <LoginPage
+          configured={user?.configured ?? true}
+          onSuccess={(nextUser) => setUser(nextUser)}
+        />
+      </Suspense>
     );
   }
 
   return (
     <>
-      <Routes>
-        <Route
-          element={
-            <AppShell
-              user={user}
-              onLogout={() => void handleLogout()}
-            />
-          }
-        >
-          <Route index element={<Navigate to="/overall/report" replace />} />
-          <Route path="overall/:tab" element={<OverallPage />} />
-          <Route path="investments/:tab" element={<InvestmentsPage />} />
-          <Route path="incomes/:tab" element={<IncomesPage />} />
-          <Route path="payments/:tab" element={<PaymentsPage />} />
-          <Route path="tax/:tab" element={<TaxPage />} />
-          <Route path="*" element={<Navigate to="/overall/report" replace />} />
-        </Route>
-      </Routes>
+      <Suspense
+        fallback={
+          <div className="flex min-h-screen items-center justify-center p-6">
+            <LoadingState label="Loading section…" />
+          </div>
+        }
+      >
+        <Routes>
+          <Route
+            element={
+              <AppShell
+                user={user}
+                onLogout={() => void handleLogout()}
+              />
+            }
+          >
+            <Route index element={<Navigate to="/overall/report" replace />} />
+            <Route path="overall/:tab" element={<OverallPage />} />
+            <Route path="investments/:tab" element={<InvestmentsPage />} />
+            <Route path="incomes/:tab" element={<IncomesPage />} />
+            <Route path="payments/:tab" element={<PaymentsPage />} />
+            <Route path="tax/:tab" element={<TaxPage />} />
+            <Route path="*" element={<Navigate to="/overall/report" replace />} />
+          </Route>
+        </Routes>
+      </Suspense>
       <Toaster position="top-right" />
     </>
   );

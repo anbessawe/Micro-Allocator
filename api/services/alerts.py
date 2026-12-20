@@ -1,0 +1,235 @@
+"""
+§11.7 alerts — a deterministic, web-only alerts feed computed on demand.
+
+Every source is fail-safe: a query failure degrades to "no alerts" (the
+same pattern as the 1099 cross-check and OCR confidence), so an unanswerable
+source never breaks the feed. Sources:
+
+- ``bill:{schedule_id}`` — a payment recurring schedule whose next
+  occurrence falls within the next ``horizon_days`` days.
+- ``dip:{month}`` — the overall cash-flow calendar (§11.2) projecting the
+  balance below zero in a future month.
+- ``drift:{section}`` — a section's calibration summary averaging more
+  than 10% off (absolute) over its compared months.
+- ``ocr:{document_id}`` — a committed document whose audit warnings carry
+  a low-confidence OCR line.
+
+No persistence, no scheduler writes, no new tables.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy.orm import Session
+
+from api.database import money, parse_decimal
+from api.models import DocumentImport
+from api.services import documents as documents_service
+from api.services import sections as sections_service
+from api.services import tracker as tracker_service
+
+ALERT_SEVERITIES = ("info", "warning", "critical")
+
+#: Bill alerts cover the next ``horizon_days`` days (route-bounded 1..90).
+BILL_HORIZON_DAYS_DEFAULT = 14
+#: Calibration drift threshold: |mean error %| above this fires a drift alert.
+DRIFT_THRESHOLD_PERCENT = Decimal("10")
+#: The low-confidence OCR warning line persisted in ``document_imports.warnings``
+#: (emitted per page below the 60% Tesseract threshold; a plain "OCR'd from a
+#: scanned PDF" note is not a low-confidence signal and stays out of the feed).
+_OCR_WARNING_MARKERS = ("Low OCR confidence",)
+
+
+def _next_occurrence_date(entry: Any, today: date) -> Optional[date]:
+    """
+    The schedule's next occurrence on/after ``today`` (inclusive), or None
+    when the schedule has no future occurrence (e.g. a finished one-time).
+
+    Mirrors the cash-flow calendar's whole-month offset semantics: monthly
+    schedules repeat every month from the start month, quarterly/annual
+    every N months, one-time only in its start month; the due day is the
+    schedule's day clamped into the month; ``duration_months`` cuts off the
+    schedule after that many months from the start.
+    """
+    raw_start = entry.start_date
+    start = raw_start.date() if isinstance(raw_start, datetime) else raw_start
+    cadence = str(getattr(entry, "cadence", None) or "monthly")
+    duration = int(getattr(entry, "duration_months", 0) or 0)
+    start_index = start.year * 12 + start.month - 1
+    today_index = today.year * 12 + today.month - 1
+    # A one-time schedule in a past month has no future occurrence.
+    if cadence == "one_time":
+        if today_index > start_index:
+            return None
+        return sections_service._month_day(start, start.day)
+    step = sections_service._CADENCE_MONTHS.get(cadence)
+    if step is None or step < 1:
+        return None
+    months_from_start = today_index - start_index
+    if months_from_start < 0:
+        months_from_start = 0
+    if duration > 0 and months_from_start >= duration:
+        return None
+    # Round up to the next multiple of ``step`` from the start month.
+    remainder = months_from_start % step
+    if remainder != 0:
+        months_from_start += step - remainder
+    if duration > 0 and months_from_start >= duration:
+        return None
+    month_index = start_index + months_from_start
+    month_year, month_month0 = divmod(month_index, 12)
+    month = date(month_year, month_month0 + 1, 1)
+    return sections_service._month_day(month, start.day)
+
+
+def _bill_alerts(
+    db: Session, today: date, horizon_days: int
+) -> List[Dict[str, Any]]:
+    horizon_end = today + timedelta(days=horizon_days)
+    alerts: List[Dict[str, Any]] = []
+    for entry in tracker_service.list_recurring_entries(db, "payment"):
+        due = _next_occurrence_date(entry, today)
+        if due is None or due > horizon_end:
+            continue
+        amount = money(parse_decimal(entry.amount, field="recurring.amount"))
+        alerts.append(
+            {
+                "key": f"bill:{entry.id}",
+                "severity": "warning",
+                "message": (
+                    f"'{entry.description}' ({entry.category}) of "
+                    f"${amount:,.2f} is due {due.isoformat()}."
+                ),
+                "due_date": due.isoformat(),
+            }
+        )
+    return alerts
+
+
+def _dip_alerts(db: Session) -> List[Dict[str, Any]]:
+    """Balance dips below zero in the overall cash-flow calendar (§11.2)."""
+    calendar = sections_service.overall_cash_flow_calendar(db, months=6)
+    alerts: List[Dict[str, Any]] = []
+    seen_months: set = set()
+    for entry in calendar["entries"]:
+        balance = entry["balance_after"]
+        if balance >= Decimal("0"):
+            continue
+        due = entry["date"]
+        month = due.isoformat()[:7]
+        if month in seen_months:
+            continue
+        seen_months.add(month)
+        alerts.append(
+            {
+                "key": f"dip:{month}",
+                "severity": "warning",
+                "message": (
+                    f"Projected cash balance dips to ${balance:,.2f} in "
+                    f"{month} (after '{entry['description']}' on "
+                    f"{due.isoformat()})."
+                ),
+                "due_date": due.isoformat(),
+            }
+        )
+    return alerts
+
+
+def _drift_alerts(db: Session, cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Calibration drift: a section's mean forecast error over the threshold."""
+    alerts: List[Dict[str, Any]] = []
+    for section in sections_service.CALIBRATION_SECTIONS:
+        try:
+            report = sections_service.calibration_report(db, cfg, section)
+        except Exception:
+            continue
+        summary = report.get("summary")
+        if summary is None:
+            continue
+        # ``summary`` is a CalibrationSummary pydantic model (attribute access).
+        mean_error = summary.mean_error_percent
+        if abs(mean_error) <= DRIFT_THRESHOLD_PERCENT:
+            continue
+        direction = "high" if mean_error > 0 else "low"
+        alerts.append(
+            {
+                "key": f"drift:{section}",
+                "severity": "info",
+                "message": (
+                    f"The {section} forecast averaged "
+                    f"{abs(mean_error):,.2f}% {direction} "
+                    f"over {summary.months_compared} compared month(s)."
+                ),
+                "due_date": None,
+            }
+        )
+    return alerts
+
+
+def _ocr_alerts(db: Session) -> List[Dict[str, Any]]:
+    """Committed documents whose audit warnings flag low OCR confidence."""
+    alerts: List[Dict[str, Any]] = []
+    for row in documents_service.list_documents(db):
+        if row.status != "committed":
+            continue
+        warnings = (row.warnings or "").split("\n")
+        low = [
+            warning
+            for warning in warnings
+            if any(marker in warning for marker in _OCR_WARNING_MARKERS)
+        ]
+        if not low:
+            continue
+        alerts.append(
+            {
+                "key": f"ocr:{row.id}",
+                "severity": "info",
+                "message": (
+                    f"'{row.filename}' was OCR'd with low confidence — "
+                    f"verify the extracted text ({low[0]})."
+                ),
+                "due_date": None,
+            }
+        )
+    return alerts
+
+
+_SEVERITY_ORDER = {"critical": 0, "warning": 1, "info": 2}
+
+
+def alerts(
+    db: Session,
+    *,
+    cfg: Optional[Dict[str, Any]] = None,
+    today: Optional[date] = None,
+    horizon_days: int = BILL_HORIZON_DAYS_DEFAULT,
+) -> Dict[str, Any]:
+    """
+    Deterministic alerts feed; every source is fail-safe (a raising source
+    contributes no alerts and never breaks the response).
+    """
+    current = today or date.today()
+    runtime_cfg = cfg if cfg is not None else {}
+    collected: List[List[Dict[str, Any]]] = []
+    for source in (
+        lambda: _bill_alerts(db, current, horizon_days),
+        lambda: _dip_alerts(db),
+        lambda: _drift_alerts(db, runtime_cfg),
+        lambda: _ocr_alerts(db),
+    ):
+        try:
+            collected.append(source())
+        except Exception:
+            collected.append([])
+    items: List[Dict[str, Any]] = []
+    for group in collected:
+        items.extend(group)
+    # Stable ordering: severity, then key.
+    items.sort(key=lambda item: (_SEVERITY_ORDER[item["severity"]], item["key"]))
+    return {
+        "as_of": current.isoformat(),
+        "alerts": items,
+    }

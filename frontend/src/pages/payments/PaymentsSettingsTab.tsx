@@ -1,14 +1,16 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Info } from "lucide-react";
+import { Info, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { Field } from "@/components/forms/Field";
 import { BankImportCard } from "@/components/imports/BankImportCard";
+import { ImportHistoryCard } from "@/components/imports/ImportHistoryCard";
 import {
   DocumentUploadCard,
   MortgageSummaryCard,
 } from "@/components/imports/DocumentUploadCard";
+import { MortgagePlannerCard } from "@/components/mortgage/MortgagePlannerCard";
 import { RecurringSchedulesCard } from "@/components/recurring/RecurringSchedulesCard";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -29,6 +31,9 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
+import {
+  normalizeBudgetTargets,
+} from "@/lib/budget";
 import {
   isDecimalInRange,
   isIntegerInRange,
@@ -51,6 +56,7 @@ const DEFAULT_PAYMENTS_SETTINGS: PaymentsSettings = {
   history_months: 6,
   monthly_inflation_percent: "0.00",
   recurring_monthly_payments: "0.00",
+  budget_targets: {},
 };
 
 export function PaymentsSettingsTab() {
@@ -69,6 +75,9 @@ export function PaymentsSettingsTab() {
   // Bumping this remounts the mortgage summary card, refreshing it after
   // each committed document upload (the upload card's onCommitted callback).
   const [documentsNonce, setDocumentsNonce] = useState(0);
+  // Bumping this remounts the import-history card, refreshing it after each
+  // CSV commit, bank-statement commit or batch revert.
+  const [importsNonce, setImportsNonce] = useState(0);
 
   const [form, setForm] = useState({
     date: todayIsoDate(),
@@ -272,19 +281,29 @@ export function PaymentsSettingsTab() {
         </CardContent>
       </Card>
 
-      <BankImportCard categories={categories.data ?? []} />
+      <BankImportCard
+        categories={categories.data ?? []}
+        onImported={() => setImportsNonce((value) => value + 1)}
+      />
+
+      <ImportHistoryCard key={importsNonce} />
 
       <DocumentUploadCard
         kind="bank_statement"
         title="Import bank statement (PDF or text)"
         description="Upload a bank statement PDF (or paste its text) to extract transactions, review the preview with suggested categories and duplicate flags, then commit them to the ledger."
-        onCommitted={() => setDocumentsNonce((value) => value + 1)}
+        onCommitted={() => {
+          setDocumentsNonce((value) => value + 1);
+          setImportsNonce((value) => value + 1);
+        }}
       />
 
       <MortgageSummaryCard
         key={documentsNonce}
         onScheduleSeeded={() => setDocumentsNonce((value) => value + 1)}
       />
+
+      <MortgagePlannerCard key={`planner-${documentsNonce}`} />
 
       <DocumentUploadCard
         kind="mortgage"
@@ -301,6 +320,7 @@ export function PaymentsSettingsTab() {
       <PaymentsSettingsForm
         initial={state.data}
         onSaved={(updated) => state.setData(updated)}
+        categoryOptions={categoryNames}
       />
     </div>
   );
@@ -309,9 +329,11 @@ export function PaymentsSettingsTab() {
 function PaymentsSettingsForm({
   initial,
   onSaved,
+  categoryOptions,
 }: {
   initial: PaymentsSettings;
   onSaved: (settings: PaymentsSettings) => void;
+  categoryOptions: string[];
 }) {
   const [form, setForm] = useState({
     forecast_months: String(initial.forecast_months),
@@ -319,6 +341,13 @@ function PaymentsSettingsForm({
     monthly_inflation_percent: initial.monthly_inflation_percent,
     recurring_monthly_payments: initial.recurring_monthly_payments,
   });
+  /** §11.8: budget target rows (category → monthly target string). */
+  const [budgetRows, setBudgetRows] = useState<{ category: string; target: string }[]>(
+    Object.entries(initial.budget_targets ?? {}).map(([category, target]) => ({
+      category,
+      target,
+    })),
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -342,6 +371,20 @@ function PaymentsSettingsForm({
       );
       return;
     }
+    // §11.8: validate + normalize the budget target rows before saving.
+    const targetMap = normalizeBudgetTargets(
+      Object.fromEntries(
+        budgetRows.map((row) => [row.category, row.target]),
+      ),
+    );
+    for (const [category, target] of Object.entries(targetMap)) {
+      if (!isNonNegativeDecimal(target, 2)) {
+        setError(
+          `Budget target for "${category}" must be a non-negative amount with up to 2 decimals.`,
+        );
+        return;
+      }
+    }
     setBusy(true);
     setError(null);
     try {
@@ -350,6 +393,7 @@ function PaymentsSettingsForm({
         history_months: Number.parseInt(form.history_months, 10),
         monthly_inflation_percent: form.monthly_inflation_percent.trim(),
         recurring_monthly_payments: form.recurring_monthly_payments.trim(),
+        budget_targets: targetMap,
       });
       onSaved(updated);
       toast.success("Payment settings saved");
@@ -463,6 +507,119 @@ function PaymentsSettingsForm({
         </CardContent>
       </Card>
 
+      <Card>
+        <CardHeader>
+          <CardTitle>Budget targets</CardTitle>
+          <CardDescription>
+            Monthly target per payment category. The Payments report compares
+            each target against the trailing 3-month average spend.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {budgetRows.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              No budget targets yet. Add one to start tracking a category.
+            </p>
+          ) : (
+            budgetRows.map((row, index) => (
+              <div key={index} className="flex flex-wrap items-end gap-2">
+                <div className="space-y-1">
+                  <label
+                    htmlFor={`budget-category-${index}`}
+                    className="text-xs text-muted-foreground"
+                  >
+                    Category
+                  </label>
+                  <Select
+                    value={row.category}
+                    onValueChange={(value) =>
+                      setBudgetRows((prev) =>
+                        prev.map((item, itemIndex) =>
+                          itemIndex === index
+                            ? { ...item, category: value }
+                            : item,
+                        ),
+                      )
+                    }
+                    disabled={busy}
+                  >
+                    <SelectTrigger
+                      id={`budget-category-${index}`}
+                      className="h-9 w-52"
+                    >
+                      <SelectValue placeholder="Pick a category" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {categoryOptions.map((name) => (
+                        <SelectItem key={name} value={name}>
+                          {name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <label
+                    htmlFor={`budget-target-${index}`}
+                    className="text-xs text-muted-foreground"
+                  >
+                    Monthly target (USD)
+                  </label>
+                  <Input
+                    id={`budget-target-${index}`}
+                    className="h-9 w-40"
+                    inputMode="decimal"
+                    value={row.target}
+                    onChange={(event) =>
+                      setBudgetRows((prev) =>
+                        prev.map((item, itemIndex) =>
+                          itemIndex === index
+                            ? { ...item, target: event.target.value }
+                            : item,
+                        ),
+                      )
+                    }
+                    disabled={busy}
+                  />
+                </div>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label={`Remove budget target for ${row.category || "row"}`}
+                  disabled={busy}
+                  onClick={() =>
+                    setBudgetRows((prev) =>
+                      prev.filter((_item, itemIndex) => itemIndex !== index),
+                    )
+                  }
+                >
+                  <Trash2 className="size-4" />
+                </Button>
+              </div>
+            ))
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() =>
+              setBudgetRows((prev) => [
+                ...prev,
+                {
+                  category: categoryOptions[0] ?? "",
+                  target: "",
+                },
+              ])
+            }
+          >
+            <Plus className="size-3.5" />
+            Add target
+          </Button>
+        </CardContent>
+      </Card>
+
       <div className="flex flex-wrap gap-2">
         <Button type="submit" disabled={busy}>
           {busy ? "Saving…" : "Save payment settings"}
@@ -470,7 +627,7 @@ function PaymentsSettingsForm({
         <Button
           type="button"
           variant="outline"
-          onClick={() =>
+          onClick={() => {
             setForm({
               forecast_months: String(
                 DEFAULT_PAYMENTS_SETTINGS.forecast_months,
@@ -480,8 +637,9 @@ function PaymentsSettingsForm({
                 DEFAULT_PAYMENTS_SETTINGS.monthly_inflation_percent,
               recurring_monthly_payments:
                 DEFAULT_PAYMENTS_SETTINGS.recurring_monthly_payments,
-            })
-          }
+            });
+            setBudgetRows([]);
+          }}
           disabled={busy}
         >
           Reset to defaults

@@ -376,3 +376,231 @@ def test_tax_endpoint_uses_persisted_investments_tax_rate(client: TestClient) ->
     assert year_row == ",".join(
         [str(date.today().year), "500.00", "25.00", "525.00", expected_tax, "0.00"]
     )
+
+
+# ---------------------------------------------------------------------------
+# §11.6 — tax hub upgrades (safe harbor, wash calendar, tax package)
+# ---------------------------------------------------------------------------
+
+SAFE_HARBOR_URL = "/api/tax/safe-harbor"
+WASH_CALENDAR_URL = "/api/tax/wash-calendar"
+PACKAGE_CSV_URL = "/api/tax/package.csv"
+
+
+def _seed_tax_documents(*, withheld_w2: str, withheld_1099: str) -> None:
+    """Seed one W-2 and one 1099-DIV for the current tax year."""
+    this_year = date.today().year
+    db = SessionLocal()
+    try:
+        db.add(
+            models.TaxDocument(
+                tax_year=this_year,
+                issuer="ACME CORP",
+                form_type="W-2",
+                box1_wages=Decimal("90000.00"),
+                box2_federal_withheld=Decimal(withheld_w2),
+                source_sha256="b" * 64,
+            )
+        )
+        db.add(
+            models.TaxDocument(
+                tax_year=this_year,
+                issuer="BROKERAGE",
+                form_type="1099-DIV",
+                box1_wages=Decimal("100.00"),
+                box2_federal_withheld=Decimal(withheld_1099),
+                source_sha256="c" * 64,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_safe_harbor_requires_auth(client: TestClient) -> None:
+    assert client.get(SAFE_HARBOR_URL).status_code == 401
+
+
+def test_safe_harbor_on_track_with_withholding(client: TestClient) -> None:
+    _login(client)
+    _seed_gain_and_dividend()
+    _seed_tax_documents(withheld_w2="200.00", withheld_1099="50.00")
+
+    response = client.get(SAFE_HARBOR_URL)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["year"] == date.today().year
+    # Withholding sums across W-2 box 2 + 1099-DIV box 2.
+    assert data["withheld_total"] == "250.00"
+    # The 27% of 525.00 = 141.75 estimate; the 90% target = 127.58 (rounded).
+    assert data["estimated_tax_total"] == "141.75"
+    assert data["safe_harbor_target"] == "127.58"
+    # Withholding alone (250.00) already covers the target.
+    assert data["paid_to_date"] == "250.00"
+    assert data["status"] == "on_track"
+    assert data["shortfall"] == "0.00"
+    for key in (
+        "estimated_tax_total",
+        "withheld_total",
+        "paid_to_date",
+        "safe_harbor_target",
+        "shortfall",
+    ):
+        assert isinstance(data[key], str), f"{key} must be a decimal string"
+
+
+def test_safe_harbor_short_and_passed_quarters_count(client: TestClient) -> None:
+    _login(client)
+    # No withholding, no ledger: quarters with a passed due date count their
+    # (zero) estimated tax; the 90% target of 0.00 is met → on_track.
+    response = client.get(SAFE_HARBOR_URL)
+    assert response.status_code == 200, response.text
+    empty = response.json()
+    assert empty["withheld_total"] == "0.00"
+    assert empty["paid_to_date"] == "0.00"
+    assert empty["safe_harbor_target"] == "0.00"
+    assert empty["status"] == "on_track"
+
+    # A large gain with no withholding: the passed quarters' estimates push
+    # paid-to-date up, but the target (90% of the full-year estimate) can
+    # still exceed it mid-year → status short with a positive shortfall.
+    db = SessionLocal()
+    try:
+        assert ledger_service.record_buy(
+            db,
+            ticker="VOO",
+            engine="core",
+            usd=Decimal("100000.00"),
+            shares=Decimal("100"),
+            price=Decimal("1000.00"),
+            ts=_today_ts(),
+            ref_id="test-buy-big",
+        )
+        assert ledger_service.record_sell(
+            db,
+            ticker="VOO",
+            engine="core",
+            usd=Decimal("150000.00"),
+            shares=Decimal("100"),
+            price=Decimal("1500.00"),
+            ts=_today_ts(),
+            ref_id="test-sell-big",
+        )
+        db.commit()
+    finally:
+        db.close()
+    data = client.get(SAFE_HARBOR_URL).json()
+    # Full-year estimate = 0.27 × 50000.00 = 13500.00; target = 12150.00.
+    assert data["estimated_tax_total"] == "13500.00"
+    assert data["safe_harbor_target"] == "12150.00"
+    # Only quarters whose due date passed count (the rest are still ahead).
+    passed_quarters = [
+        quarter
+        for quarter in client.get("/api/investments/tax").json()["quarters"]
+        if date.fromisoformat(quarter["due_date"]) <= date.today()
+    ]
+    expected_paid = sum(
+        (Decimal(quarter["estimated_tax"]) for quarter in passed_quarters),
+        Decimal("0.00"),
+    )
+    assert Decimal(data["paid_to_date"]) == expected_paid
+    if expected_paid < Decimal(data["safe_harbor_target"]):
+        assert data["status"] == "short"
+        assert Decimal(data["shortfall"]) == Decimal(
+            data["safe_harbor_target"]
+        ) - expected_paid
+    else:
+        assert data["status"] == "on_track"
+        assert data["shortfall"] == "0.00"
+
+
+def test_wash_calendar_requires_auth(client: TestClient) -> None:
+    assert client.get(WASH_CALENDAR_URL).status_code == 401
+
+
+def test_wash_calendar_groups_by_week(client: TestClient) -> None:
+    _login(client)
+    today = date.today()
+    db = SessionLocal()
+    try:
+        db.add(WashLock(ticker="XYZ", unlock_date=(today + timedelta(days=10)).isoformat()))
+        db.add(WashLock(ticker="ABC", unlock_date=(today - timedelta(days=5)).isoformat()))
+        db.commit()
+    finally:
+        db.close()
+
+    response = client.get(WASH_CALENDAR_URL)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["as_of"] == today.isoformat()
+    assert data["total_locks"] == 2
+    # Weeks sorted ascending by week_start; Monday-anchored.
+    week_starts = [week["week_start"] for week in data["weeks"]]
+    assert week_starts == sorted(week_starts)
+    for week_start in week_starts:
+        start = date.fromisoformat(week_start)
+        assert start.weekday() == 0  # Monday-anchored
+    all_locks = [
+        lock for week in data["weeks"] for lock in week["locks"]
+    ]
+    assert len(all_locks) == 2
+    expired = next(lock for lock in all_locks if lock["ticker"] == "ABC")
+    assert expired["active"] is False
+    assert expired["days_remaining"] == 0
+    active = next(lock for lock in all_locks if lock["ticker"] == "XYZ")
+    assert active["active"] is True
+    # next_unlock is the earliest ACTIVE lock.
+    assert data["next_unlock"]["ticker"] == "XYZ"
+
+
+def test_wash_calendar_empty(client: TestClient) -> None:
+    _login(client)
+    data = client.get(WASH_CALENDAR_URL).json()
+    assert data["weeks"] == []
+    assert data["total_locks"] == 0
+    assert data["next_unlock"] is None
+
+
+def test_tax_package_csv(client: TestClient) -> None:
+    unauth = client.get(PACKAGE_CSV_URL)
+    assert unauth.status_code == 401
+
+    _login(client)
+    _seed_gain_and_dividend()
+    _seed_tax_documents(withheld_w2="200.00", withheld_1099="50.00")
+
+    response = client.get(PACKAGE_CSV_URL)
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/csv")
+    lines = response.text.strip().splitlines()
+    header = lines[0].split(",")
+    assert header == [
+        "source",
+        "tax_year",
+        "issuer",
+        "form_type",
+        "box1_wages",
+        "box2_federal_withheld",
+        "box3_ss_wages",
+        "realized_pnl",
+        "dividends",
+        "estimated_tax",
+    ]
+    # Two tax-document rows (newest issuer order: BROKERAGE before ACME CORP
+    # is NOT guaranteed — rows sort by year desc, then issuer asc) then one
+    # ledger-totals row for the current year.
+    sources = [line.split(",")[0] for line in lines[1:]]
+    assert sources.count("tax_document") == 2
+    assert sources.count("ledger_totals") == 1
+    doc_rows = [line for line in lines[1:] if line.startswith("tax_document")]
+    withheld_cells = {
+        line.split(",")[2]: line.split(",")[5] for line in doc_rows
+    }
+    assert withheld_cells["ACME CORP"] == "200.00"
+    assert withheld_cells["BROKERAGE"] == "50.00"
+    ledger_row = next(line for line in lines[1:] if line.startswith("ledger_totals"))
+    cells = ledger_row.split(",")
+    assert cells[1] == str(date.today().year)
+    assert cells[7] == "500.00"  # realized_pnl
+    assert cells[8] == "25.00"  # dividends
+    assert cells[9] == "141.75"  # estimated_tax

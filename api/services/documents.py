@@ -100,6 +100,10 @@ class DocumentPreviewError(ValueError):
     """Raised when a document cannot be previewed (maps to HTTP 400)."""
 
 
+class EditedFieldsError(DocumentPreviewError):
+    """Raised when client-edited fields fail validation (maps to HTTP 422)."""
+
+
 # ---------------------------------------------------------------------------
 # File sniffing + text extraction (deterministic; OCR degrades fail-safe)
 # ---------------------------------------------------------------------------
@@ -383,6 +387,15 @@ class BankStatementFields(BaseModel):
 
     account: str = ""
     rows: List[BankRow] = []
+
+
+#: Per-kind fields model, used to validate client-edited commit fields.
+_KIND_FIELDS_MODELS: Dict[str, type] = {
+    "w2": W2Fields,
+    "tax_1099": Tax1099Fields,
+    "mortgage": MortgageFields,
+    "bank_statement": BankStatementFields,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -733,6 +746,47 @@ def _extract_fields(
     return coerced, bank_warnings(coerced)
 
 
+def _validate_edited_fields(
+    kind: str, payload: Dict[str, Any]
+) -> Tuple[BaseModel, List[str]]:
+    """Validate the client's full fields object and run the same
+    coerce/warnings chain the LLM path uses.
+
+    The payload must carry every key of the kind's fields model (the
+    preview emits exactly those); missing keys or values that fail the
+    model's validation raise :class:`EditedFieldsError` (HTTP 422). The
+    mortgage statement-date repair (unparseable → cleared + warning)
+    applies here too, mirroring :func:`_extract_fields`.
+    """
+    model_class = _KIND_FIELDS_MODELS[kind]
+    try:
+        model = model_class.model_validate(payload)
+    except Exception as exc:
+        raise EditedFieldsError(f"Invalid edited fields: {exc}") from exc
+    if kind == "w2":
+        assert isinstance(model, W2Fields)
+        coerced = _coerce_w2(model)
+        return coerced, w2_warnings(coerced)
+    if kind == "tax_1099":
+        assert isinstance(model, Tax1099Fields)
+        coerced = _coerce_tax1099(model)
+        return coerced, tax1099_warnings(coerced)
+    if kind == "mortgage":
+        assert isinstance(model, MortgageFields)
+        coerced = _coerce_mortgage(model)
+        warnings = mortgage_warnings(coerced)
+        if model.statement_date is not None and coerced.statement_date is None:
+            warnings.insert(
+                0,
+                f"Statement date '{model.statement_date.strip()}' could not be "
+                "parsed; it was cleared.",
+            )
+        return coerced, warnings
+    assert isinstance(model, BankStatementFields)
+    coerced = _coerce_bank(model)
+    return coerced, bank_warnings(coerced)
+
+
 def _build_preview(
     db: Session,
     *,
@@ -1042,8 +1096,12 @@ def _bank_bridge_csv(fields: BankStatementFields) -> str:
 
 def _commit_bank(
     db: Session, fields: BankStatementFields, filename: str, warnings: List[str]
-) -> Tuple[int, int]:
-    """Feed extracted bank rows through the CSV imports preview/commit path."""
+) -> Tuple[int, int, Optional[int]]:
+    """Feed extracted bank rows through the CSV imports preview/commit path.
+
+    Returns ``(imported, skipped_duplicates, batch_id)``; the batch id is
+    ``None`` when no rows were inserted.
+    """
     csv_text = _bank_bridge_csv(fields)
     preview = imports_service.preview_import(
         db, ImportPreviewRequest(csv_text=csv_text, account=fields.account)
@@ -1068,7 +1126,7 @@ def _commit_bank(
             )
         )
     if not commit_rows:
-        return 0, 0
+        return 0, 0, None
     result = imports_service.commit_import(
         db,
         ImportCommitRequest(
@@ -1078,42 +1136,103 @@ def _commit_bank(
             source=imports_service.STATEMENT_IMPORT_SOURCE,
         ),
     )
-    return result.imported, result.skipped_duplicates
+    return result.imported, result.skipped_duplicates, result.batch_id
 
 
 def commit_document(
     db: Session, payload: DocumentCommitRequest
 ) -> DocumentCommitResult:
-    """Re-validate and persist one confirmed document upload."""
+    """Re-validate and persist one confirmed document upload.
+
+    When ``payload.fields`` is provided (the §11.5a edited-fields path) the
+    LLM extraction is skipped: the client's full fields object is validated
+    against the kind's model and put through the same coerce/warnings chain
+    the preview uses. Everything else — text preparation, fingerprint,
+    duplicate check, OCR/remote-LLM warnings, the bank rows_status bridge and
+    the 1099-DIV ledger cross-check — runs identically on both paths.
+    """
     raw = decode_raw_base64(payload.raw_base64)
-    preview, fingerprint = _build_preview(
-        db,
+    page_texts, source, ocr_confidences = prepare_document_text(
         filename=payload.filename,
         content_type=payload.content_type,
         raw=raw,
         provided_text=payload.text,
-        kind=payload.kind,
     )
-    warnings: List[str] = list(preview.warnings)
+    joined = "\n\n".join(page_texts)
+    if len(joined) > MAX_TEXT_CHARS:
+        raise DocumentPreviewError(
+            f"Document text exceeds the {MAX_TEXT_CHARS} character limit"
+        )
+    fingerprint = (
+        hashlib.sha256(raw).hexdigest()
+        if raw
+        else hashlib.sha256(joined.encode("utf-8")).hexdigest()
+    )
+
+    warnings: List[str] = []
+    ocr_confidence: Optional[float] = None
+    if source == "pdf-ocr":
+        warnings.append(
+            "OCR'd from a scanned PDF — verify the extracted text against "
+            "the original."
+        )
+        known = [value for value in ocr_confidences if value is not None]
+        if known:
+            ocr_confidence = min(known)
+        low_flagged = 0
+        for index, value in enumerate(ocr_confidences):
+            if value is None or low_flagged >= _OCR_LOW_CONFIDENCE_WARNING_CAP:
+                continue
+            if value < _OCR_LOW_CONFIDENCE_THRESHOLD:
+                low_flagged += 1
+                warnings.append(
+                    f"Low OCR confidence (page {index + 1}: "
+                    f"{value:.1f}%) — verify the extracted text."
+                )
+    if not llm_host_is_local():
+        warnings.append(
+            "LLM_HOST is not local — document text was sent to a remote "
+            "endpoint."
+        )
+    existing = db.scalars(
+        select(DocumentImport).where(DocumentImport.source_sha256 == fingerprint)
+    ).first()
+    duplicate = existing is not None
+    if existing is not None:
+        warnings.append(
+            f"This document matches previously imported file "
+            f"'{existing.filename}'."
+        )
+
+    if payload.fields is not None:
+        fields_model, field_warnings = _validate_edited_fields(
+            payload.kind, payload.fields
+        )
+    else:
+        fields_model, field_warnings = _extract_fields(payload.kind, joined)
+    warnings.extend(field_warnings)
+
+    kind = payload.kind
     document_id: Optional[int] = None
     imported = 0
     skipped_duplicates = 0
+    batch_id: Optional[int] = None
 
-    if preview.kind == "w2":
-        fields = W2Fields.model_validate(preview.fields)
-        document_id = _upsert_w2_tax_document(db, fields, fingerprint)
-    elif preview.kind == "tax_1099":
-        fields = Tax1099Fields.model_validate(preview.fields)
-        document_id = _upsert_tax_document(db, fields, fingerprint)
-        warnings.extend(_tax1099_commit_warnings(db, fields))
-    elif preview.kind == "mortgage":
-        fields = MortgageFields.model_validate(preview.fields)
-        document_id = _commit_mortgage(db, fields, fingerprint)
+    if kind == "w2":
+        assert isinstance(fields_model, W2Fields)
+        document_id = _upsert_w2_tax_document(db, fields_model, fingerprint)
+    elif kind == "tax_1099":
+        assert isinstance(fields_model, Tax1099Fields)
+        document_id = _upsert_tax_document(db, fields_model, fingerprint)
+        warnings.extend(_tax1099_commit_warnings(db, fields_model))
+    elif kind == "mortgage":
+        assert isinstance(fields_model, MortgageFields)
+        document_id = _commit_mortgage(db, fields_model, fingerprint)
     else:
-        fields = BankStatementFields.model_validate(preview.fields)
-        if fields.rows:
-            imported, skipped_duplicates = _commit_bank(
-                db, fields, payload.filename, warnings
+        assert isinstance(fields_model, BankStatementFields)
+        if fields_model.rows:
+            imported, skipped_duplicates, batch_id = _commit_bank(
+                db, fields_model, payload.filename, warnings
             )
         else:
             warnings.append("No transaction rows were found in the statement.")
@@ -1121,7 +1240,7 @@ def commit_document(
     audit = DocumentImport(
         filename=payload.filename,
         source_sha256=fingerprint,
-        kind=preview.kind,
+        kind=kind,
         status="committed",
         warnings="\n".join(warnings),
     )
@@ -1138,6 +1257,7 @@ def commit_document(
         imported=imported,
         skipped_duplicates=skipped_duplicates,
         warnings=warnings,
+        batch_id=batch_id,
     )
 
 
@@ -1234,6 +1354,148 @@ def mortgage_schedule_suggestion(
         "duration_months": 0,
         "cadence": "monthly",
         "notes": f"Auto-filled from the {source} mortgage statement.",
+    }
+
+
+#: §11.9: planner horizon bounds (months).
+MORTGAGE_PLANNER_MAX_MONTHS = 600
+MORTGAGE_PLANNER_DEFAULT_MONTHS = 360
+#: Monthly-rate quantization (12 decimal places, like the effective-rate
+#: conversion in sections.py) — the rate is not money, everything else is.
+_MONTHLY_RATE_SCALE = Decimal("0.000000000001")
+
+
+def mortgage_payoff_plan(
+    statement: MortgageStatement,
+    *,
+    extra_principal: Decimal = Decimal("0.00"),
+    months: int = MORTGAGE_PLANNER_DEFAULT_MONTHS,
+) -> Dict[str, Any]:
+    """
+    Deterministic month-by-month amortization of one committed statement.
+
+    Every step: ``interest = balance × monthly_rate`` (monthly rate =
+    ``interest_rate_percent / 100 / 12``, quantized to 12 decimal places);
+    ``principal = payment + extra − interest`` floored at zero (an
+    interest-only month when the payment does not cover the interest);
+    ``balance −= principal``. The final month's principal is clamped to the
+    remaining balance so the payoff never overshoots by a cent. All money
+    math is Decimal with ROUND_HALF_UP to cents.
+
+    Raises ``ValueError`` when the statement lacks a positive
+    ``remaining_balance``/``total_payment`` or a non-negative
+    ``interest_rate_percent`` (the planner needs all three), or when
+    ``months`` is outside 1..600 or ``extra_principal`` is negative.
+
+    The anchor month is the statement's ``statement_date`` month, else the
+    current month (the same convention as ``mortgage_schedule_suggestion``);
+    ``payoff_month`` is the anchor month + the payoff step index.
+    """
+    if months < 1 or months > MORTGAGE_PLANNER_MAX_MONTHS:
+        raise ValueError(
+            f"Planner months must be between 1 and {MORTGAGE_PLANNER_MAX_MONTHS}"
+        )
+    extra = money(extra_principal, field="extra_principal")
+    if extra < Decimal("0"):
+        raise ValueError("Extra principal must not be negative")
+    if (
+        statement.remaining_balance is None
+        or parse_decimal(statement.remaining_balance, field="remaining_balance") <= Decimal("0")
+    ):
+        raise ValueError("The statement has no remaining balance to plan from.")
+    if (
+        statement.total_payment is None
+        or parse_decimal(statement.total_payment, field="total_payment") <= Decimal("0")
+    ):
+        raise ValueError("The statement has no total payment to plan from.")
+    if statement.interest_rate_percent is None:
+        raise ValueError("The statement has no interest rate to plan from.")
+    annual_rate = parse_decimal(
+        statement.interest_rate_percent, field="interest_rate_percent"
+    )
+    if annual_rate < Decimal("0"):
+        raise ValueError("The interest rate must not be negative.")
+
+    balance = money(statement.remaining_balance, field="remaining_balance")
+    payment = money(statement.total_payment, field="total_payment")
+    monthly_rate = (annual_rate / Decimal("100") / Decimal("12")).quantize(
+        _MONTHLY_RATE_SCALE, rounding=ROUND_HALF_UP
+    )
+
+    anchor = (
+        statement.statement_date
+        if statement.statement_date is not None
+        else date.today()
+    )
+
+    points: List[Dict[str, Any]] = []
+    total_interest = Decimal("0.00")
+    total_principal = Decimal("0.00")
+    paid_off = False
+    payoff_month: Optional[str] = None
+    interest_only_warned = False
+
+    for step in range(months):
+        month_index = anchor.year * 12 + (anchor.month - 1) + step + 1
+        point_year, point_month0 = divmod(month_index - 1, 12)
+        month_label = f"{point_year:04d}-{point_month0 + 1:02d}"
+
+        interest = money(balance * monthly_rate, field="interest")
+        if balance <= Decimal("0"):
+            interest = Decimal("0.00")
+        available = payment + extra
+        principal = available - interest
+        if principal < Decimal("0"):
+            # Interest-only month: nothing goes to the balance.
+            principal = Decimal("0.00")
+            if not interest_only_warned:
+                interest_only_warned = True
+        if principal > balance:
+            # The final month clamps to the remaining balance.
+            principal = balance
+        balance = money(balance - principal, field="balance")
+        total_interest += interest
+        total_principal += principal
+        point_paid_off = balance <= Decimal("0")
+        points.append(
+            {
+                "month": month_label,
+                "interest": interest,
+                "principal": principal,
+                "extra": extra,
+                "balance": balance,
+                "paid_off": point_paid_off,
+            }
+        )
+        if point_paid_off:
+            paid_off = True
+            payoff_month = month_label
+            break
+
+    warnings: List[str] = []
+    if interest_only_warned:
+        warnings.append(
+            "Payment does not cover interest — no principal is paid until "
+            "the balance falls below the interest cost."
+        )
+    if not paid_off:
+        warnings.append(
+            f"Not paid off within the {months}-month horizon — raise the "
+            "payment, the extra principal, or the horizon."
+        )
+
+    return {
+        "statement": statement,
+        "monthly_rate_percent": monthly_rate,
+        "scheduled_payment": payment,
+        "extra_principal": extra,
+        "months": months,
+        "paid_off": paid_off,
+        "payoff_month": payoff_month,
+        "total_interest": money(total_interest, field="total_interest"),
+        "total_principal": money(total_principal, field="total_principal"),
+        "points": points,
+        "warnings": warnings,
     }
 
 

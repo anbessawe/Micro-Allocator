@@ -1,11 +1,19 @@
 import { describe, expect, it } from "vitest";
 
-import type { ImportPreview, ImportPreviewRow } from "@/types";
+import type {
+  ImportBatch,
+  ImportPreview,
+  ImportPreviewRow,
+} from "@/types";
 import {
+  batchDisplayName,
+  batchSourceLabel,
   buildCommitRows,
   fallbackRows,
   importSummary,
   invalidRows,
+  revertConfirmMessage,
+  revertToastMessage,
 } from "./imports";
 
 function previewRow(
@@ -222,5 +230,67 @@ describe("importSummary", () => {
       invalid: 0,
       fallback: 0,
     });
+  });
+});
+// ---------------------------------------------------------------------------
+// Import batch history helpers (§11.3)
+// ---------------------------------------------------------------------------
+
+function batch(overrides: Partial<ImportBatch> = {}): ImportBatch {
+  return {
+    id: 7,
+    created_at: "2026-02-10T12:00:00+00:00",
+    source_kind: "csv",
+    filename: "jan.csv",
+    account: "checking",
+    source_label: "CSV Import",
+    transaction_count: 2,
+    reverted_at: null,
+    ...overrides,
+  };
+}
+
+describe("batchDisplayName", () => {
+  it("uses the filename when present", () => {
+    expect(batchDisplayName(batch({ filename: "feb.csv" }))).toBe("feb.csv");
+  });
+
+  it("falls back for a blank filename", () => {
+    expect(batchDisplayName(batch({ filename: "   " }))).toBe("(unnamed import)");
+  });
+});
+
+describe("batchSourceLabel", () => {
+  it("labels csv and statement batches", () => {
+    expect(batchSourceLabel(batch({ source_kind: "csv" }))).toBe("CSV");
+    expect(batchSourceLabel(batch({ source_kind: "statement" }))).toBe(
+      "Statement",
+    );
+  });
+});
+
+describe("revertConfirmMessage", () => {
+  it("pluralizes transactions correctly", () => {
+    expect(revertConfirmMessage(batch({ transaction_count: 1 }))).toContain(
+      'Delete 1 transaction from "jan.csv"',
+    );
+    expect(revertConfirmMessage(batch({ transaction_count: 3 }))).toContain(
+      'Delete 3 transactions from "jan.csv"',
+    );
+  });
+
+  it("mentions re-importing the file", () => {
+    expect(revertConfirmMessage(batch())).toContain("re-imported");
+  });
+});
+
+describe("revertToastMessage", () => {
+  it("reports the deleted count with the batch name", () => {
+    expect(revertToastMessage(batch({ filename: "mar.csv" }), 1)).toBe(
+      "Reverted mar.csv — deleted 1 transaction.",
+    );
+    expect(revertToastMessage(batch({ filename: "mar.csv" }), 4)).toBe(
+      "Reverted mar.csv — deleted 4 transactions.",
+    );
   });
 });

@@ -1,4 +1,5 @@
 import type {
+  ImportBatch,
   ImportCommitRow,
   ImportPreview,
   ImportPreviewRow,
@@ -62,4 +63,29 @@ export function importSummary(preview: ImportPreview): ImportSummary {
     invalid: preview.invalid_rows,
     fallback: fallbackRows(preview).length,
   };
+}
+
+/** Display name for a batch: its filename, or a fallback when blank. */
+export function batchDisplayName(batch: ImportBatch): string {
+  return batch.filename.trim() === "" ? "(unnamed import)" : batch.filename;
+}
+
+/** Short badge label for a batch's source kind. */
+export function batchSourceLabel(batch: ImportBatch): string {
+  return batch.source_kind === "statement" ? "Statement" : "CSV";
+}
+
+/** Confirmation copy shown before a batch revert deletes its rows. */
+export function revertConfirmMessage(batch: ImportBatch): string {
+  const noun = batch.transaction_count === 1 ? "transaction" : "transactions";
+  return `Delete ${batch.transaction_count} ${noun} from "${batchDisplayName(batch)}"? This cannot be undone — the file can be re-imported afterwards.`;
+}
+
+/** Toast copy after a successful revert. */
+export function revertToastMessage(
+  batch: ImportBatch,
+  reverted: number,
+): string {
+  const noun = reverted === 1 ? "transaction" : "transactions";
+  return `Reverted ${batchDisplayName(batch)} — deleted ${reverted} ${noun}.`;
 }

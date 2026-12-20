@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { CalendarClock, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { CalendarClock, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
@@ -26,6 +26,7 @@ import { api } from "@/lib/api";
 import {
   CADENCE_LABELS,
   CADENCE_VALUES,
+  formatMoney,
   isCadenceValue,
   isIntegerInRange,
   isIsoDateString,
@@ -34,7 +35,12 @@ import {
   validatePositiveAmount,
 } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
-import type { RecurringEntry } from "@/types";
+import { recurringSuggestionEvidence, suggestionToCreatePayload } from "@/lib/recurring";
+import type {
+  RecurringEntry,
+  RecurringSuggestion,
+  RecurringSuggestionsResponse,
+} from "@/types";
 
 export interface RecurringDraft {
   description: string;
@@ -106,6 +112,11 @@ export function RecurringSchedulesCard({
   onChanged?: () => void;
 }) {
   const label = kind === "income" ? "income" : "payment";
+
+  function suggestionKey(suggestion: RecurringSuggestion): string {
+    return `${suggestion.kind}|${suggestion.description}|${suggestion.category}|${suggestion.amount}`;
+  }
+
   const state = useAsyncData(
     () => api.get<RecurringEntry[]>(`/api/tracker/recurring?kind=${kind}`),
     [kind],
@@ -118,6 +129,16 @@ export function RecurringSchedulesCard({
   );
   const [createError, setCreateError] = useState<string | null>(null);
   const [createBusy, setCreateBusy] = useState(false);
+  const suggestions = useAsyncData(
+    () =>
+      api.get<RecurringSuggestionsResponse>(
+        `/api/tracker/recurring/suggestions?kind=${kind}`,
+      ),
+    [kind],
+  );
+  const [addedSuggestionKeys, setAddedSuggestionKeys] = useState<string[]>([]);
+  const [suggestionErrors, setSuggestionErrors] = useState<Record<string, string>>({});
+  const [suggestionBusy, setSuggestionBusy] = useState<string | null>(null);
 
   useEffect(() => {
     if (!state.data) return;
@@ -230,6 +251,36 @@ export function RecurringSchedulesCard({
   }
 
   const entries = state.data ?? [];
+  const suggestedRows = suggestions.data?.suggestions ?? [];
+
+  function suggestionAdded(key: string): boolean {
+    return addedSuggestionKeys.includes(key);
+  }
+
+  async function addSuggestion(suggestion: RecurringSuggestion) {
+    const key = suggestionKey(suggestion);
+    setSuggestionBusy(key);
+    setSuggestionErrors((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    try {
+      await api.post<RecurringEntry>("/api/tracker/recurring", {
+        ...suggestionToCreatePayload(suggestion),
+        kind,
+      });
+      toast.success(`Suggested ${label} schedule added`);
+      setAddedSuggestionKeys((prev) => [...prev, key]);
+      state.reload();
+      suggestions.reload();
+      onChanged?.();
+    } catch (err) {
+      setSuggestionErrors((prev) => ({ ...prev, [key]: safeErrorMessage(err) }));
+    } finally {
+      setSuggestionBusy(null);
+    }
+  }
 
   return (
     <Card>
@@ -282,6 +333,80 @@ export function RecurringSchedulesCard({
             description={`Add a schedule below to drive the ${label} forecast deterministically.`}
           />
         )}
+
+        {suggestions.loading && !suggestions.data && (
+          <LoadingState label={`Loading suggested ${label} schedules…`} />
+        )}
+        {suggestions.error && (
+          <ErrorState message={suggestions.error} onRetry={suggestions.reload} />
+        )}
+        {!suggestions.loading && suggestions.data && suggestedRows.length > 0 && (
+          <div className="space-y-3 rounded-lg border border-dashed p-3">
+            <div className="flex items-center gap-2 text-sm font-medium">
+              <Sparkles className="size-4" />
+              Suggested {label} schedules
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Detected from {label} transactions repeating monthly in the recent
+              history. Add one to seed the schedule without typing it.
+            </p>
+            <ul className="space-y-2">
+              {suggestedRows.map((suggestion) => {
+                const key = suggestionKey(suggestion);
+                const busy = suggestionBusy === key;
+                const error = suggestionErrors[key];
+                const scheduled = suggestion.existing || suggestionAdded(key);
+                return (
+                  <li
+                    key={key}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/30 px-3 py-2"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="truncate text-sm font-medium">
+                        {suggestion.description}
+                        <span className="ml-2 text-xs font-normal text-muted-foreground">
+                          {suggestion.category}
+                        </span>
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {recurringSuggestionEvidence(suggestion, formatMoney)}
+                      </p>
+                      {error && (
+                        <p className="text-xs text-destructive">{error}</p>
+                      )}
+                    </div>
+                    {scheduled ? (
+                      <span className="text-xs font-medium text-muted-foreground">
+                        Already scheduled
+                      </span>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => void addSuggestion(suggestion)}
+                        disabled={busy}
+                        aria-label={`Add recurring ${label} schedule for ${suggestion.description}`}
+                      >
+                        <Plus className="size-3.5" />
+                        {busy ? "Adding…" : "Add schedule"}
+                      </Button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+
+        {!suggestions.loading &&
+          !suggestions.error &&
+          suggestions.data &&
+          suggestions.data.suggestions.length === 0 && (
+            <p className="text-xs text-muted-foreground">
+              No recurring {label} patterns detected yet. Add schedules manually
+              below, or import transactions that repeat monthly.
+            </p>
+          )}
 
         {entries.map((entry, index) => {
           const draft = drafts[entry.id] ?? draftFromEntry(entry);

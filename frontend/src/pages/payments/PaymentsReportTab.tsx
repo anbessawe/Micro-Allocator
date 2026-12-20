@@ -1,8 +1,9 @@
 import { useState } from "react";
 import type { ColDef } from "ag-grid-community";
-import { CreditCard, Download, RefreshCw } from "lucide-react";
+import { CreditCard, Download, RefreshCw, Target } from "lucide-react";
 import { toast } from "sonner";
 
+import { Badge } from "@/components/ui/badge";
 import { CategoryBreakdownCard } from "@/components/common/CategoryBreakdown";
 import { PeriodSelect } from "@/components/common/PeriodSelect";
 import { StatCard } from "@/components/common/StatCard";
@@ -24,10 +25,13 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { api } from "@/lib/api";
+import { budgetOverBadge } from "@/lib/budget";
 import { formatDate, formatMoney, safeErrorMessage } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import type {
+  BudgetStatusResponse,
+  BudgetStatusRow,
   PaymentMonthPoint,
   PaymentReport,
   Transaction,
@@ -37,11 +41,44 @@ const monthColumns: ColDef<PaymentMonthPoint>[] = [
   { field: "month", headerName: "Month", maxWidth: 140 },
   { field: "payments", headerName: "Payments", valueFormatter: moneyFormatter },
 ];
+
+const budgetColumns: ColDef<BudgetStatusRow>[] = [
+  { field: "category", headerName: "Category", minWidth: 160 },
+  { field: "target", headerName: "Target", valueFormatter: moneyFormatter },
+  { field: "actual", headerName: "Actual (3-mo avg)", valueFormatter: moneyFormatter },
+  {
+    field: "delta",
+    headerName: "Delta",
+    valueFormatter: (params) => {
+      const raw = String(params.value ?? "");
+      const amount = raw.startsWith("-") ? raw.slice(1) : raw;
+      const sign = raw.startsWith("-") ? "-" : "+";
+      return `${sign}${formatMoney(amount)}`;
+    },
+  },
+  {
+    colId: "status",
+    headerName: "Status",
+    maxWidth: 130,
+    sortable: false,
+    filter: false,
+    cellRenderer: (params: { data?: BudgetStatusRow }) => {
+      const row = params.data;
+      if (!row) return null;
+      return row.over ? "Over budget" : "On track";
+    },
+  },
+];
 export function PaymentsReportTab() {
   const [days, setDays] = useState(90);
   const report = useAsyncData(
     () => api.get<PaymentReport>(`/api/payments/report?days=${days}`),
     [days],
+  );
+  /** §11.8: budget targets vs. trailing-3-month actual spend. */
+  const budget = useAsyncData(
+    () => api.get<BudgetStatusResponse>("/api/payments/budget-status"),
+    [],
   );
 
   const [busyIds, setBusyIds] = useState<number[]>([]);
@@ -170,6 +207,8 @@ export function PaymentsReportTab() {
             emptyMessage="No payments recorded in this period."
           />
 
+          <BudgetStatusCard budget={budget} />
+
           <Card>
             <CardHeader>
               <CardTitle>Monthly payments</CardTitle>
@@ -215,5 +254,112 @@ export function PaymentsReportTab() {
         </>
       )}
     </div>
+  );
+}
+
+/**
+ * §11.8: budget targets vs. trailing-3-month actual spend. Read-only —
+ * targets are managed in Payments Settings. Loading/empty/error states
+ * included; the card hides entirely when no targets are saved (the empty
+ * state only shows once at least one target exists … actually the API
+ * returns rows: [] for no targets, so the empty state covers it).
+ */
+function BudgetStatusCard({
+  budget,
+}: {
+  budget: ReturnType<typeof useAsyncData<BudgetStatusResponse>>;
+}) {
+  if (budget.loading && budget.data === null) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Target className="size-4" />
+            Budget vs actual
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <LoadingState label="Loading budget status…" />
+        </CardContent>
+      </Card>
+    );
+  }
+  if (budget.error !== null && budget.data === null) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Target className="size-4" />
+            Budget vs actual
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <ErrorState message={budget.error} onRetry={budget.reload} />
+        </CardContent>
+      </Card>
+    );
+  }
+  const data = budget.data;
+  if (data === null || data.rows.length === 0) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Target className="size-4" />
+            Budget vs actual
+          </CardTitle>
+          <CardDescription>
+            Monthly budget targets compared against the trailing{" "}
+            {data?.months ?? 3}-month average spend.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <EmptyState
+            title="No budget targets set"
+            description="Add monthly targets per category in Payments Settings to track overruns here."
+          />
+        </CardContent>
+      </Card>
+    );
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Target className="size-4" />
+          Budget vs actual
+        </CardTitle>
+        <CardDescription>
+          Monthly budget targets compared against the trailing {data.months}-
+          month average spend (worst overruns first).
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <DataGrid<BudgetStatusRow>
+          rowData={data.rows}
+          columnDefs={budgetColumns}
+          height={Math.min(320, Math.max(160, 80 + data.rows.length * 40))}
+          emptyMessage="No budget targets set."
+          getRowId={({ data: row }) => row.category}
+        />
+        <div className="flex flex-wrap gap-4 text-sm">
+          <span className="text-muted-foreground">
+            Total target:{" "}
+            <span className="font-medium text-foreground">
+              {formatMoney(data.total_target)}
+            </span>
+          </span>
+          <span className="text-muted-foreground">
+            Total actual:{" "}
+            <span className="font-medium text-foreground">
+              {formatMoney(data.total_actual)}
+            </span>
+          </span>
+          {data.rows.some((row) => row.over) && (
+            <Badge variant="warning">{budgetOverBadge(true)}</Badge>
+          )}
+        </div>
+      </CardContent>
+    </Card>
   );
 }

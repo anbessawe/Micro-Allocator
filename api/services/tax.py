@@ -11,7 +11,7 @@ from __future__ import annotations
 import csv
 import io
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -19,12 +19,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api.database import parse_decimal
-from api.models import LedgerEntry, WashLock
+from api.models import LedgerEntry, TaxDocument, WashLock
 from api.services.ledger import get_state
 
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
 TAX_RATE = Decimal("0.27")
+
+#: §11.6a: the IRS general safe-harbor fraction of the current year's tax.
+SAFE_HARBOR_FRACTION = Decimal("0.90")
 
 #: Calendar quarter end months/days (Q4 ends Dec 31).
 _QUARTER_END: Tuple[Tuple[int, int], ...] = ((3, 31), (6, 30), (9, 30), (12, 31))
@@ -206,3 +209,203 @@ def tax_summary_csv(
             ]
         )
     return buffer.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# §11.6a — safe-harbor / estimated-tax tracker
+# ---------------------------------------------------------------------------
+
+
+def safe_harbor(
+    db: Session,
+    tax_rate: Decimal = TAX_RATE,
+    today: Optional[date] = None,
+) -> Dict[str, Any]:
+    """
+    The current tax year's safe-harbor tracker.
+
+    ``withheld_total`` sums ``box2_federal_withheld`` across the year's
+    tax documents — W-2 Box 2 and the 1099-INT Box 4 / 1099-DIV Box 7 both
+    persist into that column (see ``_TAX1099_BOX_MAP``), so one sum covers
+    every form. ``paid_to_date`` adds the withholding to the estimated tax
+    of every quarter whose due date has passed (a due-but-unpaid quarter is
+    still counted — the tracker is warning-only pacing, not a ledger).
+    The target is ``0.90 × estimated_tax_total`` (the 90%-of-current-year
+    proxy); ``status`` is ``short`` when paid-to-date falls behind.
+    """
+    rate = parse_decimal(tax_rate, field="tax_rate")
+    if rate < Decimal("0") or rate > Decimal("1"):
+        raise ValueError("tax_rate must be between 0 and 1")
+    current_day = today or date.today()
+    year = current_day.year
+
+    summary = investments_tax(db, tax_rate=rate, today=current_day)
+    estimated_tax_total = summary["estimated_tax_total"]
+
+    withheld_rows = db.scalars(
+        select(TaxDocument).where(TaxDocument.tax_year == year)
+    ).all()
+    withheld_total = ZERO
+    for document in withheld_rows:
+        if document.box2_federal_withheld is None:
+            continue
+        withheld_total += parse_decimal(
+            document.box2_federal_withheld, field="tax_documents.box2_federal_withheld"
+        )
+    withheld_total = _money(withheld_total)
+
+    paid_to_date = withheld_total
+    for quarter in summary["quarters"]:
+        due = date.fromisoformat(quarter["due_date"])
+        if due <= current_day:
+            paid_to_date += quarter["estimated_tax"]
+    paid_to_date = _money(paid_to_date)
+
+    safe_harbor_target = _money(estimated_tax_total * SAFE_HARBOR_FRACTION)
+    shortfall = max(ZERO, _money(safe_harbor_target - paid_to_date))
+    status = "on_track" if shortfall == ZERO else "short"
+    return {
+        "year": year,
+        "estimated_tax_total": estimated_tax_total,
+        "withheld_total": withheld_total,
+        "paid_to_date": paid_to_date,
+        "safe_harbor_target": safe_harbor_target,
+        "status": status,
+        "shortfall": shortfall,
+    }
+
+
+# ---------------------------------------------------------------------------
+# §11.6b — wash-sale calendar
+# ---------------------------------------------------------------------------
+
+
+def wash_sale_calendar(
+    db: Session,
+    today: Optional[date] = None,
+) -> Dict[str, Any]:
+    """
+    Wash-sale locks grouped by unlock week (Monday-anchored ISO weeks),
+    ascending. Expired locks keep ``days_remaining: 0`` / ``active: false``
+    (the same convention as ``investments_tax``'s wash-locks list) and stay
+    in their week so the history remains visible.
+    """
+    current_day = today or date.today()
+    locks: List[Dict[str, Any]] = []
+    for lock in db.scalars(
+        select(WashLock).order_by(WashLock.unlock_date, WashLock.ticker)
+    ).all():
+        try:
+            unlock = date.fromisoformat(lock.unlock_date)
+        except ValueError:
+            continue
+        days_remaining = (unlock - current_day).days
+        locks.append(
+            {
+                "ticker": lock.ticker,
+                "unlock_date": unlock.isoformat(),
+                "days_remaining": max(0, days_remaining),
+                "active": days_remaining >= 0,
+            }
+        )
+
+    weeks: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for lock in locks:
+        unlock = date.fromisoformat(lock["unlock_date"])
+        week_start = unlock - timedelta(days=unlock.weekday())
+        weeks[week_start.isoformat()].append(lock)
+
+    sorted_weeks = [
+        {"week_start": week_start, "locks": weeks[week_start]}
+        for week_start in sorted(weeks)
+    ]
+    next_unlock: Optional[Dict[str, Any]] = None
+    active = [lock for lock in locks if lock["active"]]
+    if active:
+        first = min(active, key=lambda lock: lock["unlock_date"])
+        next_unlock = dict(first)
+    return {
+        "as_of": current_day.isoformat(),
+        "total_locks": len(locks),
+        "weeks": sorted_weeks,
+        "next_unlock": next_unlock,
+    }
+
+
+# ---------------------------------------------------------------------------
+# §11.6c — tax-time package export
+# ---------------------------------------------------------------------------
+
+
+def tax_package_csv(
+    db: Session,
+    tax_rate: Decimal = TAX_RATE,
+    today: Optional[date] = None,
+) -> str:
+    """
+    One CSV reconciling the stored tax documents (W-2/1099 rows with their
+    box money fields) against the ledger's per-year totals, so filing
+    season has a single deterministic download. Tax-document rows first
+    (``source=tax_document``), then one ledger-totals row per year
+    (``source=ledger_totals``).
+    """
+    summary = investments_tax(db, tax_rate=tax_rate, today=today)
+    documents = db.scalars(
+        select(TaxDocument).order_by(
+            TaxDocument.tax_year.desc(), TaxDocument.issuer, TaxDocument.form_type
+        )
+    ).all()
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(
+        [
+            "source",
+            "tax_year",
+            "issuer",
+            "form_type",
+            "box1_wages",
+            "box2_federal_withheld",
+            "box3_ss_wages",
+            "realized_pnl",
+            "dividends",
+            "estimated_tax",
+        ]
+    )
+    for document in documents:
+        writer.writerow(
+            [
+                "tax_document",
+                document.tax_year,
+                document.issuer,
+                document.form_type,
+                _box_text(document.box1_wages),
+                _box_text(document.box2_federal_withheld),
+                _box_text(document.box3_ss_wages),
+                "",
+                "",
+                "",
+            ]
+        )
+    for item in summary["years"]:
+        writer.writerow(
+            [
+                "ledger_totals",
+                item["year"],
+                "",
+                "",
+                "",
+                "",
+                "",
+                item["realized_pnl"],
+                item["dividends"],
+                item["estimated_tax"],
+            ]
+        )
+    return buffer.getvalue()
+
+
+def _box_text(value: Optional[object]) -> str:
+    """Render a nullable tax-document box as a decimal string, else empty."""
+    if value is None:
+        return ""
+    return str(_money(parse_decimal(value, field="tax_documents.box")))

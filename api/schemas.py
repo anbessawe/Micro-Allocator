@@ -393,6 +393,29 @@ class ImportCommitResult(BaseModel):
     skipped_duplicates: int
     transaction_ids: List[int]
     skipped_lines: List[int]
+    #: Batch grouping the committed rows (null when nothing was inserted).
+    batch_id: Optional[int] = None
+
+
+class ImportBatchResponse(BaseModel):
+    """Read-only import-history row; money-free, timestamps ISO."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    created_at: datetime
+    source_kind: str
+    filename: str
+    account: str
+    source_label: str
+    transaction_count: int
+    reverted_at: Optional[datetime] = None
+
+
+class ImportBatchRevertResponse(BaseModel):
+    batch_id: int
+    #: Number of transactions deleted by the revert.
+    reverted: int
 
 
 class MerchantRuleCreate(BaseModel):
@@ -527,6 +550,35 @@ class RecurringEntryResponse(BaseModel):
     duration_months: int
     cadence: str
     notes: str
+
+
+class RecurringSuggestion(BaseModel):
+    """One detected repeating monthly pattern from the transaction history.
+
+    Money is a positive decimal string (payments use the magnitude of their
+    negative transaction amounts). ``cadence`` is always ``"monthly"`` — v1
+    only detects monthly cadence — and ``existing`` flags a pattern that
+    already has a matching recurring schedule (same kind, same normalized
+    description, equal amount) so the UI can hide the add button.
+    """
+
+    kind: Literal["income", "payment"]
+    description: str
+    category: str
+    amount: Decimal
+    start_date: date
+    cadence: Literal["monthly"]
+    occurrence_count: int
+    months_covered: int
+    existing: bool
+
+
+class RecurringSuggestionsResponse(BaseModel):
+    """Response wrapper for ``GET /api/tracker/recurring/suggestions``."""
+
+    suggestions: List[RecurringSuggestion]
+    window_months: int
+    min_occurrences: int
 
 
 class RecurringScenarioEntry(BaseModel):
@@ -925,6 +977,11 @@ class PaymentsSettings(BaseModel):
     recurring_monthly_payments: Decimal = Field(
         default=Decimal("0.00"), ge=Decimal("0")
     )
+    #: §11.8: monthly budget targets per payment category (category name →
+    #: non-negative decimal target). Empty by default; stored in the section
+    #: settings JSON (no migration). Compared against trailing-month actual
+    #: spend by ``GET /api/payments/budget-status``.
+    budget_targets: Dict[str, Decimal] = Field(default_factory=dict)
 
     @field_validator("monthly_inflation_percent", mode="before")
     @classmethod
@@ -935,6 +992,33 @@ class PaymentsSettings(BaseModel):
     @classmethod
     def _validate_recurring(cls, value: object) -> Decimal:
         return _coerce_decimal(value, "recurring_monthly_payments")
+
+    @field_validator("budget_targets", mode="before")
+    @classmethod
+    def _validate_budget_targets(cls, value: object) -> Dict[str, Decimal]:
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise ValueError("budget_targets must be a JSON object")
+        cleaned: Dict[str, Decimal] = {}
+        for raw_key, raw_value in value.items():
+            key = str(raw_key).strip()
+            if not key:
+                raise ValueError("budget_targets keys must be non-empty")
+            if key in cleaned:
+                raise ValueError(f"duplicate budget target for '{key}'")
+            cleaned[key] = _coerce_decimal(raw_value, f"budget_targets.{key}")
+        return cleaned
+
+    @field_validator("budget_targets")
+    @classmethod
+    def _check_budget_targets_non_negative(
+        cls, value: Dict[str, Decimal]
+    ) -> Dict[str, Decimal]:
+        for key, target in value.items():
+            if target < Decimal("0"):
+                raise ValueError(f"budget target for '{key}' must be >= 0")
+        return value
 
 
 # ---------------------------------------------------------------------------
@@ -1004,6 +1088,34 @@ class OverallForecastResponse(BaseModel):
     lowest_cash_balance: Decimal
     swept_surplus_total: Decimal
     points: List[OverallForecastPoint]
+
+
+class CashFlowCalendarEntry(BaseModel):
+    """One scheduled recurring occurrence with its running cash balance.
+
+    ``amount`` is the signed delta applied to the balance (income positive,
+    payments negative) so the grid stays additive; ``balance_after`` is the
+    running balance after applying it.
+    """
+
+    date: date
+    kind: Literal["income", "payment"]
+    description: str
+    category: str
+    amount: Decimal
+    balance_after: Decimal
+
+
+class CashFlowCalendarResponse(BaseModel):
+    """Response for ``GET /api/overall/cash-flow-calendar``."""
+
+    starting_cash: Decimal
+    months: int
+    entries: List[CashFlowCalendarEntry]
+    ending_balance: Decimal
+    lowest_balance: Decimal
+    lowest_balance_date: Optional[date] = None
+    assumptions: str
 
 
 # ---------------------------------------------------------------------------
@@ -1157,6 +1269,55 @@ class InvestmentsTaxResponse(BaseModel):
     years: List[TaxYearSummary]
     quarters: List[TaxQuarterSummary]
     wash_locks: List[TaxWashLockView]
+
+
+# ---------------------------------------------------------------------------
+# §11.6 tax hub upgrades (safe harbor, wash-sale calendar, tax package)
+# ---------------------------------------------------------------------------
+
+
+class TaxSafeHarborResponse(BaseModel):
+    """
+    §11.6a: the current tax year's safe-harbor tracker. ``paid_to_date``
+    counts withholding (box 2 of the year's tax documents) plus the
+    estimated tax of every quarter whose due date has passed; the target is
+    90% of the year's estimated investment tax (the 90%-of-current-year
+    proxy — prior-year comparison is skipped because nothing stores it).
+    """
+
+    year: int
+    estimated_tax_total: Decimal
+    withheld_total: Decimal
+    paid_to_date: Decimal
+    safe_harbor_target: Decimal
+    status: Literal["on_track", "short"]
+    #: ``target − paid_to_date`` floored at zero.
+    shortfall: Decimal
+
+
+class TaxWashLockCalendarEntry(BaseModel):
+    """One wash-sale lock inside a calendar week."""
+
+    ticker: str
+    unlock_date: str
+    days_remaining: int
+    active: bool
+
+
+class TaxWashCalendarWeek(BaseModel):
+    """A Monday-anchored week holding the locks that unlock within it."""
+
+    week_start: str
+    locks: List[TaxWashLockCalendarEntry]
+
+
+class TaxWashCalendarResponse(BaseModel):
+    """§11.6b: wash-sale locks grouped by unlock week, ascending."""
+
+    as_of: str
+    total_locks: int
+    weeks: List[TaxWashCalendarWeek]
+    next_unlock: Optional[TaxWashLockCalendarEntry] = None
 
 
 class CategoryBaselineResponse(BaseModel):
@@ -1424,6 +1585,27 @@ class PaymentForecastResponse(BaseModel):
     points: List[PaymentForecastPoint]
 
 
+class BudgetStatusRow(BaseModel):
+    """§11.8: one category's budget target vs. trailing-month actual spend."""
+
+    category: str
+    target: Decimal
+    #: Mean monthly spend over the window (window total ÷ months; inactive
+    #: months count as zero — the same convention as the mean baselines).
+    actual: Decimal
+    #: ``actual − target`` (positive = over budget).
+    delta: Decimal
+    over: bool
+
+
+class BudgetStatusResponse(BaseModel):
+    #: Trailing calendar months the actuals cover (this month included).
+    months: int
+    rows: List[BudgetStatusRow]
+    total_target: Decimal
+    total_actual: Decimal
+
+
 # ---------------------------------------------------------------------------
 # Calibration (forecast-vs-actual)
 # ---------------------------------------------------------------------------
@@ -1478,6 +1660,31 @@ class CalibrationResponse(BaseModel):
     metric: str
     entries: List[CalibrationEntry]
     summary: Optional[CalibrationSummary] = None
+
+
+# ---------------------------------------------------------------------------
+# §11.7 alerts (web-only feed)
+# ---------------------------------------------------------------------------
+
+
+AlertSeverity = Literal["info", "warning", "critical"]
+
+
+class AlertItem(BaseModel):
+    """One computed alert; ``key`` is stable for client-side dedupe/order."""
+
+    key: str
+    severity: AlertSeverity
+    message: str
+    #: ISO date when the alert is due (bills/dips), else null.
+    due_date: Optional[str] = None
+
+
+class AlertsResponse(BaseModel):
+    #: The date the feed was computed (ISO).
+    as_of: str
+    #: Sorted by severity (critical first), then key.
+    alerts: List[AlertItem]
 
 
 class CaptureSnapshotsResponse(BaseModel):
@@ -1680,6 +1887,11 @@ class DocumentCommitRequest(BaseModel):
     text: Optional[str] = Field(default=None, max_length=MAX_DOCUMENT_TEXT_CHARS)
     raw_base64: Optional[str] = Field(default=None, max_length=14_000_000)
     kind: Literal["w2", "tax_1099", "mortgage", "bank_statement"]
+    #: §11.5a: the full fields object from the preview, optionally edited by
+    #: the user before commit. When provided, the LLM extraction is skipped
+    #: and the values are validated against the kind's fields model (missing
+    #: keys or bad values → 422). Null keeps the re-extract-from-bytes path.
+    fields: Optional[Dict[str, Any]] = None
 
     @field_validator("filename")
     @classmethod
@@ -1694,6 +1906,8 @@ class DocumentCommitResult(BaseModel):
     #: Bank rows committed through the imports path.
     imported: int = 0
     skipped_duplicates: int = 0
+    #: Import batch grouping the bank rows (null for non-bank commits).
+    batch_id: Optional[int] = None
     warnings: List[str]
 
 
@@ -1757,6 +1971,46 @@ class MortgageSuggestionResponse(BaseModel):
     duration_months: int
     cadence: str
     notes: str
+
+
+# ---------------------------------------------------------------------------
+# §11.9 mortgage payoff planner
+# ---------------------------------------------------------------------------
+
+
+class MortgagePlannerPoint(BaseModel):
+    """One amortization month of the payoff plan."""
+
+    #: ``YYYY-MM`` label (the statement's anchor month + the step index).
+    month: str
+    interest: Decimal
+    principal: Decimal
+    #: The extra-principal what-if applied this month.
+    extra: Decimal
+    #: Remaining balance after this month's payment (0.00 once paid off).
+    balance: Decimal
+    paid_off: bool
+
+
+class MortgagePlannerResponse(BaseModel):
+    """Deterministic month-by-month amortization of one statement."""
+
+    statement: MortgageStatementResponse
+    #: ``interest_rate_percent / 100 / 12`` (6 decimal places).
+    monthly_rate_percent: Decimal
+    scheduled_payment: Decimal
+    extra_principal: Decimal
+    #: The planning horizon used (1..600).
+    months: int
+    paid_off: bool
+    #: ``YYYY-MM`` when ``paid_off`` is true, else null.
+    payoff_month: Optional[str] = None
+    total_interest: Decimal
+    total_principal: Decimal
+    points: List[MortgagePlannerPoint]
+    #: e.g. "Payment does not cover interest — no principal is paid until
+    #: the balance falls."
+    warnings: List[str] = []
 
 
 class DocumentImportResponse(BaseModel):

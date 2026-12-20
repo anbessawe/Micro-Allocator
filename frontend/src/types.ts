@@ -137,6 +137,24 @@ export interface RecurringEntry {
   notes: string;
 }
 
+export interface RecurringSuggestion {
+  kind: "income" | "payment";
+  description: string;
+  category: string;
+  amount: string;
+  start_date: string;
+  cadence: CadenceValue;
+  occurrence_count: number;
+  months_covered: number;
+  existing: boolean;
+}
+
+export interface RecurringSuggestionsResponse {
+  suggestions: RecurringSuggestion[];
+  window_months: number;
+  min_occurrences: number;
+}
+
 export interface RecurringScenarioEntry {
   amount: string;
   start_date: string;
@@ -187,6 +205,26 @@ export interface PaymentsSettings {
   history_months: number;
   monthly_inflation_percent: string;
   recurring_monthly_payments: string;
+  /** §11.8: monthly budget targets per payment category (decimal strings). */
+  budget_targets: Record<string, string>;
+}
+
+export interface BudgetStatusRow {
+  category: string;
+  target: string;
+  /** Mean monthly spend over the window (decimal string). */
+  actual: string;
+  /** actual − target; positive = over budget (decimal string). */
+  delta: string;
+  over: boolean;
+}
+
+export interface BudgetStatusResponse {
+  /** Trailing calendar months the actuals cover (this month included). */
+  months: number;
+  rows: BudgetStatusRow[];
+  total_target: string;
+  total_actual: string;
 }
 
 /* ------------------------------- Overall ---------------------------------- */
@@ -253,6 +291,46 @@ export interface OverallForecast {
   lowest_cash_balance: string;
   swept_surplus_total: string;
   points: OverallForecastPoint[];
+}
+
+/** One scheduled recurring occurrence with its running cash balance. */
+export interface CashFlowCalendarEntry {
+  date: string;
+  kind: "income" | "payment";
+  description: string;
+  category: string;
+  /** Signed delta applied to the balance (income positive, payment negative). */
+  amount: string;
+  /** Running balance after applying the delta. */
+  balance_after: string;
+}
+
+export interface CashFlowCalendarResponse {
+  starting_cash: string;
+  months: number;
+  entries: CashFlowCalendarEntry[];
+  ending_balance: string;
+  lowest_balance: string;
+  lowest_balance_date: string | null;
+  assumptions: string;
+}
+
+/* --------------------------------- Alerts --------------------------------- */
+
+/** §11.7: one computed alert; ``key`` is stable for dedupe/order. */
+export interface AlertItem {
+  key: string;
+  severity: "info" | "warning" | "critical";
+  message: string;
+  /** ISO date when the alert is due (bills/dips), else null. */
+  due_date: string | null;
+}
+
+export interface AlertsResponse {
+  /** The date the feed was computed (ISO). */
+  as_of: string;
+  /** Sorted by severity (critical first), then key. */
+  alerts: AlertItem[];
 }
 
 /* ----------------------------- Investments -------------------------------- */
@@ -462,6 +540,37 @@ export interface InvestmentsTax {
   wash_locks: TaxWashLockView[];
 }
 
+/* ------------------------------ §11.6 tax hub ----------------------------- */
+
+/** §11.6a: the current tax year's safe-harbor tracker. */
+export interface TaxSafeHarbor {
+  year: number;
+  estimated_tax_total: string;
+  withheld_total: string;
+  paid_to_date: string;
+  safe_harbor_target: string;
+  status: "on_track" | "short";
+  /** ``target − paid_to_date`` floored at zero (decimal string). */
+  shortfall: string;
+}
+
+/** §11.6b: one wash-sale lock inside a calendar week (same shape as the
+ *  flat `TaxWashLockView` row). */
+export type TaxWashLockCalendarEntry = TaxWashLockView;
+
+/** §11.6b: a Monday-anchored week holding the locks that unlock within it. */
+export interface TaxWashCalendarWeek {
+  week_start: string;
+  locks: TaxWashLockCalendarEntry[];
+}
+
+export interface TaxWashCalendar {
+  as_of: string;
+  total_locks: number;
+  weeks: TaxWashCalendarWeek[];
+  next_unlock: TaxWashLockCalendarEntry | null;
+}
+
 export interface OverallScenarioRequest {
   months?: number;
   income_amounts?: Record<string, string>;
@@ -651,6 +760,24 @@ export interface ImportCommitResult {
   skipped_duplicates: number;
   transaction_ids: number[];
   skipped_lines: number[];
+  /** Batch grouping the committed rows (null when nothing was inserted). */
+  batch_id: number | null;
+}
+
+export interface ImportBatch {
+  id: number;
+  created_at: string;
+  source_kind: "csv" | "statement";
+  filename: string;
+  account: string;
+  source_label: string;
+  transaction_count: number;
+  reverted_at: string | null;
+}
+
+export interface ImportBatchRevertResult {
+  batch_id: number;
+  reverted: number;
 }
 
 export interface MerchantRule {
@@ -686,6 +813,8 @@ export interface DocumentCommitResult {
   document_id: number | null;
   imported: number;
   skipped_duplicates: number;
+  /** Import batch grouping the bank rows (null for non-bank commits). */
+  batch_id: number | null;
   warnings: string[];
 }
 
@@ -734,6 +863,33 @@ export interface MortgageStatement {
   interest_rate_percent: string | null;
   source_sha256: string;
   created_at: string;
+}
+
+/* --------------------------- §11.9 mortgage planner ------------------------ */
+
+/** One amortization month of the payoff plan. */
+export interface MortgagePlannerPoint {
+  month: string;
+  interest: string;
+  principal: string;
+  extra: string;
+  balance: string;
+  paid_off: boolean;
+}
+
+/** Deterministic month-by-month amortization of one statement. */
+export interface MortgagePlannerResponse {
+  statement: MortgageStatement;
+  monthly_rate_percent: string;
+  scheduled_payment: string;
+  extra_principal: string;
+  months: number;
+  paid_off: boolean;
+  payoff_month: string | null;
+  total_interest: string;
+  total_principal: string;
+  points: MortgagePlannerPoint[];
+  warnings: string[];
 }
 
 /**

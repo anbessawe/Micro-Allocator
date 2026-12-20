@@ -599,3 +599,185 @@ def test_preview_queries_merchant_rules_once(client: TestClient) -> None:
     assert preview["total_rows"] == 30
     assert preview["invalid_rows"] == 0
     assert merchant_rule_queries == 1
+
+
+# ---------------------------------------------------------------------------
+# Import batch history + revert (§11.3)
+# ---------------------------------------------------------------------------
+
+
+def _commit_csv(
+    client: TestClient, csv_text: str, filename: str, account: str = "checking"
+) -> dict:
+    preview = _preview(client, csv_text, account=account)
+    rows = [
+        {
+            "line": row["line"],
+            "date": row["date"],
+            "description": row["description"],
+            "amount": row["amount"],
+            "category": row["category"],
+        }
+        for row in preview["rows"]
+        if not row["errors"] and not row["duplicate"]
+    ]
+    response = client.post(
+        "/api/imports/commit",
+        json={"account": account, "filename": filename, "rows": rows},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+BATCH_CSV = (
+    "Date,Description,Amount,Category\n"
+    "2026-02-10,GROCERY MART,-60.00,Groceries\n"
+    "2026-02-11,GAS STATION,-35.00,Transportation\n"
+)
+
+
+def test_import_batches_require_auth(client: TestClient) -> None:
+    assert client.get("/api/imports/batches").status_code == 401
+    assert (
+        client.post("/api/imports/batches/1/revert").status_code == 401
+    )
+
+
+def test_commit_creates_a_linked_batch(client: TestClient) -> None:
+    """A commit records one batch with the right count and links its rows."""
+    _login(client)
+    result = _commit_csv(client, BATCH_CSV, "feb.csv")
+    assert result["imported"] == 2
+    assert result["batch_id"] is not None
+
+    from api.database import SessionLocal
+
+    with SessionLocal() as db:
+        batch = db.get(models.ImportBatch, result["batch_id"])
+        assert batch is not None
+        assert batch.filename == "feb.csv"
+        assert batch.account == "checking"
+        assert batch.source_label == "CSV Import"
+        assert batch.source_kind == "csv"
+        assert batch.transaction_count == 2
+        assert batch.reverted_at is None
+        linked = (
+            db.query(models.Transaction)
+            .filter(models.Transaction.import_batch_id == batch.id)
+            .all()
+        )
+        assert {row.description for row in linked} == {
+            "GROCERY MART",
+            "GAS STATION",
+        }
+
+
+def test_fully_duplicate_commit_creates_no_batch(client: TestClient) -> None:
+    """Re-committing only duplicates inserts nothing and creates no batch."""
+    _login(client)
+    first = _commit_csv(client, BATCH_CSV, "feb.csv")
+    # A fully-duplicate commit still posts the (all-duplicate) rows; the
+    # service inserts nothing and records no batch.
+    preview = _preview(client, BATCH_CSV, account="checking")
+    rows = [
+        {
+            "line": row["line"],
+            "date": row["date"],
+            "description": row["description"],
+            "amount": row["amount"],
+            "category": row["category"],
+        }
+        for row in preview["rows"]
+    ]
+    assert rows, "preview should still return the rows for re-commit"
+    again = client.post(
+        "/api/imports/commit",
+        json={"account": "checking", "filename": "feb.csv", "rows": rows},
+    )
+    assert again.status_code == 201, again.text
+    assert again.json()["imported"] == 0
+    assert again.json()["batch_id"] is None
+
+    listed = client.get("/api/imports/batches")
+    assert listed.status_code == 200
+    batches = listed.json()
+    assert len(batches) == 1
+    assert batches[0]["id"] == first["batch_id"]
+
+
+def test_revert_deletes_only_that_batch_rows(client: TestClient) -> None:
+    """Revert removes the batch's transactions and stamps ``reverted_at``."""
+    _login(client)
+    first = _commit_csv(client, BATCH_CSV, "feb.csv")
+    second = _commit_csv(
+        client,
+        "Date,Description,Amount,Category\n2026-02-12,COFFEE,-6.00,Dining Out\n",
+        "march.csv",
+    )
+
+    reverted = client.post(f"/api/imports/batches/{first['batch_id']}/revert")
+    assert reverted.status_code == 200, reverted.text
+    assert reverted.json() == {
+        "batch_id": first["batch_id"],
+        "reverted": 2,
+    }
+
+    listed = client.get("/api/tracker/transactions")
+    transactions = listed.json()
+    assert [row["description"] for row in transactions] == ["COFFEE"]
+
+    batches = client.get("/api/imports/batches").json()
+    by_id = {batch["id"]: batch for batch in batches}
+    assert by_id[first["batch_id"]]["reverted_at"] is not None
+    assert by_id[first["batch_id"]]["transaction_count"] == 2
+    assert by_id[second["batch_id"]]["reverted_at"] is None
+
+
+def test_revert_twice_is_a_bad_request(client: TestClient) -> None:
+    _login(client)
+    first = _commit_csv(client, BATCH_CSV, "feb.csv")
+    assert (
+        client.post(f"/api/imports/batches/{first['batch_id']}/revert").status_code
+        == 200
+    )
+    again = client.post(f"/api/imports/batches/{first['batch_id']}/revert")
+    assert again.status_code == 400, again.text
+    assert again.json()["detail"] == "Import batch was already reverted"
+
+
+def test_revert_unknown_batch_is_a_not_found(client: TestClient) -> None:
+    _login(client)
+    response = client.post("/api/imports/batches/999999/revert")
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"] == "Import batch not found"
+
+
+def test_reverted_file_reimports_cleanly(client: TestClient) -> None:
+    """After a revert the dedupe hash multiset no longer blocks the file."""
+    _login(client)
+    first = _commit_csv(client, BATCH_CSV, "feb.csv")
+    assert client.post(
+        f"/api/imports/batches/{first['batch_id']}/revert"
+    ).status_code == 200
+
+    # The same CSV now previews as fresh (not duplicate) and commits again.
+    reimported = _commit_csv(client, BATCH_CSV, "feb.csv")
+    assert reimported["imported"] == 2
+    assert reimported["batch_id"] != first["batch_id"]
+    assert len(client.get("/api/imports/batches").json()) == 2
+
+
+def test_batch_list_is_newest_first(client: TestClient) -> None:
+    _login(client)
+    first = _commit_csv(client, BATCH_CSV, "feb.csv")
+    second = _commit_csv(
+        client,
+        "Date,Description,Amount,Category\n2026-02-12,COFFEE,-6.00,Dining Out\n",
+        "march.csv",
+    )
+    batches = client.get("/api/imports/batches").json()
+    assert [batch["id"] for batch in batches] == [
+        second["batch_id"],
+        first["batch_id"],
+    ]
+    assert batches[0]["filename"] == "march.csv"

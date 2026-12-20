@@ -16,6 +16,7 @@ import { CategoryBreakdownCard } from "@/components/common/CategoryBreakdown";
 import { PeriodSelect } from "@/components/common/PeriodSelect";
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
+import { AlertsFeedCard } from "@/components/alerts/AlertsFeedCard";
 import { DataGrid } from "@/components/grid/DataGrid";
 import {
   dateTimeFormatter,
@@ -109,6 +110,9 @@ export function OverallReportTab() {
       </div>
 
       {report.error && <ErrorState message={report.error} onRetry={report.reload} />}
+
+      <AlertsFeedCard />
+
       {data.price_warnings.length > 0 && (
         <Alert variant="warning">
           <ShieldAlert className="size-4" />

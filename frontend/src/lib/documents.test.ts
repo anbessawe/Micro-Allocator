@@ -2,9 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   bankRows,
+  commitFieldsFor,
   describeCommit,
+  editableFieldsFor,
+  editableKeysFor,
   fileToBase64,
   kindLabel,
+  maskTin,
   mortgageFieldRows,
   mortgageScheduleSeed,
   mortgageSummaryRows,
@@ -326,6 +330,7 @@ describe("describeCommit", () => {
     document_id: 1,
     imported: 0,
     skipped_duplicates: 0,
+    batch_id: null,
     warnings: [],
   };
 
@@ -427,5 +432,128 @@ describe("fileToBase64", () => {
       (FileReader.prototype as { readAsDataURL(file: File): void }).readAsDataURL =
         original;
     }
+  });
+});
+
+describe("editableKeysFor", () => {
+  it("returns the full key list for scalar kinds", () => {
+    expect(editableKeysFor("w2")).toContain("employer");
+    expect(editableKeysFor("w2")).toContain("box17_state_tax");
+    expect(editableKeysFor("tax_1099")).toContain("tin");
+    expect(editableKeysFor("mortgage")).toContain("interest_rate_percent");
+  });
+
+  it("exposes only the account for bank statements", () => {
+    expect(editableKeysFor("bank_statement")).toEqual(["account"]);
+  });
+});
+
+describe("editableFieldsFor", () => {
+  it("flattens preview fields into raw strings (null/absent → empty)", () => {
+    const edited = editableFieldsFor("w2", W2_FIELDS);
+    expect(edited["employer"]).toBe("ACME ROBOTICS INC");
+    expect(edited["tax_year"]).toBe("2025");
+    expect(edited["box1_wages"]).toBe("85000.00");
+    // A key absent from the payload becomes an empty string.
+    const withNull = editableFieldsFor("w2", { ...W2_FIELDS, box17_state_tax: null });
+    expect(withNull["box17_state_tax"]).toBe("");
+  });
+
+  it("covers every editable key for every kind", () => {
+    for (const kind of ["w2", "tax_1099", "mortgage", "bank_statement"] as const) {
+      const edited = editableFieldsFor(kind, {});
+      expect(Object.keys(edited)).toEqual(editableKeysFor(kind));
+    }
+  });
+});
+
+describe("commitFieldsFor", () => {
+  it("trims values, sends empty strings as null, keeps decimals as strings", () => {
+    const fields = commitFieldsFor("w2", {
+      employer: "  ACME ROBOTICS INC  ",
+      ein: "12-3456789",
+      tax_year: "2025",
+      state: "GA",
+      box1_wages: "85000.00",
+      box2_federal_withheld: "",
+      box3_ss_wages: "85000.00",
+      box4_ss_tax: "5270.00",
+      box5_medicare_wages: "85000.00",
+      box6_medicare_tax: "1232.50",
+      box16_state_wages: "85000.00",
+      box17_state_tax: "3400.00",
+    });
+    expect(fields).not.toBeNull();
+    expect(fields?.["employer"]).toBe("ACME ROBOTICS INC");
+    expect(fields?.["tax_year"]).toBe(2025);
+    expect(fields?.["box1_wages"]).toBe("85000.00");
+    expect(fields?.["box2_federal_withheld"]).toBeNull();
+  });
+
+  it("returns null when a whole-number field is invalid", () => {
+    expect(
+      commitFieldsFor("mortgage", {
+        lender: "PIEDMONT MORTGAGE",
+        loan_number: "PM-99001",
+        statement_date: "2026-11-01",
+        due_day: "abc",
+        total_payment: "1850.00",
+        principal: "900.00",
+        interest: "650.00",
+        escrow: "300.00",
+        remaining_balance: "200000.00",
+        interest_rate_percent: "6.5",
+      }),
+    ).toBeNull();
+    expect(
+      commitFieldsFor("w2", {
+        employer: "ACME",
+        ein: "",
+        tax_year: "20x25",
+        state: "",
+        box1_wages: "12.3.4",
+        box2_federal_withheld: "",
+        box3_ss_wages: "",
+        box4_ss_tax: "",
+        box5_medicare_wages: "",
+        box6_medicare_tax: "",
+        box16_state_wages: "",
+        box17_state_tax: "",
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps text fields verbatim and bank account as a plain string", () => {
+    const fields = commitFieldsFor("bank_statement", { account: "checking" });
+    expect(fields).toEqual({ account: "checking" });
+    const w2 = commitFieldsFor("w2", {
+      employer: "ACME ROBOTICS INC",
+      ein: "12-3456789",
+      tax_year: "2025",
+      state: "GA",
+      box1_wages: "85000.00",
+      box2_federal_withheld: "",
+      box3_ss_wages: "",
+      box4_ss_tax: "",
+      box5_medicare_wages: "",
+      box6_medicare_tax: "",
+      box16_state_wages: "",
+      box17_state_tax: "",
+    });
+    expect(w2?.["employer"]).toBe("ACME ROBOTICS INC");
+    expect(w2?.["ein"]).toBe("12-3456789");
+  });
+});
+
+describe("maskTin", () => {
+  it("masks everything but the last 4 characters", () => {
+    expect(maskTin("12-3456789")).toBe("••••••6789");
+  });
+
+  it("passes short values through and empties to an em-dash", () => {
+    expect(maskTin("789")).toBe("789");
+    expect(maskTin("1234")).toBe("1234");
+    expect(maskTin("   ")).toBe("—");
+    expect(maskTin("")).toBe("—");
   });
 });

@@ -60,7 +60,7 @@ def test_legacy_database_is_stamped_without_losing_data(tmp_path):
                 text("SELECT value FROM kv_state WHERE key = 'marker'")
             ).scalar_one()
             tables = set(inspect(conn).get_table_names())
-        assert revision == "0007_tax_documents_form_type"
+        assert revision == "0008_import_batches"
         assert marker == "kept"
         assert tables == set(Base.metadata.tables) | {"alembic_version"}
     finally:

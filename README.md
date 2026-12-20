@@ -70,6 +70,12 @@ Notes:
   skipped using `transactions.import_hash` (account + date + amount +
   description), comparing occurrences so genuinely identical same-day rows are
   preserved.
+- **Import history + undo** sits under both import cards in Incomes/Payments
+  → Settings: every committed CSV/statement import is one `ImportBatch`
+  (migration `0008_import_batches`) and can be reverted — the batch's tracker
+  transactions are deleted and the file can be re-imported cleanly (the
+  dedupe hash multiset no longer blocks it). Reverted batches show a badge
+  and no action.
 - **§8.2 document extraction** lives in Incomes → Settings (bank-statement PDF
   upload card, then W-2 and 1099-INT/DIV upload cards + the tax-document
   import-history card) and Payments →
@@ -201,6 +207,14 @@ Notes:
   locks show remaining days (`days_remaining = 0` stays active through the
   unlock date). `GET /api/investments/tax/export.csv` downloads the per-year
   summary for filing records.
+- **Tax hub upgrades (§11.6):** `GET /api/tax/safe-harbor` tracks the
+  current year's withholding (Box 2 across W-2/1099 documents) plus the
+  estimated tax of every quarter whose due date has passed, against a
+  90%-of-current-year target (`on_track`/`short` + shortfall).
+  `GET /api/tax/wash-calendar` groups the wash locks by Monday-anchored
+  unlock week with a `next_unlock` pointer. `GET /api/tax/package.csv`
+  downloads one filing-season CSV reconciling the stored tax documents
+  (box money fields) against the ledger's per-year totals.
 
 ### Overall
 
@@ -279,6 +293,14 @@ the saved section settings — e.g. `saved plan · 12 mo · 6-mo mean income ·
 renders the stamp under the settings badges and offers an Export CSV button
 (same download pattern as the Tax section).
 
+The Overall forecast tab also carries a **day-level cash-flow calendar**
+(`GET /api/overall/cash-flow-calendar`): each recurring tracker schedule
+expands across the horizon with its due date, signed amount and running
+balance from the starting cash, so projected dips below zero are visible
+before they happen. The calendar shows scheduled obligations only — no
+category baselines, no surplus sweep — and may intentionally disagree with
+the monthly combined forecast.
+
 The Overall forecast tab also carries **forecast-vs-actual calibration**:
 `forecast_snapshots` (migration `0005_calibration_snapshots`) stores one
 idempotent row per (section, month) for the saved plan, captured whenever
@@ -311,6 +333,20 @@ verdict alert and a Capture now button.
   `recurring_monthly_income` and the recurring schedule rows (`amount`,
   `start_date`, `duration_months`, `cadence`) without saving. Saved schedules
   are edited in the Incomes Settings tab.
+- **Recurring detection** (Incomes/Payments Settings):
+  `GET /api/tracker/recurring/suggestions` scans the transaction history and
+  suggests monthly schedules the user did not type manually. Deterministic
+  rules: the analysis window is `months` calendar months (default 6) ending at
+  the newest transaction date; a group is (normalized description, category,
+  amount sign) and must span at least `min_occurrences` (default 3)
+  *consecutive* distinct months with exactly one transaction per month; every
+  amount must sit within `max(10% of the median, $1.00)` of the median
+  absolute amount (quantized to cents); suggested `amount` is the positive
+  median. Only **monthly** cadence is detected in v1; child-support rows are
+  excluded. Suggestions whose pattern already has a matching schedule (same
+  kind, normalized description, equal amount) come back with `existing: true`
+  and render as "Already scheduled" in the settings cards instead of an
+  "Add schedule" button.
 - Imported bank CSV credits land as ordinary positive transactions (source
   `CSV Import`); card/statement rows do not bypass the income/payment sign
   rules of their chosen category.
@@ -346,6 +382,10 @@ verdict alert and a Capture now button.
 - **Mortgage statements** (Payments Settings) extract the lender, payment
   split, remaining balance and rate into `mortgage_statements`; the newest
   statement's summary card shows the split and audit row with delete.
+- **Recurring detection** (Payments Settings): the payment half of
+  `GET /api/tracker/recurring/suggestions` (see the Incomes note) surfaces
+  detected monthly payment patterns as one-click schedules; amounts are the
+  positive median magnitudes of the negative transaction rows.
 
 ## Stack
 
@@ -439,7 +479,7 @@ Health check: `GET /api/health`
 PostgreSQL schemas are managed by Alembic (`alembic/`). `init_db()` runs
 `alembic upgrade head` on startup, serialized by a PostgreSQL advisory lock, and
 stamps databases created before Alembic at the baseline revision
-(`0001_baseline`) before upgrading to head (currently `0007_tax_documents_form_type`).
+(`0001_baseline`) before upgrading to head (currently `0008_import_batches`).
 SQLite test/local databases keep using `create_all`, and
 `tests/test_migrations.py` proves the revision matches the ORM models.
 
@@ -485,6 +525,8 @@ cd frontend && npm test && npm run build
   `PUT /api/investments/settings`
 - `POST /api/investments/goal` (goal solver: needed return/deposit/months)
 - `GET /api/investments/tax`, `GET /api/investments/tax/export.csv`
+- `GET /api/tax/safe-harbor`, `GET /api/tax/wash-calendar`,
+  `GET /api/tax/package.csv` (§11.6 tax hub upgrades)
 - `GET /api/scenarios`, `POST /api/scenarios`,
   `PUT|DELETE /api/scenarios/{id}`
 - `POST /api/scenario-overlays` (replay saved scenarios as chart curves
@@ -492,27 +534,66 @@ cd frontend && npm test && npm run build
 - `GET /api/{incomes,payments,overall}/category-baselines`
   (`method=mean|median`, `exclude_outliers=true|false`)
 - `GET /api/overall/report|forecast|settings`, `PUT /api/overall/settings`
+- `GET /api/overall/cash-flow-calendar?months=N` — day-level scheduled
+  income/payments calendar with a running cash balance (N 1..120, default 6).
+  Every recurring schedule expands across the horizon (monthly/quarterly/
+  annual/one-time, `duration_months` cut-off); income adds `+amount`,
+  payments subtract `-amount`, and the running balance starts from
+  `OverallSettings.starting_cash`. **Assumption:** scheduled recurring +
+  one-time entries only — category baselines and the surplus sweep are
+  intentionally excluded, so the calendar may disagree with the monthly
+  combined forecast (which includes baselines). The response carries
+  `ending_balance`, `lowest_balance` (+ date, `null` when the balance never
+  dips below the starting point) and an `assumptions` provenance line.
 - `POST /api/overall/sensitivity` (tornado: ranked lever impacts on net worth)
 - `POST /api/overall/confidence-bands` (low/base/high replay envelope)
 - `GET /api/calibration`, `GET /api/calibration/snapshots`,
   `POST /api/calibration/capture` (forecast-vs-actual snapshots)
+- `GET /api/alerts?horizon_days=14` — §11.7: deterministic web-only alerts
+  feed (horizon 1..90, default 14). Sources: payment schedules due within
+  the horizon (`bill:`), projected balance dips below zero from the
+  cash-flow calendar (`dip:`), calibration drift whose mean forecast error
+  exceeds 10% (`drift:`), and committed documents with low-OCR-confidence
+  warnings (`ocr:`). Each source is fail-safe (a raising source contributes
+  no alerts); the feed sorts by severity (critical first), then key.
 - `POST /api/deflate` (today's-dollars: deflate a money curve at a monthly rate)
 - `GET /api/overall/forecast/export.csv` (CSV download with provenance stamp)
 - `GET /api/overall/forecast/provenance` (one-line assumption provenance)
 - `GET /api/incomes/report|forecast|settings`, `PUT /api/incomes/settings`
   (forecast accepts `baseline_method`/`baseline_exclude_outliers`)
 - `GET /api/payments/report|forecast|settings`, `PUT /api/payments/settings`
-  (forecast accepts `baseline_method`/`baseline_exclude_outliers`)
+  (forecast accepts `baseline_method`/`baseline_exclude_outliers`; settings
+  carry `budget_targets` — monthly per-category targets, §11.8)
+- `GET /api/payments/budget-status?months=3` — §11.8: each budget target
+  vs. the category's trailing-month mean spend (worst overruns first,
+  decimal strings; 400 on an out-of-range `months`)
 - `PUT /api/pause`, `POST /api/deposit`, `POST /api/payout`
 - `GET|POST /api/tracker/transactions`,
   `DELETE /api/tracker/transactions/{id}`
 - `GET|POST /api/tracker/child-support`
 - `GET|POST /api/tracker/recurring`, `PUT|DELETE /api/tracker/recurring/{id}`
+- `GET /api/tracker/recurring/suggestions` — detected repeating monthly
+  patterns from the transaction history (`months` 1..24 window,
+  `min_occurrences` 2..12, optional `kind=income|payment` filter); each
+  suggestion carries `occurrence_count`, `months_covered` and an `existing`
+  flag, POSTable (after dropping `existing` rows) straight to
+  `POST /api/tracker/recurring`.
 - `GET /api/tracker/categories`, `GET /api/tracker/export/transactions.csv`
 - `GET /api/tracker/summary`, `GET /api/tracker/reports/monthly`
 - `POST /api/imports/preview`, `POST /api/imports/commit` — CSV bank statement
   preview → commit (header auto-mapping, merchant→category rules, multiset
-  dedupe via `transactions.import_hash`).
+  dedupe via `transactions.import_hash`). Every commit that inserts rows
+  records an `ImportBatch` (migration `0008_import_batches`) and links the
+  inserted transactions via `transactions.import_batch_id`; a fully-duplicate
+  commit inserts nothing and creates no batch.
+- `GET /api/imports/batches`,
+  `POST /api/imports/batches/{id}/revert` — import history (newest first)
+  and one-click undo: revert deletes the batch's tracker transactions
+  (never ledger rows), stamps `reverted_at` and returns
+  `{batch_id, reverted}`; 404 on an unknown batch, 400 when already reverted.
+  After a revert the same file re-imports cleanly because the dedupe hash
+  multiset no longer blocks it. The Incomes/Payments Settings "Import
+  history" card lists batches with a two-step-confirm Revert action.
 - `GET|POST /api/imports/rules`, `PUT|DELETE /api/imports/rules/{id}` —
   merchant pattern → category rules (case-insensitive, priority-ordered).
 - `POST /api/documents/preview`, `POST /api/documents/commit` — §8.2 document
@@ -520,7 +601,12 @@ cd frontend && npm test && npm run build
   (pure-JSON bodies; PDFs
   arrive as base64, text uploads via `file.text()`), LLM structured extraction
   with deterministic re-validation, reconciliation warnings and duplicate
-  flags, then an explicit commit (preview-only until confirmed).
+  flags, then an explicit commit (preview-only until confirmed). The commit
+  also accepts an optional `fields` object (§11.5a): the user-edited fields
+  from the preview — when provided the LLM extraction is skipped and the
+  values go through the same coerce/warnings chain (missing keys or bad
+  values → 422). The upload cards render the preview fields as an editable
+  form; TIN/EIN rows are masked with a reveal toggle.
 - `GET /api/documents`, `DELETE /api/documents/{id}` — document-upload audit
   history (newest first) and per-row delete.
 - `GET /api/documents/tax-documents` — read-only committed W-2/1099 records,
@@ -532,6 +618,15 @@ cd frontend && npm test && npm run build
   suggested monthly "Mortgage" recurring-schedule payload for one statement
   (404 unknown id; 422 when it has no total payment), POSTable straight to
   `POST /api/tracker/recurring`.
+- `GET /api/documents/payments/mortgage-planner?statement_id=&extra_principal=&months=`
+  — §11.9: deterministic month-by-month amortization of one statement
+  (interest = balance × rate/100/12, principal floored at zero, final month
+  clamped to the remaining balance). Optional extra-principal what-if
+  (decimal string ≥ 0, default 0) and horizon `months` 1..600 (default 360).
+  404 unknown statement; 400 missing balance/rate/payment or a bad extra;
+  the response carries `paid_off`, `payoff_month`, `total_interest`,
+  `total_principal`, the per-month `points` and warnings (interest-only
+  months, horizon truncation).
 
 Forecast endpoints accept an optional `months` query parameter. Section
 forecast endpoints also accept temporary what-if query overrides matching their

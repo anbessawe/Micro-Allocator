@@ -8,6 +8,7 @@ import {
   ForecastPlaygroundCard,
   type OverlayCurve,
 } from "@/components/charts/ForecastPlaygroundCard";
+import { CashFlowCalendarCard } from "@/components/charts/CashFlowCalendarCard";
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { Field } from "@/components/forms/Field";
@@ -413,6 +414,8 @@ export function OverallForecastTab() {
               />
             }
           />
+
+          <CashFlowCalendarCard />
 
           <SensitivityCard horizon={data.assumptions.forecast_months} />
 

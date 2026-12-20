@@ -1489,6 +1489,142 @@ def overall_forecast(
     }
 
 
+def _month_day(last: date, day: int) -> date:
+    """Day ``day`` of ``last``'s month, clamped to the month's last day."""
+    return date(last.year, last.month, min(day, calendar.monthrange(last.year, last.month)[1]))
+
+
+def overall_cash_flow_calendar(
+    db: Session,
+    months: int = 6,
+) -> Dict[str, Any]:
+    """
+    Day-level cash-flow calendar: every scheduled recurring income/payment
+    occurrence across the next ``months`` months (starting NEXT month, the
+    same month basis the section forecasts use), with a running balance
+    starting from ``OverallSettings.starting_cash``.
+
+    Deterministic and Decimal-only. Cadence semantics, the one-time start
+    month and the ``duration_months`` cut-off mirror :func:`_occurrence_offsets`
+    (whole-month offsets from the schedule's start month), so the calendar
+    agrees with the section forecasts' month labeling. Income entries add
+    ``+amount`` and payment entries subtract ``-amount`` (amounts are stored
+    positive); each entry carries its signed delta and the running
+    ``balance_after``. The balance low-water mark (including the starting
+    point) is reported as ``lowest_balance`` / ``lowest_balance_date``.
+
+    v1 excludes category-baseline averages and the surplus sweep: the
+    calendar is scheduled obligations only, so it intentionally may
+    disagree with the monthly combined forecast (which includes baselines).
+    """
+    if months < 1 or months > 120:
+        raise ValueError("Cash-flow calendar months must be between 1 and 120")
+    settings: OverallSettings = get_section_settings(db, "overall")
+    starting_cash = money(
+        parse_decimal(settings.starting_cash, field="starting_cash")
+    )
+    labels = _next_month_labels(months)
+    # Whole-month index of the first forecast month; occurrence offsets are
+    # computed against it so a schedule's start day never re-triggers its
+    # own month (``_month_offset`` compares day-of-month, which would count
+    # a start on the 15th as offset 0 for every label month). Both indices
+    # use the ``year * 12 + month - 1`` convention so the offset is exact.
+    first_label = date(
+        int(labels[0].split("-")[0]), int(labels[0].split("-")[1]), 1
+    )
+    first_index = first_label.year * 12 + first_label.month - 1
+
+    rows: List[Tuple[date, str, str, str, Decimal, int, int]] = []
+    for kind in ("income", "payment"):
+        entries = tracker_service.list_recurring_entries(db, kind)
+        sign = Decimal("1") if kind == "income" else Decimal("-1")
+        for entry in entries:
+            raw_start = entry.start_date
+            start = raw_start.date() if isinstance(raw_start, datetime) else raw_start
+            amount = money(parse_decimal(entry.amount, field="recurring.amount"))
+            duration = int(entry.duration_months or 0)
+            start_index = start.year * 12 + start.month - 1
+            cadence = str(getattr(entry, "cadence", None) or "monthly")
+            for label_index, label in enumerate(labels):
+                label_year, label_month = map(int, label.split("-"))
+                months_from_start = (
+                    label_year * 12 + label_month - 1
+                ) - start_index
+                if months_from_start < 0:
+                    continue
+                if cadence == "one_time":
+                    if months_from_start != 0:
+                        continue
+                elif months_from_start % _CADENCE_MONTHS[cadence] != 0:
+                    continue
+                if duration > 0 and months_from_start >= duration:
+                    continue
+                # The label month is always the occurrence's own month for
+                # ``months_from_start >= 0`` (offset 0 is the start month
+                # itself), so the due date comes from the label month with
+                # the schedule's day clamped to the month length.
+                due = _month_day(date(label_year, label_month, 1), start.day)
+                delta = money(sign * amount)
+                rows.append(
+                    (
+                        due,
+                        kind,
+                        entry.description,
+                        entry.category,
+                        delta,
+                        months_from_start,
+                        int(entry.id),
+                    )
+                )
+
+    # Deterministic ordering: date, then income before payment, then
+    # description/category, then the schedule's own occurrence offset and id
+    # (so rows with identical labels keep a stable, explainable order).
+    rows.sort(
+        key=lambda row: (
+            row[0],
+            0 if row[1] == "income" else 1,
+            row[2],
+            row[3],
+            row[5],
+            row[6],
+        )
+    )
+
+    balance = starting_cash
+    lowest_balance = starting_cash
+    lowest_balance_date: Optional[date] = None
+    calendar_entries: List[Dict[str, Any]] = []
+    for due, kind, description, category, delta, _months_from_start, _id in rows:
+        balance = money(balance + delta)
+        if balance < lowest_balance:
+            lowest_balance = balance
+            lowest_balance_date = due
+        calendar_entries.append(
+            {
+                "date": due,
+                "kind": kind,
+                "description": description,
+                "category": category,
+                "amount": delta,
+                "balance_after": balance,
+            }
+        )
+
+    return {
+        "starting_cash": starting_cash,
+        "months": months,
+        "entries": calendar_entries,
+        "ending_balance": balance,
+        "lowest_balance": lowest_balance,
+        "lowest_balance_date": lowest_balance_date,
+        "assumptions": (
+            "scheduled recurring + one-time entries only · starting cash $"
+            f"{format(starting_cash)} · no category baselines or surplus sweep"
+        ),
+    }
+
+
 def overall_scenario(
     db: Session,
     cfg: Mapping[str, Any],
@@ -1874,6 +2010,66 @@ def payment_report(db: Session, days: int = 90) -> Dict[str, Any]:
         "mortgage_paid": money(payments_by_category.get("Mortgage", ZERO)),
         "monthly": monthly_points,
         "transactions": transactions,
+    }
+
+
+BUDGET_STATUS_DEFAULT_MONTHS = 3
+
+
+def budget_status(db: Session, months: int = BUDGET_STATUS_DEFAULT_MONTHS) -> Dict[str, Any]:
+    """
+    §11.8: compare each saved budget target against the category's actual
+    mean monthly spend over the trailing ``months`` calendar months (this
+    month included — the same window as the category baselines).
+
+    Actuals follow the mean-baseline convention: the window total divided by
+    ``months``, so inactive months count as zero. Rows are sorted by delta
+    descending (worst overruns first); categories with no target are not
+    included, and a target with no history reports ``actual: 0``.
+    """
+    if months < 1 or months > 12:
+        raise ValueError("Budget months must be between 1 and 12")
+    settings = get_section_settings(db, "payments")
+    assert isinstance(settings, PaymentsSettings)
+    targets = settings.budget_targets
+
+    today = date.today()
+    first_index = today.year * 12 + (today.month - 1)
+    start_index = first_index - (months - 1)
+    start_year, start_month0 = divmod(start_index, 12)
+    start = datetime(start_year, start_month0 + 1, 1)
+    transactions = _transactions(db, start, datetime.now())
+
+    totals: Dict[str, Decimal] = defaultdict(lambda: ZERO)
+    for transaction in transactions:
+        amount = parse_decimal(transaction.amount, field="transactions.amount")
+        if amount < ZERO:
+            totals[transaction.category] += -amount
+
+    divisor = Decimal(months)
+    rows: List[Dict[str, Any]] = []
+    total_target = ZERO
+    total_actual = ZERO
+    for category, target in targets.items():
+        actual = money(totals.get(category, ZERO) / divisor, field="budget.actual")
+        delta = money(actual - target, field="budget.delta")
+        rows.append(
+            {
+                "category": category,
+                "target": money(target, field="budget.target"),
+                "actual": actual,
+                "delta": delta,
+                "over": delta > ZERO,
+            }
+        )
+        total_target += money(target, field="budget.target")
+        total_actual += actual
+    rows.sort(key=lambda row: (-row["delta"], row["category"]))
+    return {
+        "months": months,
+        "rows": rows,
+        "total_target": money(total_target, field="budget.total_target"),
+        "total_actual": money(total_actual, field="budget.total_actual"),
     }
 
 

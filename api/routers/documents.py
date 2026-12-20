@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from typing import List
+from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from decimal import Decimal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from api.auth import require_user
-from api.database import get_db
+from api.database import get_db, parse_decimal
 from api.models import MortgageStatement
 from api.schemas import (
     DocumentCommitRequest,
@@ -16,6 +18,7 @@ from api.schemas import (
     DocumentImportResponse,
     DocumentPreview,
     DocumentPreviewRequest,
+    MortgagePlannerResponse,
     MortgageStatementResponse,
     MortgageSuggestionResponse,
     TaxDocumentResponse,
@@ -60,9 +63,17 @@ def commit_document(
     db: Session = Depends(get_db),
     _user: str = Depends(require_user),
 ) -> DocumentCommitResult:
-    """Re-validate and persist one confirmed document upload."""
+    """Re-validate and persist one confirmed document upload.
+
+    ``payload.fields`` (optional, §11.5a) carries the user-edited fields
+    object; invalid edited fields map to 422, pipeline errors to 400.
+    """
     try:
         return documents_service.commit_document(db, payload)
+    except documents_service.EditedFieldsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     except ValueError as exc:
         raise _bad_request(exc) from exc
 
@@ -129,6 +140,51 @@ def mortgage_schedule_suggestion_route(
             detail="The statement has no total payment to seed a schedule from.",
         )
     return MortgageSuggestionResponse(**suggestion)
+
+
+@router.get(
+    "/payments/mortgage-planner", response_model=MortgagePlannerResponse
+)
+def mortgage_planner(
+    statement_id: int,
+    extra_principal: Optional[str] = Query(default=None),
+    months: int = Query(default=360, ge=1, le=600),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> MortgagePlannerResponse:
+    """
+    §11.9: deterministic month-by-month amortization of one committed
+    mortgage statement, with an optional extra-principal what-if.
+
+    404 when the statement is missing; 400 when the statement lacks a
+    positive balance/payment or a rate, or ``extra_principal`` is invalid.
+    """
+    statement = db.get(MortgageStatement, statement_id)
+    if statement is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Mortgage statement not found"
+        )
+    extra = Decimal("0.00")
+    if extra_principal is not None and extra_principal.strip() != "":
+        try:
+            extra = parse_decimal(extra_principal, field="extra_principal")
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="extra_principal must be a decimal string.",
+            ) from exc
+    try:
+        plan = documents_service.mortgage_payoff_plan(
+            statement, extra_principal=extra, months=months
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    data = MortgagePlannerResponse.model_validate(plan)
+    # The service returns the ORM statement; the response schema reads it
+    # via from_attributes.
+    return data.model_copy(update={"statement": plan["statement"]})
 
 
 @router.delete("/{document_id}")

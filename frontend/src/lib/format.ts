@@ -75,7 +75,12 @@ export function formatDateTime(value: string | null | undefined): string {
 
 export function formatDate(value: string | null | undefined): string {
   if (!value) return "—";
-  const date = new Date(value);
+  // Date-only strings ("YYYY-MM-DD") parse as UTC midnight, which shifts the
+  // calendar day backwards in negative-offset timezones; parse them as
+  // local dates so the displayed day matches the stored day.
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? new Date(`${value}T00:00:00`)
+    : new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleDateString(undefined, {
     year: "numeric",

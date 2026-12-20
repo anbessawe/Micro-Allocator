@@ -111,8 +111,40 @@ class Transaction(Base):
     import_hash: Mapped[Optional[str]] = mapped_column(
         String(64), nullable=True, index=True
     )
+    #: Owning import batch (revert grouping); NULL for manual entries.
+    import_batch_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("import_batches.id"), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class ImportBatch(Base):
+    """One CSV/statement import commit; rows are grouped by ``import_batch_id``.
+
+    A batch makes a bad import revertable: deleting its transactions lets the
+    same file re-import cleanly (the dedupe hash multiset no longer blocks it).
+    """
+
+    __tablename__ = "import_batches"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    #: ``"csv"`` for the CSV importer, ``"statement"`` for document bank rows.
+    source_kind: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="csv"
+    )
+    filename: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    account: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    #: Transaction source label (``"CSV Import"`` / ``"Statement Import"`` / custom).
+    source_label: Mapped[str] = mapped_column(String(40), nullable=False, default="CSV Import")
+    transaction_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    #: Set when the batch was reverted (its transactions deleted).
+    reverted_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
 
 

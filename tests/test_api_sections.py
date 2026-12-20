@@ -7,6 +7,7 @@ strings.
 
 from __future__ import annotations
 
+import calendar
 import os
 from datetime import date, timedelta
 from decimal import Decimal
@@ -30,7 +31,7 @@ os.environ["CONFIG_PATH"] = str(
 )
 
 from api import models  # noqa: E402,F401  (register ORM models)
-from api.database import Base, engine, init_db  # noqa: E402
+from api.database import Base, SessionLocal, engine, init_db  # noqa: E402
 from api.main import app  # noqa: E402
 from api.services.sections import _monthly_rate_from_annual  # noqa: E402
 
@@ -1597,3 +1598,608 @@ def test_monthly_rate_effective_matches_decimal_compounding() -> None:
 def test_monthly_rate_effective_rejects_base_below_negative_one() -> None:
     with pytest.raises(ValueError):
         _monthly_rate_from_annual(Decimal("-1.5"), "effective")
+
+
+# ---------------------------------------------------------------------------
+# Cash-flow calendar (GET /api/overall/cash-flow-calendar)
+# ---------------------------------------------------------------------------
+
+CALENDAR_URL = "/api/overall/cash-flow-calendar"
+
+
+def _future_day(offset_months: int = 1, day: int = 15) -> date:
+    """Future date used to anchor schedule fixtures inside the horizon.
+
+    Days above the target month's length clamp down (e.g. day 31 in a 30-day
+    month becomes the 30th) so fixtures never depend on the run date.
+    """
+    today = date.today()
+    index = today.year * 12 + (today.month - 1) + offset_months
+    year, month0 = divmod(index, 12)
+    month = month0 + 1
+    last = calendar.monthrange(year, month)[1]
+    return date(year, month, min(day, last))
+
+
+def _add_recurring_schedule(
+    client: TestClient,
+    *,
+    kind: str,
+    description: str,
+    category: str,
+    amount: str,
+    start_date: date,
+    cadence: str = "monthly",
+    duration_months: int = 0,
+) -> None:
+    response = client.post(
+        "/api/tracker/recurring",
+        json={
+            "kind": kind,
+            "description": description,
+            "category": category,
+            "amount": amount,
+            "start_date": start_date.isoformat(),
+            "duration_months": duration_months,
+            "cadence": cadence,
+        },
+    )
+    assert response.status_code == 201, response.text
+
+
+def test_cash_flow_calendar_requires_auth(client: TestClient) -> None:
+    response = client.get(CALENDAR_URL)
+    assert response.status_code == 401
+
+
+def test_cash_flow_calendar_empty_schedules(client: TestClient) -> None:
+    _login(client)
+    response = client.get(CALENDAR_URL)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["starting_cash"] == "0.00"
+    assert data["months"] == 6
+    assert data["entries"] == []
+    assert data["ending_balance"] == "0.00"
+    assert data["lowest_balance"] == "0.00"
+    assert data["lowest_balance_date"] is None
+    assert "starting cash $0.00" in data["assumptions"]
+    assert "no category baselines or surplus sweep" in data["assumptions"]
+
+
+def test_cash_flow_calendar_balance_sequence_with_starting_cash(
+    client: TestClient,
+) -> None:
+    _login(client)
+    updated = client.put(
+        "/api/overall/settings",
+        json={
+            "forecast_months": 12,
+            "savings_target_percent": "20.00",
+            "starting_cash": "1000.00",
+        },
+    )
+    assert updated.status_code == 200, updated.text
+
+    _add_recurring_schedule(
+        client,
+        kind="income",
+        description="Salary",
+        category="Salary",
+        amount="4000.00",
+        start_date=_future_day(1),
+    )
+    _add_recurring_schedule(
+        client,
+        kind="payment",
+        description="Mortgage",
+        category="Mortgage",
+        amount="1500.00",
+        start_date=_future_day(1),
+    )
+
+    response = client.get(CALENDAR_URL + "?months=3")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["months"] == 3
+    assert data["starting_cash"] == "1000.00"
+
+    entries = data["entries"]
+    # Income sorts before payment on the same date (kind, description).
+    # Each schedule starts in the first label month and repeats monthly, so
+    # a 3-month horizon holds one pair per month.
+    assert len(entries) == 6
+    assert entries[0]["kind"] == "income"
+    assert entries[0]["description"] == "Salary"
+    assert entries[0]["amount"] == "4000.00"
+    assert entries[0]["balance_after"] == "5000.00"
+    assert entries[1]["kind"] == "payment"
+    assert entries[1]["description"] == "Mortgage"
+    assert entries[1]["amount"] == "-1500.00"
+    assert entries[1]["balance_after"] == "3500.00"
+    # Months 2 and 3 repeat the same schedule; every balance_after equals
+    # starting cash plus the running cumulative delta.
+    balances = [entry["balance_after"] for entry in entries]
+    assert balances == [
+        "5000.00",
+        "3500.00",
+        "7500.00",
+        "6000.00",
+        "10000.00",
+        "8500.00",
+    ]
+    assert data["ending_balance"] == "8500.00"
+    # The low-water mark includes the starting point: every running balance
+    # (5000, 3500, 7500, ...) stays above the 1000.00 starting cash, so the
+    # lowest point is the starting point itself and no date applies.
+    assert data["lowest_balance"] == "1000.00"
+    assert data["lowest_balance_date"] is None
+
+
+def test_cash_flow_calendar_flags_negative_dip(
+    client: TestClient,
+) -> None:
+    _login(client)
+    _add_recurring_schedule(
+        client,
+        kind="payment",
+        description="Rent",
+        category="Housing",
+        amount="1800.00",
+        start_date=_future_day(1),
+    )
+
+    response = client.get(CALENDAR_URL + "?months=2")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["starting_cash"] == "0.00"
+    # Two monthly payments of 1800 with no income: the balance dips to -3600.
+    assert data["lowest_balance"] == "-3600.00"
+    assert data["ending_balance"] == "-3600.00"
+    assert data["lowest_balance_date"] == data["entries"][1]["date"]
+    assert all(
+        entry["amount"].startswith("-") for entry in data["entries"]
+    )
+
+
+def test_cash_flow_calendar_one_time_and_duration_cutoff(
+    client: TestClient,
+) -> None:
+    _login(client)
+    _add_recurring_schedule(
+        client,
+        kind="income",
+        description="Bonus",
+        category="Bonus",
+        amount="500.00",
+        start_date=_future_day(1),
+        cadence="one_time",
+    )
+    _add_recurring_schedule(
+        client,
+        kind="payment",
+        description="Loan",
+        category="Housing",
+        amount="250.00",
+        start_date=_future_day(1),
+        duration_months=2,
+    )
+
+    response = client.get(CALENDAR_URL + "?months=6")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    entries = data["entries"]
+    # The one-time bonus appears exactly once; the loan pays in months 0 and
+    # 1 only (duration cut-off measured from the schedule's own start).
+    assert [entry["description"] for entry in entries] == ["Bonus", "Loan", "Loan"]
+    assert data["ending_balance"] == "0.00"  # +500 −250 −250
+    assert data["lowest_balance"] == "0.00"
+    assert data["lowest_balance_date"] is None
+
+
+def test_cash_flow_calendar_quarterly_and_annual_cadences(
+    client: TestClient,
+) -> None:
+    _login(client)
+    _add_recurring_schedule(
+        client,
+        kind="payment",
+        description="Insurance",
+        category="Housing",
+        amount="300.00",
+        start_date=_future_day(1),
+        cadence="quarterly",
+    )
+    _add_recurring_schedule(
+        client,
+        kind="payment",
+        description="Property tax",
+        category="Housing",
+        amount="1200.00",
+        start_date=_future_day(1),
+        cadence="annual",
+    )
+
+    response = client.get(CALENDAR_URL + "?months=7")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    entries = data["entries"]
+    # Quarterly pays at offsets 0, 3, 6 -> 2027-01, 2027-04, 2027-07.
+    # Annual pays at offset 0 -> 2027-01. On the shared first date the
+    # descriptions sort alphabetically ("Insurance" before "Property tax").
+    assert [(entry["description"], entry["amount"]) for entry in entries] == [
+        ("Insurance", "-300.00"),
+        ("Property tax", "-1200.00"),
+        ("Insurance", "-300.00"),
+        ("Insurance", "-300.00"),
+    ]
+    assert data["ending_balance"] == "-2100.00"
+
+
+def test_cash_flow_calendar_month_bounds(client: TestClient) -> None:
+    _login(client)
+    for query in ("?months=0", "?months=121", "?months=-1"):
+        response = client.get(CALENDAR_URL + query)
+        assert response.status_code == 422, query
+    response = client.get(CALENDAR_URL + "?months=120")
+    assert response.status_code == 200, response.text
+    assert response.json()["months"] == 120
+
+
+def test_cash_flow_calendar_entry_day_is_clamped_to_month_length(
+    client: TestClient,
+) -> None:
+    _login(client)
+    # A schedule starting on the 31st must not blow up in February.
+    _add_recurring_schedule(
+        client,
+        kind="payment",
+        description="Card",
+        category="Food & Dining",
+        amount="50.00",
+        start_date=_future_day(1, 31),
+    )
+
+    response = client.get(CALENDAR_URL + "?months=6")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert len(data["entries"]) == 6
+    days = {int(entry["date"].split("-")[2]) for entry in data["entries"]}
+    assert days <= {31, 30, 29, 28}
+
+
+# ---------------------------------------------------------------------------
+# §11.8 — per-category budget targets
+# ---------------------------------------------------------------------------
+
+BUDGET_URL = "/api/payments/budget-status"
+SETTINGS_URL = "/api/payments/settings"
+
+
+def _set_budget_targets(client: TestClient, targets: dict) -> None:
+    """PUT the payments settings with the given budget targets."""
+    current = client.get(SETTINGS_URL)
+    assert current.status_code == 200, current.text
+    payload = current.json()
+    payload["budget_targets"] = targets
+    response = client.put(SETTINGS_URL, json=payload)
+    assert response.status_code == 200, response.text
+
+
+def test_budget_status_requires_auth(client: TestClient) -> None:
+    assert client.get(BUDGET_URL).status_code == 401
+
+
+def test_budget_status_empty_targets_no_rows(client: TestClient) -> None:
+    _login(client)
+    response = client.get(BUDGET_URL)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["rows"] == []
+    assert data["months"] == 3
+    assert data["total_target"] == "0.00"
+    assert data["total_actual"] == "0.00"
+
+
+def test_budget_settings_round_trip_and_defaults(client: TestClient) -> None:
+    _login(client)
+    current = client.get(SETTINGS_URL)
+    assert current.json()["budget_targets"] == {}
+
+    _set_budget_targets(client, {"Groceries": "600.00", "Rent": "1800.00"})
+    after = client.get(SETTINGS_URL)
+    assert after.json()["budget_targets"] == {
+        "Groceries": "600.00",
+        "Rent": "1800.00",
+    }
+
+    # A bad payload is rejected: negative value and empty key.
+    bad = client.put(
+        SETTINGS_URL,
+        json={
+            "forecast_months": 12,
+            "history_months": 6,
+            "monthly_inflation_percent": "0.00",
+            "recurring_monthly_payments": "0.00",
+            "budget_targets": {"Groceries": "-5.00"},
+        },
+    )
+    assert bad.status_code == 422, bad.text
+    empty_key = client.put(
+        SETTINGS_URL,
+        json={
+            "forecast_months": 12,
+            "history_months": 6,
+            "monthly_inflation_percent": "0.00",
+            "recurring_monthly_payments": "0.00",
+            "budget_targets": {"  ": "5.00"},
+        },
+    )
+    assert empty_key.status_code == 422, empty_key.text
+
+
+def test_budget_status_compares_targets_vs_actuals(client: TestClient) -> None:
+    _login(client)
+    # One Food & Dining payment of 900.00 five days ago: the trailing-3-month
+    # mean is 900/3 = 300.00 (inactive months count as zero).
+    past_date = (date.today() - timedelta(days=5)).isoformat()
+    response = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": f"{past_date}T12:00:00",
+            "description": "Groceries",
+            "amount": "-900.00",
+            "category": "Food & Dining",
+        },
+    )
+    assert response.status_code == 201, response.text
+
+    _set_budget_targets(client, {"Food & Dining": "400.00", "Housing": "1800.00"})
+    data = client.get(BUDGET_URL).json()
+    assert data["months"] == 3
+    rows = {row["category"]: row for row in data["rows"]}
+    groceries = rows["Food & Dining"]
+    assert groceries["target"] == "400.00"
+    assert groceries["actual"] == "300.00"
+    assert groceries["delta"] == "-100.00"
+    assert groceries["over"] is False
+    rent = rows["Housing"]
+    assert rent["actual"] == "0.00"
+    assert rent["delta"] == "-1800.00"
+    assert rent["over"] is False
+    assert data["total_target"] == "2200.00"
+    assert data["total_actual"] == "300.00"
+
+
+def test_budget_status_over_budget_and_ordering(client: TestClient) -> None:
+    _login(client)
+    past_date = (date.today() - timedelta(days=5)).isoformat()
+    for description, amount, category in (
+        ("Groceries", "-900.00", "Food & Dining"),
+        ("Rent", "-2000.00", "Housing"),
+    ):
+        response = client.post(
+            "/api/tracker/transactions",
+            json={
+                "date": f"{past_date}T12:00:00",
+                "description": description,
+                "amount": amount,
+                "category": category,
+            },
+        )
+        assert response.status_code == 201, response.text
+
+    _set_budget_targets(client, {"Food & Dining": "400.00", "Housing": "500.00"})
+    data = client.get(BUDGET_URL).json()
+    rows = data["rows"]
+    # Worst overrun first: Housing (actual 666.67 vs target 500.00 → delta
+    # +166.67) beats Food & Dining (actual 300.00 vs 400.00 → -100.00).
+    assert rows[0]["category"] == "Housing"
+    assert rows[0]["over"] is True
+    assert rows[0]["delta"] == "166.67"
+    assert rows[1]["category"] == "Food & Dining"
+    assert rows[1]["over"] is False
+
+
+def test_budget_status_months_bounds_and_auth(client: TestClient) -> None:
+    _login(client)
+    _set_budget_targets(client, {"Food & Dining": "400.00"})
+    assert client.get(BUDGET_URL + "?months=0").status_code == 422
+    assert client.get(BUDGET_URL + "?months=13").status_code == 422
+    one_month = client.get(BUDGET_URL + "?months=1")
+    assert one_month.status_code == 200, one_month.text
+    assert one_month.json()["months"] == 1
+
+
+# ---------------------------------------------------------------------------
+# §11.7 — alerts feed
+# ---------------------------------------------------------------------------
+
+ALERTS_URL = "/api/alerts"
+
+
+def _month_label(offset: int) -> str:
+    """``YYYY-MM`` offset from the current month (``_next_month_labels``)."""
+    today = date.today()
+    year, month = today.year, today.month
+    for _ in range(offset):
+        month += 1
+        if month > 12:
+            month = 1
+            year += 1
+    return f"{year:04d}-{month:02d}"
+
+
+def test_alerts_requires_auth(client: TestClient) -> None:
+    assert client.get(ALERTS_URL).status_code == 401
+
+
+def test_alerts_empty_feed(client: TestClient) -> None:
+    _login(client)
+    response = client.get(ALERTS_URL)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["as_of"] == date.today().isoformat()
+    assert data["alerts"] == []
+
+
+def test_alerts_bill_due_within_horizon(client: TestClient) -> None:
+    _login(client)
+    # A payment schedule starting this month is due within the 14-day
+    # default horizon whenever its day-of-month lands in the window; the
+    # far-future one never fires regardless of the horizon bound.
+    today = date.today()
+    _add_recurring_schedule(
+        client,
+        kind="payment",
+        description="Rent",
+        category="Housing",
+        amount="1500.00",
+        start_date=date(today.year, today.month, 1),
+        cadence="monthly",
+    )
+    _add_recurring_schedule(
+        client,
+        kind="payment",
+        description="Property tax",
+        category="Housing",
+        amount="900.00",
+        start_date=date(today.year + 1, today.month, 15),
+        cadence="annual",
+    )
+    response = client.get(ALERTS_URL + "?horizon_days=90")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    keys = {alert["key"] for alert in data["alerts"]}
+    assert any(key.startswith("bill:") for key in keys)
+    # The 13-months-out annual schedule is outside even the 90-day horizon.
+    bill_messages = [
+        alert["message"]
+        for alert in data["alerts"]
+        if alert["key"].startswith("bill:")
+    ]
+    assert all("Property tax" not in message for message in bill_messages)
+    rent_alert = next(
+        alert for alert in data["alerts"] if alert["message"].startswith("'Rent'")
+    )
+    assert rent_alert["severity"] == "warning"
+    assert rent_alert["due_date"] is not None
+
+
+def test_alerts_horizon_bounds(client: TestClient) -> None:
+    _login(client)
+    assert client.get(ALERTS_URL + "?horizon_days=0").status_code == 422
+    assert client.get(ALERTS_URL + "?horizon_days=91").status_code == 422
+
+
+def test_alerts_dip_when_projected_balance_negative(client: TestClient) -> None:
+    _login(client)
+    # A payment schedule with a large amount drives the §11.2 calendar's
+    # running balance below zero (starting cash defaults to 0.00), firing
+    # one dip alert per affected month.
+    today = date.today()
+    _add_recurring_schedule(
+        client,
+        kind="payment",
+        description="Big bill",
+        category="Debt Payments",
+        amount="500.00",
+        start_date=date(today.year, today.month, min(today.day, 28)),
+        cadence="monthly",
+    )
+    response = client.get(ALERTS_URL)
+    assert response.status_code == 200, response.text
+    dips = [
+        alert for alert in response.json()["alerts"]
+        if alert["key"].startswith("dip:")
+    ]
+    assert dips, response.text
+    assert all(dip["severity"] == "warning" for dip in dips)
+    assert all(dip["due_date"] is not None for dip in dips)
+
+
+def test_alerts_drift_over_threshold(client: TestClient) -> None:
+    _login(client)
+    # Income actual 4800.00 in the first future month vs a 4000.00 plan:
+    # a +20% mean error exceeds the 10% drift threshold.
+    first_snapshot_month = _month_label(1)
+    response = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": f"{first_snapshot_month}-05T12:00:00",
+            "description": "Salary",
+            "amount": "4800.00",
+            "category": "Salary",
+        },
+    )
+    assert response.status_code == 201, response.text
+    _add_recurring_schedule(
+        client,
+        kind="income",
+        description="Contract work",
+        category="Salary",
+        amount="4000.00",
+        start_date=date.fromisoformat(f"{first_snapshot_month}-01"),
+        duration_months=2,
+    )
+    capture = client.post("/api/calibration/capture", json={"sections": ["incomes"]})
+    assert capture.status_code == 200, capture.text
+    data = client.get(ALERTS_URL).json()
+    drift = [alert for alert in data["alerts"] if alert["key"] == "drift:incomes"]
+    assert drift, data
+    assert drift[0]["severity"] == "info"
+    assert "20" in drift[0]["message"]
+
+
+def test_alerts_ocr_low_confidence_document(client: TestClient) -> None:
+    _login(client)
+    with SessionLocal() as db:
+        db.add(
+            models.DocumentImport(
+                filename="scanned-w2.pdf",
+                source_sha256="a" * 64,
+                kind="w2",
+                status="committed",
+                warnings=(
+                    "OCR'd from a scanned PDF — verify the extracted text "
+                    "against the original.\n"
+                    "Low OCR confidence (page 1: 41.0%) — verify the "
+                    "extracted text."
+                ),
+            )
+        )
+        db.commit()
+    data = client.get(ALERTS_URL).json()
+    ocr = [alert for alert in data["alerts"] if alert["key"].startswith("ocr:")]
+    assert ocr, data
+    assert ocr[0]["severity"] == "info"
+    assert "scanned-w2.pdf" in ocr[0]["message"]
+
+
+def test_alerts_sorting_and_fail_safe(client: TestClient, monkeypatch) -> None:
+    _login(client)
+    today = date.today()
+    # A bill alert (warning) plus a failing dip source: the feed must stay
+    # 200 with only the surviving alerts, sorted severity-first.
+    _add_recurring_schedule(
+        client,
+        kind="payment",
+        description="Rent",
+        category="Housing",
+        amount="1500.00",
+        start_date=date(today.year, today.month, 1),
+        cadence="monthly",
+    )
+    monkeypatch.setattr(
+        "api.services.alerts.sections_service.overall_cash_flow_calendar",
+        lambda db, months=6: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+    response = client.get(ALERTS_URL)
+    assert response.status_code == 200, response.text
+    alerts = response.json()["alerts"]
+    assert alerts, response.text
+    assert all(alert["key"].startswith("bill:") for alert in alerts)
+    severities = [alert["severity"] for alert in alerts]
+    assert severities == sorted(
+        severities, key=lambda value: {"critical": 0, "warning": 1, "info": 2}[value]
+    )

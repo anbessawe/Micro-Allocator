@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { Field } from "@/components/forms/Field";
 import { BankImportCard } from "@/components/imports/BankImportCard";
+import { ImportHistoryCard } from "@/components/imports/ImportHistoryCard";
 import {
   DocumentUploadCard,
   TaxDocumentsHistoryCard,
@@ -61,6 +62,9 @@ export function IncomesSettingsTab() {
   // Bumping this remounts the W-2 history card, refreshing it after each
   // committed document upload (the upload card's onCommitted callback).
   const [documentsNonce, setDocumentsNonce] = useState(0);
+  // Bumping this remounts the import-history card, refreshing it after each
+  // CSV commit, bank-statement commit or batch revert.
+  const [importsNonce, setImportsNonce] = useState(0);
   const incomeCategories = (categories.data ?? []).filter(
     (category) => category.is_income,
   );
@@ -261,13 +265,21 @@ export function IncomesSettingsTab() {
         </CardContent>
       </Card>
 
-      <BankImportCard categories={categories.data ?? []} />
+      <BankImportCard
+        categories={categories.data ?? []}
+        onImported={() => setImportsNonce((value) => value + 1)}
+      />
+
+      <ImportHistoryCard key={importsNonce} />
 
       <DocumentUploadCard
         kind="bank_statement"
         title="Import bank statement (PDF or text)"
         description="Upload a bank statement PDF (or paste its text) to extract transactions, review the preview with suggested categories and duplicate flags, then commit them to the ledger."
-        onCommitted={() => setDocumentsNonce((value) => value + 1)}
+        onCommitted={() => {
+          setDocumentsNonce((value) => value + 1);
+          setImportsNonce((value) => value + 1);
+        }}
       />
 
       <DocumentUploadCard

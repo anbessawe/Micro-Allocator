@@ -2,6 +2,8 @@ import { useRef, useState, type ChangeEvent } from "react";
 import type { ColDef, ICellRendererParams } from "ag-grid-community";
 import {
   CalendarDays,
+  Eye,
+  EyeOff,
   FileText,
   Home,
   RefreshCw,
@@ -30,19 +32,21 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { api } from "@/lib/api";
 import {
   bankRows,
+  commitFieldsFor,
   describeCommit,
+  editableFieldsFor,
+  editableKeysFor,
   fileToBase64,
   kindLabel,
+  maskTin,
   MAX_DOCUMENT_TEXT_CHARS,
   MAX_UPLOAD_BYTES,
-  mortgageFieldRows,
   mortgageScheduleSeed,
   mortgageSummaryRows,
-  tax1099FieldRows,
-  w2FieldRows,
 } from "@/lib/documents";
 import type { BankRow } from "@/lib/documents";
 import { formatDateTime, formatPercent, safeErrorMessage } from "@/lib/format";
@@ -173,9 +177,51 @@ interface DocumentUploadCardProps {
 }
 
 /**
+ * §11.5b: mask a TIN/EIN with a reveal toggle. Display-only — the stored
+ * value is untouched; the toggle resets with the card's file state.
+ */
+function MaskedTin({
+  label,
+  value,
+  revealed,
+  onToggle,
+}: {
+  label: string;
+  value: string;
+  revealed: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <div className="flex items-center justify-end gap-1">
+      <span className="font-medium">{revealed ? value : maskTin(value)}</span>
+      <Button
+        type="button"
+        size="icon"
+        variant="ghost"
+        className="size-6"
+        aria-pressed={revealed}
+        aria-label={revealed ? `Hide ${label}` : `Reveal ${label}`}
+        onClick={onToggle}
+      >
+        {revealed ? (
+          <EyeOff className="size-3.5" />
+        ) : (
+          <Eye className="size-3.5" />
+        )}
+      </Button>
+    </div>
+  );
+}
+
+/**
  * Generic §8.2 document upload card: file → preview (warnings, duplicate
  * badge, field summary) → commit. Mirrors the BankImportCard states and
  * toasts; money is decimal strings end to end, formatted only at display.
+ *
+ * §11.5a: the preview's field list is an editable form — every scalar field
+ * (and the bank statement's account name) can be corrected before commit;
+ * the commit posts the edited ``fields`` object and the backend skips the
+ * LLM extraction for it.
  */
 export function DocumentUploadCard({
   title,
@@ -191,6 +237,10 @@ export function DocumentUploadCard({
   const [commitError, setCommitError] = useState<string | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [commitBusy, setCommitBusy] = useState(false);
+  /** §11.5a: the editable fields form state (raw strings, one per key). */
+  const [editedFields, setEditedFields] = useState<Record<string, string>>({});
+  /** §11.5b: whether the TIN/EIN row is revealed. */
+  const [tinRevealed, setTinRevealed] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const busy = previewBusy || commitBusy;
 
@@ -200,6 +250,8 @@ export function DocumentUploadCard({
     setFileError(null);
     setPreviewError(null);
     setCommitError(null);
+    setEditedFields({});
+    setTinRevealed(false);
     if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
@@ -213,6 +265,8 @@ export function DocumentUploadCard({
     setPreviewError(null);
     setCommitError(null);
     setPreview(null);
+    setEditedFields({});
+    setTinRevealed(false);
     try {
       setLoaded(await readDocumentFile(file));
     } catch (err) {
@@ -244,6 +298,8 @@ export function DocumentUploadCard({
         kind,
       });
       setPreview(result);
+      setEditedFields(editableFieldsFor(kind, result.fields));
+      setTinRevealed(false);
     } catch (err) {
       setPreviewError(safeErrorMessage(err));
       setPreview(null);
@@ -257,9 +313,18 @@ export function DocumentUploadCard({
     setCommitBusy(true);
     setCommitError(null);
     try {
+      const edited = commitFieldsFor(kind, editedFields);
+      if (edited === null) {
+        setCommitError(
+          "Fix the highlighted fields before committing — every value " +
+            "must be a number, a decimal, or empty.",
+        );
+        return;
+      }
       const result = await api.post<DocumentCommitResult>("/api/documents/commit", {
         ...previewBody(),
         kind,
+        fields: edited,
       });
       toast.success(describeCommit(kind, result));
       resetFileState();
@@ -271,14 +336,43 @@ export function DocumentUploadCard({
     }
   }
 
-  const fieldRows =
-    preview !== null && kind !== "bank_statement"
-      ? kind === "w2"
-        ? w2FieldRows(preview.fields)
-        : kind === "tax_1099"
-          ? tax1099FieldRows(preview.fields)
-          : mortgageFieldRows(preview.fields)
-      : [];
+  /** Label for one editable key, reusing the display-row labels where
+   * they exist so the form and the old read-only list never drift. */
+  const FIELD_LABELS: Record<string, string> = {
+    employer: "Employer",
+    ein: "EIN",
+    tax_year: "Tax year",
+    state: "State",
+    box1_wages: "Box 1 Wages",
+    box2_federal_withheld: "Box 2 Federal withheld",
+    box3_ss_wages: "Box 3 SS wages",
+    box4_ss_tax: "Box 4 SS tax",
+    box5_medicare_wages: "Box 5 Medicare wages",
+    box6_medicare_tax: "Box 6 Medicare tax",
+    box16_state_wages: "Box 16 State wages",
+    box17_state_tax: "State tax (Box 17)",
+    form: "Form",
+    payer: "Payer",
+    tin: "TIN",
+    interest_income: "Interest income",
+    federal_withheld: "Federal tax withheld",
+    ordinary_dividends: "Ordinary dividends",
+    qualified_dividends: "Qualified dividends",
+    lender: "Lender",
+    loan_number: "Loan number",
+    statement_date: "Statement date",
+    due_day: "Due day",
+    total_payment: "Total payment",
+    principal: "Principal",
+    interest: "Interest",
+    escrow: "Escrow",
+    remaining_balance: "Remaining balance",
+    interest_rate_percent: "Interest rate",
+    account: "Account",
+  };
+
+  const editInvalid =
+    preview !== null && commitFieldsFor(kind, editedFields) === null;
   const bankRowsList =
     preview !== null && kind === "bank_statement" ? bankRows(preview.fields) : [];
 
@@ -381,25 +475,84 @@ export function DocumentUploadCard({
             )}
 
             {kind === "bank_statement" ? (
-              <DataGrid<BankRow>
-                rowData={bankRowsList}
-                columnDefs={makeBankPreviewColumnDefs()}
-                height={320}
-                emptyMessage="No transaction rows were found in this statement."
-                getRowId={({ data: _row }, rowIndex) => String(rowIndex ?? 0)}
-              />
-            ) : (
-              <dl className="grid gap-x-6 gap-y-1.5 rounded-lg border bg-muted/30 p-3 text-sm sm:grid-cols-2">
-                {fieldRows.map((row) => (
-                  <div
-                    key={row.label}
-                    className="flex items-baseline justify-between gap-3"
-                  >
-                    <dt className="text-muted-foreground">{row.label}</dt>
-                    <dd className="text-right font-medium">{row.value}</dd>
+              <div className="space-y-3">
+                <div className="grid gap-x-6 gap-y-1.5 rounded-lg border bg-muted/30 p-3 text-sm sm:grid-cols-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <Label htmlFor="doc-account" className="text-muted-foreground">
+                      Account
+                    </Label>
+                    <Input
+                      id="doc-account"
+                      className="h-8 w-56 text-right"
+                      value={editedFields["account"] ?? ""}
+                      onChange={(event) =>
+                        setEditedFields((prev) => ({
+                          ...prev,
+                          account: event.target.value,
+                        }))
+                      }
+                    />
                   </div>
-                ))}
-              </dl>
+                </div>
+                <DataGrid<BankRow>
+                  rowData={bankRowsList}
+                  columnDefs={makeBankPreviewColumnDefs()}
+                  height={320}
+                  emptyMessage="No transaction rows were found in this statement."
+                  getRowId={({ data: _row }, rowIndex) => String(rowIndex ?? 0)}
+                />
+              </div>
+            ) : (
+              <form
+                className="grid gap-x-6 gap-y-2 rounded-lg border bg-muted/30 p-3 text-sm sm:grid-cols-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void handleCommit();
+                }}
+              >
+                {editableKeysFor(kind).map((key) => {
+                  const label = FIELD_LABELS[key] ?? key;
+                  const inputId = `doc-field-${kind}-${key}`;
+                  const isTin = key === "ein" || key === "tin";
+                  const value = editedFields[key] ?? "";
+                  return (
+                    <div key={key} className="flex items-center justify-between gap-3">
+                      <Label htmlFor={inputId} className="text-muted-foreground">
+                        {label}
+                      </Label>
+                      {isTin ? (
+                        <MaskedTin
+                          label={label}
+                          value={value}
+                          revealed={tinRevealed}
+                          onToggle={() => setTinRevealed((prev) => !prev)}
+                        />
+                      ) : (
+                        <Input
+                          id={inputId}
+                          className="h-8 w-56 text-right"
+                          inputMode={
+                            key === "statement_date" ? "numeric" : undefined
+                          }
+                          value={value}
+                          onChange={(event) =>
+                            setEditedFields((prev) => ({
+                              ...prev,
+                              [key]: event.target.value,
+                            }))
+                          }
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+                {editInvalid && (
+                  <p className="sm:col-span-2 text-xs text-destructive">
+                    One or more values are not valid — numbers and decimals
+                    only (e.g. 85000.00); empty clears the field.
+                  </p>
+                )}
+              </form>
             )}
 
             {commitError && (

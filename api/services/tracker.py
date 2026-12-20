@@ -6,9 +6,9 @@ import calendar
 import csv
 import io
 from collections import defaultdict
-from datetime import datetime, time, timezone
+from datetime import date, datetime, time, timezone
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -27,6 +27,14 @@ from api.schemas import (
 
 ZERO = Decimal("0.00")
 PCT = Decimal("0.01")
+CENT = Decimal("0.01")
+
+#: Defaults for the recurring-pattern suggestion endpoint (the router
+#: validates the request bounds: ``months`` 1..24, ``min_occurrences`` 2..12).
+RECURRING_SUGGESTION_DEFAULT_MONTHS = 6
+RECURRING_SUGGESTION_DEFAULT_MIN_OCCURRENCES = 3
+#: Hard cap on returned suggestions, most frequent patterns first.
+RECURRING_SUGGESTION_MAX_SUGGESTIONS = 20
 
 
 def _normalize_dt(value: datetime) -> datetime:
@@ -390,3 +398,158 @@ def delete_recurring_entry(db: Session, entry_id: int) -> bool:
     db.delete(entry)
     db.commit()
     return True
+
+
+# ---------------------------------------------------------------------------
+# Recurring-pattern detection (transaction history -> schedule suggestions)
+# ---------------------------------------------------------------------------
+
+
+def _month_key(value: datetime) -> int:
+    """Calendar month ordinal (``year * 12 + month - 1``) for frequency math."""
+    return value.year * 12 + value.month - 1
+
+
+def _month_key_to_date(index: int) -> date:
+    """First-of-month :class:`date` for a :func:`_month_key` ordinal."""
+    year, month0 = divmod(index, 12)
+    return date(year, month0 + 1, 1)
+
+
+def _normalize_description(value: str) -> str:
+    """Lowercase, strip and collapse internal whitespace of a description."""
+    return " ".join(value.strip().lower().split())
+
+
+def _most_common(values: List[str]) -> str:
+    """Most frequent value; ties break alphabetically (deterministic)."""
+    counts: Dict[str, int] = {}
+    for value in values:
+        counts[value] = counts.get(value, 0) + 1
+    return max(counts.items(), key=lambda pair: (pair[1], pair[0]))[0]
+
+
+def _median_money(values: List[Decimal]) -> Decimal:
+    """Median of the values, quantized to cents with ROUND_HALF_UP."""
+    ordered = sorted(values)
+    count = len(ordered)
+    middle = count // 2
+    if count % 2:
+        result = ordered[middle]
+    else:
+        result = (ordered[middle - 1] + ordered[middle]) / Decimal("2")
+    return result.quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def suggest_recurring_entries(
+    db: Session,
+    *,
+    months: int = RECURRING_SUGGESTION_DEFAULT_MONTHS,
+    min_occurrences: int = RECURRING_SUGGESTION_DEFAULT_MIN_OCCURRENCES,
+    kind: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Detect repeating monthly transaction patterns and return suggested
+    recurring-schedule payloads, most frequent first (capped at
+    ``RECURRING_SUGGESTION_MAX_SUGGESTIONS``).
+
+    Deterministic and Decimal-only. The anchor is the latest stored
+    transaction date (so results stay stable and testable without freezing
+    wall-clock time); the window is ``months`` calendar months back through
+    the anchor. Child-support rows are excluded. Groups are keyed by
+    (normalized description, category, amount sign); a group qualifies when
+    it spans at least ``min_occurrences`` consecutive distinct calendar
+    months with exactly one transaction per month (ambiguous groups with two
+    or more rows in one month are dropped deterministically), and every
+    amount sits within ``max(10% of the median, 1.00)`` of the median
+    absolute amount (median quantized to cents, ROUND_HALF_UP).
+    ``start_date`` is the most recent occurrence date. ``existing`` is true
+    when a matching schedule already exists (same kind, same normalized
+    description, equal amount); those are still returned so the UI can show
+    an "Already scheduled" badge. Only ``monthly`` cadence is detected in v1.
+    """
+    latest = db.scalars(
+        select(Transaction.date).order_by(Transaction.date.desc())
+    ).first()
+    if latest is None:
+        return []
+    window_start = datetime.combine(
+        _month_key_to_date(_month_key(latest) - months), time.min
+    )
+    rows = list(
+        db.scalars(
+            select(Transaction)
+            .where(Transaction.date >= window_start)
+            .where(Transaction.date <= latest)
+            .order_by(Transaction.date, Transaction.id)
+        ).all()
+    )
+
+    groups: Dict[Tuple[str, str, bool], List[Transaction]] = {}
+    for transaction in rows:
+        if transaction.is_child_support:
+            continue
+        amount = parse_decimal(transaction.amount, field="amount")
+        if amount == ZERO:
+            continue
+        normalized = _normalize_description(transaction.description)
+        if not normalized:
+            continue
+        key = (normalized, transaction.category.strip(), amount > ZERO)
+        groups.setdefault(key, []).append(transaction)
+
+    suggestions: List[Dict[str, Any]] = []
+    for (normalized, _category, is_income), transactions in groups.items():
+        by_month: Dict[int, List[Transaction]] = {}
+        for transaction in transactions:
+            by_month.setdefault(_month_key(transaction.date), []).append(transaction)
+        months_index = sorted(by_month)
+        if len(months_index) < min_occurrences:
+            continue
+        if any(len(by_month[index]) != 1 for index in months_index):
+            continue
+        consecutive = all(
+            months_index[index + 1] - months_index[index] == 1
+            for index in range(len(months_index) - 1)
+        )
+        if not consecutive:
+            continue
+        amounts = [
+            abs(parse_decimal(by_month[index][0].amount, field="amount"))
+            for index in months_index
+        ]
+        median = _median_money(amounts)
+        tolerance = max(median * Decimal("0.10"), Decimal("1.00"))
+        if any(abs(value - median) > tolerance for value in amounts):
+            continue
+        suggested_kind = "income" if is_income else "payment"
+        if kind is not None and suggested_kind != kind:
+            continue
+        occurrences = [by_month[index][0] for index in months_index]
+        description = _most_common([row.description.strip() for row in occurrences])
+        category = _most_common([row.category.strip() for row in occurrences])
+        existing = any(
+            entry.kind == suggested_kind
+            and _normalize_description(entry.description) == normalized
+            and parse_decimal(entry.amount, field="amount") == median
+            for entry in db.scalars(select(RecurringEntry)).all()
+        )
+        latest_occurrence = max(occurrences, key=lambda row: row.date)
+        suggestions.append(
+            {
+                "kind": suggested_kind,
+                "description": description,
+                "category": category,
+                "amount": median,
+                "start_date": latest_occurrence.date.date(),
+                "cadence": "monthly",
+                "occurrence_count": len(occurrences),
+                "months_covered": len(months_index),
+                "existing": existing,
+            }
+        )
+
+    suggestions.sort(
+        key=lambda item: (-int(item["occurrence_count"]), str(item["description"]))
+    )
+    return suggestions[:RECURRING_SUGGESTION_MAX_SUGGESTIONS]
