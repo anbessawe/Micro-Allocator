@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from api.auth import require_user
 from api.database import get_db
 from api.schemas import (
+    CategoryCreate,
     CategoryResponse,
     MonthlyReportResponse,
     RecurringEntryCreate,
@@ -32,6 +33,34 @@ def get_categories(
     db: Session = Depends(get_db), _user: str = Depends(require_user)
 ) -> List[CategoryResponse]:
     return tracker_service.list_categories(db)
+
+
+@router.post(
+    "/categories",
+    response_model=CategoryResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_category(
+    payload: CategoryCreate,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> CategoryResponse:
+    """Create a new category (the import mapping panel's "create" action).
+
+    409 when the name collides with an existing category under the
+    trimmed/collapsed/lowercased equality; 400 on a blank name.
+    """
+    try:
+        category = tracker_service.create_category(db, payload)
+    except tracker_service.CategoryConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return CategoryResponse.model_validate(category)
 
 
 @router.get("/transactions", response_model=List[TransactionResponse])

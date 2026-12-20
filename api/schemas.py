@@ -208,6 +208,19 @@ class CategoryResponse(BaseModel):
     parent_category: Optional[str] = None
 
 
+class CategoryCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=200)
+    is_income: bool = False
+
+    @field_validator("name", "description")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+
 class TransactionCreate(BaseModel):
     date: datetime
     description: str = Field(min_length=1, max_length=300)
@@ -330,7 +343,11 @@ class ImportPreviewRow(BaseModel):
     description: str
     amount: str
     category: Optional[str] = None
-    category_source: Literal["bank", "rule", "fallback"]
+    category_source: Literal["bank", "mapped", "new", "rule", "fallback"]
+    #: The bank statement's own category label (trimmed) when the CSV mapped
+    #: a category column and the cell was non-empty; ``None`` otherwise. The
+    #: UI groups "new" rows by this value to offer create/map decisions.
+    bank_category: Optional[str] = None
     duplicate: bool
     errors: List[str]
 
@@ -344,6 +361,9 @@ class ImportPreviewResponse(BaseModel):
     valid_rows: int
     duplicate_rows: int
     invalid_rows: int
+    #: Clean (non-error, non-duplicate) rows whose category is a *proposed
+    #: new* one; these need a create-or-map decision before committing.
+    new_category_rows: int = 0
 
 
 class ImportCommitRow(BaseModel):
@@ -416,6 +436,32 @@ class ImportBatchRevertResponse(BaseModel):
     batch_id: int
     #: Number of transactions deleted by the revert.
     reverted: int
+
+
+class BankCategoryAlias(BaseModel):
+    """One persisted bank-label → app-category mapping (KVState-backed)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str
+    bank_category: str
+    category: str
+
+
+class BankCategoryAliasCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bank_category: str = Field(min_length=1, max_length=120)
+    category: str = Field(min_length=1, max_length=80)
+
+    @field_validator("bank_category", "category")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+
+class ImportAliasesResponse(BaseModel):
+    aliases: List[BankCategoryAlias]
 
 
 class MerchantRuleCreate(BaseModel):

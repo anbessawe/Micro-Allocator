@@ -20,6 +20,7 @@ from api.models import (
     Transaction,
 )
 from api.schemas import (
+    CategoryCreate,
     RecurringEntryCreate,
     RecurringEntryUpdate,
     TransactionCreate,
@@ -35,6 +36,54 @@ RECURRING_SUGGESTION_DEFAULT_MONTHS = 6
 RECURRING_SUGGESTION_DEFAULT_MIN_OCCURRENCES = 3
 #: Hard cap on returned suggestions, most frequent patterns first.
 RECURRING_SUGGESTION_MAX_SUGGESTIONS = 20
+
+
+class CategoryConflictError(ValueError):
+    """Raised when a category name collides with an existing one.
+
+    The collision check trims, collapses internal whitespace and
+    lowercases both sides, so ``"  food   &  dining "`` conflicts with
+    ``"Food & Dining"``.
+    """
+
+
+def _collapse_whitespace(value: str) -> str:
+    """Collapse internal whitespace runs to single spaces and strip ends."""
+    return " ".join(value.strip().split())
+
+
+def _category_name_key(name: str) -> str:
+    """Trim/collapse/lowercase a category name for duplicate detection."""
+    return _collapse_whitespace(name).lower()
+
+
+def create_category(db: Session, payload: CategoryCreate) -> FinancialCategory:
+    """Create a new financial category (used by the import mapping panel).
+
+    The name is trimmed with collapsed internal whitespace; a blank name is
+    a ``ValueError``. A duplicate against an existing category under the
+    trimmed/collapsed/lowercased equality raises ``CategoryConflictError``
+    (mapped to 409 by the router). Otherwise the category is inserted and
+    flushed (the caller's transaction commits).
+    """
+    name = _collapse_whitespace(payload.name)
+    if not name:
+        raise ValueError("Category name must not be empty")
+    name_key = _category_name_key(name)
+    for existing in db.scalars(select(FinancialCategory)).all():
+        if _category_name_key(existing.name) == name_key:
+            raise CategoryConflictError(
+                f"A category named '{existing.name}' already exists"
+            )
+    category = FinancialCategory(
+        name=name,
+        description=payload.description.strip(),
+        is_income=bool(payload.is_income),
+    )
+    db.add(category)
+    db.commit()
+    db.refresh(category)
+    return category
 
 
 def _normalize_dt(value: datetime) -> datetime:

@@ -10,6 +10,9 @@ from sqlalchemy.orm import Session
 from api.auth import require_user
 from api.database import get_db
 from api.schemas import (
+    BankCategoryAlias,
+    BankCategoryAliasCreate,
+    ImportAliasesResponse,
     ImportBatchRevertResponse,
     ImportBatchResponse,
     ImportCommitRequest,
@@ -27,6 +30,12 @@ router = APIRouter(prefix="/api/imports", tags=["imports"])
 
 def _bad_request(exc: ValueError) -> HTTPException:
     return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+
+def _aliases_response(entries: List[dict]) -> ImportAliasesResponse:
+    return ImportAliasesResponse(
+        aliases=[BankCategoryAlias.model_validate(entry) for entry in entries]
+    )
 
 
 @router.post("/preview", response_model=ImportPreviewResponse)
@@ -155,5 +164,48 @@ def delete_rule(
     if not imports_service.delete_rule(db, rule_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Merchant rule not found"
+        )
+    return {"deleted": True}
+
+
+@router.get("/aliases", response_model=ImportAliasesResponse)
+def list_aliases(
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> ImportAliasesResponse:
+    """Persisted bank-category mappings, sorted by bank category."""
+    return _aliases_response(imports_service.list_category_aliases(db))
+
+
+@router.post("/aliases", response_model=ImportAliasesResponse)
+def create_alias(
+    payload: BankCategoryAliasCreate,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> ImportAliasesResponse:
+    """Upsert one bank-label → category alias and return the full list.
+
+    400 when either side is blank or the target category does not exist.
+    """
+    try:
+        entries = imports_service.set_category_alias(
+            db, payload.bank_category, payload.category
+        )
+    except ValueError as exc:
+        raise _bad_request(exc) from exc
+    return _aliases_response(entries)
+
+
+@router.delete("/aliases/{key}")
+def delete_alias(
+    key: str,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> dict:
+    """Remove one alias by key; 404 when the alias is missing."""
+    if not imports_service.delete_category_alias(db, key):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Bank category alias not found",
         )
     return {"deleted": True}

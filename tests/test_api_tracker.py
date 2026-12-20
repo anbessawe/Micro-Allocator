@@ -515,3 +515,84 @@ def test_recurring_suggestions_tolerates_minor_amount_spread(
     assert len(suggestions) == 1
     assert suggestions[0]["amount"] == "100.00"
     assert suggestions[0]["occurrence_count"] == 5
+
+
+# ---------------------------------------------------------------------------
+# Category creation (§12.1 — the import mapping panel's "create" action)
+# ---------------------------------------------------------------------------
+
+
+def test_create_category_requires_auth(client: TestClient) -> None:
+    response = client.post(
+        "/api/tracker/categories",
+        json={
+            "name": "Merchandise",
+            "description": "Retail purchases",
+            "is_income": False,
+        },
+    )
+    assert response.status_code == 401
+
+
+def test_create_category_inserts_the_new_category(client: TestClient) -> None:
+    _login(client)
+    created = client.post(
+        "/api/tracker/categories",
+        json={
+            "name": "  Merchandise   Purchases ",
+            "description": "  Retail purchases  ",
+            "is_income": False,
+        },
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    # The name is trimmed with internal whitespace collapsed.
+    assert body["name"] == "Merchandise Purchases"
+    assert body["description"] == "Retail purchases"
+    assert body["is_income"] is False
+    assert body["id"] is not None
+
+    listed = client.get("/api/tracker/categories").json()
+    assert any(row["name"] == "Merchandise Purchases" for row in listed)
+
+
+def test_create_category_blank_name_is_a_bad_request(client: TestClient) -> None:
+    _login(client)
+    response = client.post("/api/tracker/categories", json={"name": "   "})
+    assert response.status_code == 400, response.text
+    assert "empty" in response.json()["detail"].lower()
+
+    response = client.post("/api/tracker/categories", json={"name": "\t\n "})
+    assert response.status_code == 400, response.text
+
+
+def test_create_category_normalized_duplicate_conflicts(client: TestClient) -> None:
+    _login(client)
+    # The duplicate check trims, collapses whitespace and lowercases both
+    # sides, so this collides with the seeded "Food & Dining".
+    response = client.post(
+        "/api/tracker/categories",
+        json={"name": "  food    &  DINING ", "is_income": False},
+    )
+    assert response.status_code == 409, response.text
+    assert "already exists" in response.json()["detail"]
+
+    # Nothing was written by the rejected attempt.
+    listed = client.get("/api/tracker/categories").json()
+    assert sum(1 for row in listed if row["name"] == "Food & Dining") == 1
+
+
+def test_create_category_accepts_a_payment_and_an_income(client: TestClient) -> None:
+    _login(client)
+    payment = client.post(
+        "/api/tracker/categories",
+        json={"name": "Merchandise", "is_income": False},
+    )
+    assert payment.status_code == 201, payment.text
+    assert payment.json()["is_income"] is False
+    income = client.post(
+        "/api/tracker/categories",
+        json={"name": "Payment/Credit", "is_income": True},
+    )
+    assert income.status_code == 201, income.text
+    assert income.json()["is_income"] is True

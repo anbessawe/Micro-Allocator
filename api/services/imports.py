@@ -10,18 +10,19 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import json
 import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Dict, List, Literal, Optional, Sequence, Tuple
+from typing import Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
-from api.models import FinancialCategory, ImportBatch, MerchantRule, Transaction
+from api.models import FinancialCategory, ImportBatch, KVState, MerchantRule, Transaction
 from api.schemas import (
     MAX_IMPORT_ROWS,
     ImportCommitRequest,
@@ -51,6 +52,21 @@ _DATE_FORMATS: Tuple[str, ...] = (
     "%m-%d-%Y",
 )
 _HASH_WHITESPACE = re.compile(r"\s+")
+_NON_ALNUM = re.compile(r"[^a-z0-9]+")
+
+#: Stopwords dropped during category-label normalization so "Payments and
+#: Credits" and "Payment/Credit" normalize identically.
+CATEGORY_STOPWORDS = frozenset({"and", "the", "of", "a", "an"})
+
+#: KVState key holding the bank-category alias map: a JSON object mapping
+#: alias keys (``category_alias_key`` slugs) to
+#: ``{"bank_category": ..., "category": ...}`` records. No migration — the
+#: same table the section settings persist through.
+ALIASES_KEY = "bank_category_aliases"
+
+#: ``FinancialCategory.name`` is capped at 80 characters; proposed new
+#: category names are truncated to this limit.
+CATEGORY_NAME_MAX_LENGTH = 80
 
 
 class RuleConflictError(ValueError):
@@ -285,9 +301,201 @@ def _supplied_value(supplied: Optional[ImportMapping], field: str) -> Optional[s
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+def normalize_category_label(value: str) -> str:
+    """Normalize a bank/app category label into a comparison token string.
+
+    Lowercase → every non-alphanumeric run becomes one space → drop the
+    stopwords ``{and, the, of, a, an}`` → collapse/strip spaces. Pure and
+    deterministic: ``"Food & Dining"`` and ``"food dining"`` both normalize
+    to ``"food dining"``.
+    """
+    lowered = value.lower()
+    tokens = [token for token in _NON_ALNUM.sub(" ", lowered).split() if token]
+    kept = [token for token in tokens if token not in CATEGORY_STOPWORDS]
+    return " ".join(kept)
+
+
+def squash_label(value: str) -> str:
+    """Join the normalized tokens of a label with no spaces.
+
+    Lets squashed equality catch ``"Health Care" == "Healthcare"``.
+    """
+    return "".join(normalize_category_label(value).split())
+
+
+def category_alias_key(value: str) -> str:
+    """Deterministic alias slug: normalized tokens joined with ``"-"``.
+
+    ``"Payment/Credit"`` becomes ``"payment-credit"``. The same label always
+    produces the same key, so the alias store upserts by this slug.
+    """
+    return "-".join(normalize_category_label(value).split())
+
+
+def _read_alias_map(db: Session) -> Dict[str, Dict[str, str]]:
+    """Raw alias map from KVState; any storage problem degrades to ``{}``."""
+    row = db.get(KVState, ALIASES_KEY)
+    if row is None or not row.value:
+        return {}
+    try:
+        raw = json.loads(row.value)
+    except ValueError:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return raw
+
+
+def list_category_aliases(db: Session) -> List[Dict[str, str]]:
+    """Persisted bank-category aliases, sorted by bank category.
+
+    Entries whose target category no longer exists, or malformed rows
+    (missing/blank fields, non-string values), are dropped fail-safe.
+    """
+    try:
+        raw_map = _read_alias_map(db)
+    except Exception:
+        return []
+    categories = _category_map(db)
+    entries: List[Dict[str, str]] = []
+    for key, record in raw_map.items():
+        if not isinstance(key, str) or not isinstance(record, dict):
+            continue
+        bank_category = record.get("bank_category")
+        category = record.get("category")
+        if not isinstance(bank_category, str) or not isinstance(category, str):
+            continue
+        bank_category = bank_category.strip()
+        category = category.strip()
+        if not bank_category or not category:
+            continue
+        if category not in categories:
+            continue
+        entries.append({"key": key, "bank_category": bank_category, "category": category})
+    entries.sort(key=lambda entry: (entry["bank_category"], entry["key"]))
+    return entries
+
+
+def get_category_aliases(db: Session) -> Dict[str, str]:
+    """Alias key → app category name (the resolution step-1 lookup table)."""
+    return {entry["key"]: entry["category"] for entry in list_category_aliases(db)}
+
+
+def set_category_alias(db: Session, bank_category: str, category: str) -> List[Dict[str, str]]:
+    """Upsert one alias (by alias key) and return the full alias list.
+
+    ``ValueError`` when either side is blank or the target category does not
+    exist. Writes the KVState JSON blob (creating it when missing).
+    """
+    bank = bank_category.strip()
+    target = category.strip()
+    if not bank:
+        raise ValueError("Bank category must not be blank")
+    if not target:
+        raise ValueError("Category must not be blank")
+    if _category_map(db).get(target) is None:
+        raise ValueError(f"Unknown category: {target}")
+    key = category_alias_key(bank)
+    raw_map = _read_alias_map(db)
+    raw_map[key] = {"bank_category": bank, "category": target}
+    row = db.get(KVState, ALIASES_KEY)
+    serialized = json.dumps(raw_map, sort_keys=True)
+    if row is None:
+        db.add(KVState(key=ALIASES_KEY, value=serialized))
+    else:
+        row.value = serialized
+    db.commit()
+    return list_category_aliases(db)
+
+
+def delete_category_alias(db: Session, key: str) -> bool:
+    """Remove one alias by key; ``False`` when it is missing."""
+    raw_map = _read_alias_map(db)
+    if key not in raw_map:
+        return False
+    del raw_map[key]
+    row = db.get(KVState, ALIASES_KEY)
+    if row is None:
+        return False
+    row.value = json.dumps(raw_map, sort_keys=True)
+    db.commit()
+    return True
+
+
 def _category_map(db: Session) -> Dict[str, bool]:
     rows = db.scalars(select(FinancialCategory)).all()
     return {row.name: bool(row.is_income) for row in rows}
+
+
+def resolve_bank_category(
+    bank_category: str,
+    categories: Mapping[str, bool],
+    aliases: Mapping[str, str],
+    row_is_income: bool,
+) -> Tuple[str, Literal["bank", "mapped", "new"]]:
+    """Resolve a bank-provided category label to an app category (§12.1).
+
+    Deterministic, pure and AI-free. Resolution order (the spec table):
+
+    1. A stored alias for the label's alias key whose target still exists
+       **and** is sign-compatible with the row's amount.
+    1b. An alias whose target is missing or sign-incompatible is ignored.
+    2. Normalized equality with a sign-compatible app category → ``"bank"``;
+       squashed equality (``"Health Care" == "Healthcare"``) → ``"mapped"``
+       (the dry-run table's source for the squashed-equality case).
+    3. Token-subset close match (either direction) among sign-compatible
+       categories — fewest extra tokens, then alphabetical app name →
+       ``"mapped"``.
+    5. Otherwise propose a **new** category named after the bank label
+       (whitespace-collapsed, truncated to the 80-char name limit) →
+       ``"new"`` (step 4, the merchant rule, is applied by the caller
+       before this proposal).
+    """
+    def compatible(name: str) -> bool:
+        return categories.get(name) == row_is_income
+
+    # Step 1 / 1b: alias lookup; an incompatible or dangling alias is ignored.
+    alias_key = category_alias_key(bank_category)
+    alias_target = aliases.get(alias_key)
+    if alias_target is not None and alias_target in categories and compatible(
+        alias_target
+    ):
+        return alias_target, "mapped"
+
+    # Step 2: normalized equality catches "other" == "Other" → "bank".
+    normalized = normalize_category_label(bank_category)
+    if normalized:
+        for name in sorted(categories):
+            if compatible(name) and normalize_category_label(name) == normalized:
+                return name, "bank"
+    # Squashed equality catches "Health Care" == "Healthcare" → "mapped".
+    squashed = squash_label(bank_category)
+    if squashed:
+        for name in sorted(categories):
+            if compatible(name) and squash_label(name) == squashed:
+                return name, "mapped"
+
+    # Step 3: token-subset close match (either direction) among the
+    # compatible categories; fewest extra tokens wins, ties alphabetical.
+    bank_tokens = set(normalized.split()) if normalized else set()
+    best: Optional[Tuple[int, str, str]] = None
+    for name in sorted(categories):
+        if not compatible(name) or not bank_tokens:
+            continue
+        name_tokens = set(normalize_category_label(name).split())
+        if not name_tokens:
+            continue
+        extra = len(name_tokens - bank_tokens)
+        if bank_tokens <= name_tokens or name_tokens <= bank_tokens:
+            candidate = (extra, name, name)
+            if best is None or candidate[:2] < best[:2]:
+                best = candidate
+    if best is not None:
+        return best[1], "mapped"
+
+    # Step 5: propose a new category named after the bank label.
+    proposed = _collapse(bank_category)[:CATEGORY_NAME_MAX_LENGTH]
+    return proposed, "new"
 
 
 def _suggest_category(
@@ -297,15 +505,27 @@ def _suggest_category(
     bank_category: str,
     amount: Decimal,
     rules: Optional[Sequence[MerchantRule]] = None,
-) -> Tuple[Optional[str], Literal["bank", "rule", "fallback"]]:
-    """Suggest a category for a row: bank category, merchant rule, fallback.
+    aliases: Optional[Dict[str, str]] = None,
+) -> Tuple[Optional[str], Literal["bank", "mapped", "new", "rule", "fallback"]]:
+    """Suggest a category for a row: bank mapping, merchant rule, fallback.
 
-    ``rules`` may be a pre-loaded sequence of merchant rules (callers looping
-    over many rows pass one shared list to avoid a per-row query). When
-    ``None``, the rules are loaded from the database here.
+    Applies the §12.1 resolution table with ``row_is_income = amount > 0``.
+    ``rules`` / ``aliases`` may be pre-loaded (callers looping over many rows
+    pass one shared map to avoid a per-row query); when ``None`` each is
+    loaded from the database here. An empty ``bank_category`` keeps the
+    unchanged behaviour (merchant rule → sign fallback).
     """
-    if bank_category and bank_category in categories:
-        return bank_category, "bank"
+    row_is_income = amount > ZERO
+    proposed: Optional[str] = None
+    loaded_aliases: Dict[str, str] = (
+        get_category_aliases(db) if aliases is None else aliases
+    )
+    if bank_category:
+        proposed, source = resolve_bank_category(
+            bank_category, categories, loaded_aliases, row_is_income
+        )
+        if source != "new":
+            return proposed, source
     lowered = description.lower()
     loaded_rules: Sequence[MerchantRule] = (
         list(db.scalars(select(MerchantRule)).all()) if rules is None else rules
@@ -315,12 +535,14 @@ def _suggest_category(
     for rule in matched:
         if rule.category in categories:
             return rule.category, "rule"
-    fallback_name = "Other Income" if amount > ZERO else "Other Expenses"
+    if bank_category:
+        # Step 5: the rule did not match; propose the bank label's category.
+        return proposed, "new" if proposed is not None else None
+    fallback_name = "Other Income" if row_is_income else "Other Expenses"
     if fallback_name in categories:
         return fallback_name, "fallback"
-    is_income = amount > ZERO
     for name in sorted(categories):
-        if categories[name] == is_income:
+        if categories[name] == row_is_income:
             return name, "fallback"
     return None, "fallback"
 
@@ -402,7 +624,8 @@ class _PreviewDraft:
     description: str
     amount: str
     category: Optional[str]
-    category_source: Literal["bank", "rule", "fallback"]
+    category_source: Literal["bank", "mapped", "new", "rule", "fallback"]
+    bank_category: Optional[str]
     row_hash: Optional[str]
     errors: List[str] = field(default_factory=list)
     duplicate: bool = False
@@ -419,6 +642,12 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
     # Load merchant rules once so the per-row suggestion does not re-query
     # them for every CSV row.
     rules = list(db.scalars(select(MerchantRule)).all())
+    # Bank-category aliases follow the same once-per-preview pattern; a bad
+    # alias blob degrades to no aliases instead of failing the preview.
+    try:
+        aliases = get_category_aliases(db)
+    except Exception:
+        aliases = {}
 
     for line_number, values in raw_rows:
         errors: List[str] = []
@@ -430,7 +659,10 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
             errors.append("Missing description")
         amount = _row_amount(values, mapping, errors)
         category: Optional[str] = None
-        category_source: Literal["bank", "rule", "fallback"] = "fallback"
+        category_source: Literal["bank", "mapped", "new", "rule", "fallback"] = (
+            "fallback"
+        )
+        row_bank_category: Optional[str] = None
         row_hash: Optional[str] = None
         if day is not None and amount is not None and description:
             bank_category = (
@@ -438,8 +670,15 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
                 if mapping["category"]
                 else ""
             )
+            row_bank_category = bank_category or None
             category, category_source = _suggest_category(
-                db, categories, description, bank_category, amount, rules=rules
+                db,
+                categories,
+                description,
+                bank_category,
+                amount,
+                rules=rules,
+                aliases=aliases,
             )
             row_hash = import_hash(payload.account, day, amount, description)
             hashes.append(row_hash)
@@ -453,6 +692,7 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
                 amount=format(amount, "f") if amount is not None else "",
                 category=category,
                 category_source=category_source,
+                bank_category=row_bank_category,
                 row_hash=row_hash,
                 errors=errors,
             )
@@ -473,6 +713,7 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
                 amount=draft.amount,
                 category=draft.category,
                 category_source=draft.category_source,
+                bank_category=draft.bank_category,
                 duplicate=draft.duplicate,
                 errors=draft.errors,
             )
@@ -481,13 +722,18 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
     invalid_count = sum(1 for row in rows if row.errors)
     duplicate_count = sum(1 for row in rows if not row.errors and row.duplicate)
     ready_count = sum(1 for row in rows if not row.errors and not row.duplicate)
-    fallback_count = sum(
-        1
-        for row in rows
-        if not row.errors
-        and not row.duplicate
-        and row.category_source == "fallback"
-    )
+    fallback_count = 0
+    new_category_count = 0
+    proposed_names: set[str] = set()
+    for row in rows:
+        if row.errors or row.duplicate:
+            continue
+        if row.category_source == "fallback":
+            fallback_count += 1
+        elif row.category_source == "new":
+            new_category_count += 1
+            if row.category is not None:
+                proposed_names.add(row.category)
     if invalid_count:
         warnings.append(
             f"{invalid_count} row(s) could not be parsed and will be skipped."
@@ -496,6 +742,15 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
         warnings.append(
             f"{duplicate_count} row(s) match transactions already recorded and "
             "will be skipped."
+        )
+    if new_category_count:
+        shown_names = sorted(proposed_names)[:3]
+        shown = ", ".join(shown_names)
+        if len(proposed_names) > 3:
+            shown += ", …"
+        warnings.append(
+            f"{new_category_count} row(s) use a new bank category ({shown}) — "
+            "create the category or map it to an existing one before importing."
         )
     if fallback_count:
         warnings.append(
@@ -516,6 +771,7 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
         valid_rows=ready_count,
         duplicate_rows=duplicate_count,
         invalid_rows=invalid_count,
+        new_category_rows=new_category_count,
     )
 
 

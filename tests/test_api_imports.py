@@ -631,7 +631,7 @@ def _commit_csv(
 
 BATCH_CSV = (
     "Date,Description,Amount,Category\n"
-    "2026-02-10,GROCERY MART,-60.00,Groceries\n"
+    "2026-02-10,GROCERY MART,-60.00,Food & Dining\n"
     "2026-02-11,GAS STATION,-35.00,Transportation\n"
 )
 
@@ -711,7 +711,7 @@ def test_revert_deletes_only_that_batch_rows(client: TestClient) -> None:
     first = _commit_csv(client, BATCH_CSV, "feb.csv")
     second = _commit_csv(
         client,
-        "Date,Description,Amount,Category\n2026-02-12,COFFEE,-6.00,Dining Out\n",
+        "Date,Description,Amount,Category\n2026-02-12,COFFEE,-6.00,Food & Dining\n",
         "march.csv",
     )
 
@@ -772,7 +772,7 @@ def test_batch_list_is_newest_first(client: TestClient) -> None:
     first = _commit_csv(client, BATCH_CSV, "feb.csv")
     second = _commit_csv(
         client,
-        "Date,Description,Amount,Category\n2026-02-12,COFFEE,-6.00,Dining Out\n",
+        "Date,Description,Amount,Category\n2026-02-12,COFFEE,-6.00,Food & Dining\n",
         "march.csv",
     )
     batches = client.get("/api/imports/batches").json()
@@ -781,3 +781,348 @@ def test_batch_list_is_newest_first(client: TestClient) -> None:
         first["batch_id"],
     ]
     assert batches[0]["filename"] == "march.csv"
+
+
+# ---------------------------------------------------------------------------
+# Bank-category resolution (§12.1)
+# ---------------------------------------------------------------------------
+
+
+from api.services.imports import (  # noqa: E402
+    category_alias_key,
+    normalize_category_label,
+    squash_label,
+)
+
+
+def test_category_label_normalization_units() -> None:
+    assert normalize_category_label("Food & Dining") == "food dining"
+    assert normalize_category_label("  payments AND credits  ") == "payments credits"
+    assert normalize_category_label("Office of Technology") == "office technology"
+    assert normalize_category_label("A THE OF") == ""
+    assert normalize_category_label("Health Care") == "health care"
+
+    # Squashing makes "Health Care" equal to "Healthcare".
+    assert squash_label("Health Care") == "healthcare"
+    assert squash_label("healthCARE!") == "healthcare"
+    assert squash_label("Payments and Credits") == "paymentscredits"
+
+    # Alias slugs join the normalized tokens with dashes.
+    assert category_alias_key("Payment/Credit") == "payment-credit"
+    assert category_alias_key("  Other   Services ") == "other-services"
+    assert category_alias_key("Fee/Interest Charge") == "fee-interest-charge"
+    assert category_alias_key("!!!") == ""
+
+
+def test_bank_category_resolution_matches_and_new_proposals(client: TestClient) -> None:
+    _login(client)
+    csv_text = (
+        "Date,Description,Amount,Category\n"
+        "2026-03-29,AMAZON RETA* BC16870J2,-105.82,Merchandise\n"
+        "2026-12-11,Payment received. Thank y,3500.00,Payment/Credit\n"
+        "2026-03-01,DINER,-18.00,Dining\n"
+        "2026-03-02,CLINIC,-40.00,Health Care\n"
+        "2026-03-03,STREAMING,-9.99,Entertainment\n"
+        "2026-03-04,INSURANCE,-80.00,Insurance\n"
+    )
+    preview = _preview(client, csv_text)
+    by_description = {row["description"]: row for row in preview["rows"]}
+
+    amazon = by_description["AMAZON RETA* BC16870J2"]
+    assert amazon["category_source"] == "new"
+    assert amazon["category"] == "Merchandise"
+    assert amazon["bank_category"] == "Merchandise"
+
+    credit = by_description["Payment received. Thank y"]
+    assert credit["category_source"] == "new"
+    assert credit["category"] == "Payment/Credit"
+    assert credit["bank_category"] == "Payment/Credit"
+
+    dining = by_description["DINER"]
+    assert dining["category_source"] == "mapped"
+    assert dining["category"] == "Food & Dining"
+    assert dining["bank_category"] == "Dining"
+
+    clinic = by_description["CLINIC"]
+    assert clinic["category_source"] == "mapped"
+    assert clinic["category"] == "Healthcare"
+
+    exact = by_description["STREAMING"]
+    assert exact["category_source"] == "bank"
+    assert exact["category"] == "Entertainment"
+    assert exact["bank_category"] == "Entertainment"
+    assert by_description["INSURANCE"]["category_source"] == "bank"
+    assert by_description["INSURANCE"]["category"] == "Insurance"
+
+    # Two new rows: both "Merchandise" (payment) and "Payment/Credit"
+    # (income) need a decision before importing.
+    assert preview["new_category_rows"] == 2
+    warnings = [w for w in preview["warnings"] if "new bank category" in w]
+    assert len(warnings) == 1
+    assert warnings[0] == (
+        "2 row(s) use a new bank category (Merchandise, Payment/Credit) — "
+        "create the category or map it to an existing one before importing."
+    )
+
+
+def test_bank_category_resolution_is_sign_aware(client: TestClient) -> None:
+    _login(client)
+    csv_text = (
+        "Date,Description,Amount,Category\n"
+        "2026-03-05,MISC CHARGE,-20.00,Other\n"
+        "2026-03-06,MISC CREDIT,50.00,Other\n"
+        "2026-03-07,COPY CENTER,-12.00,Health Care\n"
+        "2026-03-08,FEE REVERSAL,15.00,Health Care\n"
+    )
+    preview = _preview(client, csv_text)
+    by_description = {row["description"]: row for row in preview["rows"]}
+
+    debit = by_description["MISC CHARGE"]
+    assert debit["category_source"] == "mapped"
+    assert debit["category"] == "Other Expenses"
+
+    credit = by_description["MISC CREDIT"]
+    assert credit["category_source"] == "mapped"
+    assert credit["category"] == "Other Income"
+
+    # "Health Care" squashes to "healthcare" (a payment category), so the
+    # debit maps but the credit has no sign-compatible match → new income.
+    assert by_description["COPY CENTER"]["category_source"] == "mapped"
+    assert by_description["COPY CENTER"]["category"] == "Healthcare"
+    health_credit = by_description["FEE REVERSAL"]
+    assert health_credit["category_source"] == "new"
+    assert health_credit["category"] == "Health Care"
+    assert preview["new_category_rows"] == 1
+
+
+def test_alias_pointing_at_an_incompatible_category_is_ignored(
+    client: TestClient,
+) -> None:
+    """Step 1b: a payment-target alias cannot map a positive row."""
+    _login(client)
+    mapped = client.post(
+        "/api/imports/aliases",
+        json={"bank_category": "Dining", "category": "Debt Payments"},
+    )
+    assert mapped.status_code == 200, mapped.text
+
+    preview = _preview(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-03-09,DINNER WITH FRIENDS,45.00,Dining\n",
+    )
+    row = preview["rows"][0]
+    # The alias target (Debt Payments) is a payment category but the row is
+    # positive, so the alias is ignored. The remaining steps find no
+    # sign-compatible close match ("food dining" adds two extra tokens and
+    # the other payments add three), so the label proposes a new category.
+    assert row["category_source"] == "new"
+    assert row["category"] == "Dining"
+    assert preview["new_category_rows"] == 1
+
+    # The same alias maps the sign-compatible (negative) Dining rows, which
+    # proves the alias itself is stored and only the sign filtered it out.
+    debit = _preview(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-03-10,LUNCH,-12.00,Dining\n",
+    )
+    debit_row = debit["rows"][0]
+    assert debit_row["category_source"] == "mapped"
+    assert debit_row["category"] == "Debt Payments"
+
+
+def test_merchant_rule_beats_a_new_category_proposal(client: TestClient) -> None:
+    """Step 4 runs after the close match but before the new proposal."""
+    _login(client)
+    rule = client.post(
+        "/api/imports/rules",
+        json={"pattern": "amazon", "category": "Entertainment"},
+    )
+    assert rule.status_code == 201, rule.text
+    preview = _preview(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-03-29,AMAZON RETA* BC16870J2,-105.82,Merchandise\n",
+    )
+    row = preview["rows"][0]
+    assert row["category_source"] == "rule"
+    assert row["category"] == "Entertainment"
+    assert row["bank_category"] == "Merchandise"
+    assert preview["new_category_rows"] == 0
+
+
+def test_alias_round_trip_maps_then_unmaps(client: TestClient) -> None:
+    _login(client)
+    csv_text = (
+        "Date,Description,Amount,Category\n"
+        "2026-03-29,AMAZON RETA* BC16870J2,-105.82,Merchandise\n"
+    )
+    before = _preview(client, csv_text)
+    assert before["rows"][0]["category_source"] == "new"
+
+    mapped = client.post(
+        "/api/imports/aliases",
+        json={"bank_category": "  Merchandise  ", "category": "Debt Payments"},
+    )
+    assert mapped.status_code == 200, mapped.text
+    aliases = mapped.json()["aliases"]
+    assert aliases == [
+        {
+            "key": "merchandise",
+            "bank_category": "Merchandise",
+            "category": "Debt Payments",
+        }
+    ]
+
+    after = _preview(client, csv_text)
+    assert after["rows"][0]["category_source"] == "mapped"
+    assert after["rows"][0]["category"] == "Debt Payments"
+    assert after["new_category_rows"] == 0
+
+    deleted = client.delete("/api/imports/aliases/merchandise")
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json() == {"deleted": True}
+    assert client.get("/api/imports/aliases").json() == {"aliases": []}
+
+    removed = _preview(client, csv_text)
+    assert removed["rows"][0]["category_source"] == "new"
+    assert removed["new_category_rows"] == 1
+
+
+def test_new_category_rows_commits_only_after_creation(client: TestClient) -> None:
+    _login(client)
+    csv_text = (
+        "Date,Description,Amount,Category\n"
+        "2026-03-29,AMAZON RETA* BC16870J2,-105.82,Merchandise\n"
+    )
+    preview = _preview(client, csv_text, account="checking")
+    row = preview["rows"][0]
+    assert row["category_source"] == "new"
+
+    # The proposed name is unknown until the category is created → 400.
+    rejected = client.post(
+        "/api/imports/commit",
+        json={
+            "account": "checking",
+            "rows": [
+                {
+                    "line": row["line"],
+                    "date": row["date"],
+                    "description": row["description"],
+                    "amount": row["amount"],
+                    "category": row["category"],
+                }
+            ],
+        },
+    )
+    assert rejected.status_code == 400, rejected.text
+    assert "unknown category" in rejected.json()["detail"]
+
+    created = client.post(
+        "/api/tracker/categories",
+        json={"name": "Merchandise", "is_income": False},
+    )
+    assert created.status_code == 201, created.text
+
+    repreviewed = _preview(client, csv_text, account="checking")
+    resolved = repreviewed["rows"][0]
+    assert resolved["category_source"] == "bank"
+    assert resolved["category"] == "Merchandise"
+    assert repreviewed["new_category_rows"] == 0
+
+    committed = client.post(
+        "/api/imports/commit",
+        json={
+            "account": "checking",
+            "rows": [
+                {
+                    "line": resolved["line"],
+                    "date": resolved["date"],
+                    "description": resolved["description"],
+                    "amount": resolved["amount"],
+                    "category": resolved["category"],
+                }
+            ],
+        },
+    )
+    assert committed.status_code == 201, committed.text
+    assert committed.json()["imported"] == 1
+
+
+def test_alias_routes_validation_and_auth(client: TestClient) -> None:
+    assert client.get("/api/imports/aliases").status_code == 401
+    assert (
+        client.post(
+            "/api/imports/aliases",
+            json={"bank_category": "Dining", "category": "Food & Dining"},
+        ).status_code
+        == 401
+    )
+    assert client.delete("/api/imports/aliases/dining").status_code == 401
+
+    _login(client)
+
+    # Pydantic's strip validator runs before min_length, so a
+    # whitespace-only value trips the service's blank guard → 400.
+    blank = client.post(
+        "/api/imports/aliases", json={"bank_category": "Dining", "category": "   "}
+    )
+    assert blank.status_code == 400, blank.text
+    assert "blank" in blank.json()["detail"]
+
+    unknown = client.post(
+        "/api/imports/aliases", json={"bank_category": "Dining", "category": "Nope"}
+    )
+    assert unknown.status_code == 400, unknown.text
+    assert "Unknown category" in unknown.json()["detail"]
+
+    assert client.get("/api/imports/aliases").json() == {"aliases": []}
+    missing = client.delete("/api/imports/aliases/never-saved")
+    assert missing.status_code == 404, missing.text
+
+    # The list is sorted by bank category, independent of insertion order.
+    assert client.post(
+        "/api/imports/aliases",
+        json={"bank_category": "Zoo", "category": "Other Expenses"},
+    ).status_code == 200
+    assert client.post(
+        "/api/imports/aliases",
+        json={"bank_category": "Airfare", "category": "Transportation"},
+    ).status_code == 200
+    listed = client.get("/api/imports/aliases").json()["aliases"]
+    assert [entry["bank_category"] for entry in listed] == ["Airfare", "Zoo"]
+
+
+def test_alias_pointing_at_a_deleted_category_is_dropped(
+    client: TestClient,
+) -> None:
+    """A dangling alias target disappears from reads (fail-safe)."""
+    _login(client)
+    saved = client.post(
+        "/api/imports/aliases",
+        json={"bank_category": "Dining", "category": "Debt Payments"},
+    )
+    assert saved.status_code == 200, saved.text
+
+    from api.database import SessionLocal
+
+    with SessionLocal() as db:
+        category = db.query(models.FinancialCategory).filter_by(
+            name="Debt Payments"
+        ).one()
+        db.delete(category)
+        db.commit()
+
+    listed = client.get("/api/imports/aliases").json()["aliases"]
+    assert listed == []
+
+    # A row carrying that bank label no longer resolves through the alias.
+    preview = _preview(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-03-10,DINNER OUT,-25.00,Dining\n",
+    )
+    row = preview["rows"][0]
+    assert row["category_source"] == "mapped"
+    assert row["category"] == "Food & Dining"
