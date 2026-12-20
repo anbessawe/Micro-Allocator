@@ -202,7 +202,9 @@ def create_category(db: Session, payload: CategoryCreate) -> FinancialCategory:
     Mapped (`mapped`), New (`new`, warning), Rule (`rule`), Fallback
     (`fallback`, warning).
   - `rowStatus(row, overridden)`: `invalid` | `duplicate` | `needs_category`
-    (`new` without override) | `ready`.
+    (`new` without override) | `ready`, with `rowStatusLabel` /
+    `rowStatusBadgeVariant` and the source label/variant helpers exported
+    from `lib/imports.ts` so the hub's queue items reuse them.
 - `components/imports/CategoryMappingPanel.tsx` (new, reusable — the §12.2
   Imports hub reuses it in its CSV queue item):
   - Props: `{ preview, categories: Category[], overrides: Record<number,
@@ -216,8 +218,10 @@ def create_category(db: Session, payload: CategoryCreate) -> FinancialCategory:
     or override rows` when `categories` already has that name under the
     trimmed/collapsed/lowercased equality used by `create_category`), **Map
     to existing…** Select (only categories whose `is_income` matches the
-    group's sign) → `onMapAlias`, plus per-row category Select overrides
-    for the group's rows.
+    group's sign) + a separate **Map** button → `onMapAlias(bank_category,
+    target)` — the Select only stages the choice, and `onMapAlias` takes
+    the row's raw bank label (a group's `bankCategory`), not the proposed
+    name, plus per-row category Select overrides for the group's rows.
   - **Needs review** section: fallback rows with per-row category Select
     (moved from `BankImportCard`).
   - Loading/busy states disable controls; callback rejections render an

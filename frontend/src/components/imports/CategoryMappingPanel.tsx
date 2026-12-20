@@ -1,0 +1,283 @@
+import { useState } from "react";
+import { TriangleAlert } from "lucide-react";
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  categoryNameExists,
+  fallbackRows,
+  newCategoryGroups,
+} from "@/lib/imports";
+import { safeErrorMessage } from "@/lib/format";
+import type { Category, ImportPreview } from "@/types";
+
+/** Up to this many example descriptions per proposed-new-category block. */
+const MAX_EXAMPLE_ROWS = 3;
+
+export interface CategoryMappingPanelProps {
+  preview: ImportPreview;
+  categories: Category[];
+  /** Per-line category overrides keyed by the preview row's line number. */
+  overrides: Record<number, string>;
+  onOverride: (line: number, category: string) => void;
+  onCreateCategory: (name: string, isIncome: boolean) => Promise<void>;
+  onMapAlias: (bankCategory: string, category: string) => Promise<void>;
+  /** Disables every control while a create/map/re-preview is in flight. */
+  busy?: boolean;
+}
+
+/**
+ * Resolve a CSV preview's unresolved categories (§12.1): one block per
+ * proposed-new bank category with a Create / Map-to-existing decision plus
+ * per-row overrides, and a "Needs review" section for the sign-fallback
+ * rows. Callback rejections render as an inline destructive alert.
+ */
+export function CategoryMappingPanel({
+  preview,
+  categories,
+  overrides,
+  onOverride,
+  onCreateCategory,
+  onMapAlias,
+  busy = false,
+}: CategoryMappingPanelProps) {
+  const groups = newCategoryGroups(preview);
+  const needsReview = fallbackRows(preview);
+  const [mapSelections, setMapSelections] = useState<Record<string, string>>({});
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  async function runAction(actionKey: string, action: () => Promise<void>) {
+    setBusyAction(actionKey);
+    setActionError(null);
+    try {
+      await action();
+    } catch (err) {
+      setActionError(safeErrorMessage(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  if (groups.length === 0 && needsReview.length === 0) return null;
+
+  return (
+    <div className="space-y-4">
+      {actionError && (
+        <Alert variant="destructive">
+          <TriangleAlert className="size-4" />
+          <AlertTitle>Category decision failed</AlertTitle>
+          <AlertDescription>{actionError}</AlertDescription>
+        </Alert>
+      )}
+
+      {groups.length > 0 && (
+        <div className="space-y-3 rounded-lg border border-dashed p-3">
+          <div className="space-y-1">
+            <div className="text-sm font-medium">
+              New bank categories ({groups.length})
+            </div>
+            <p className="text-xs text-muted-foreground">
+              These rows carry a bank category the app does not have yet.
+              Create a category, map the label to an existing one, or override
+              each row — unresolved rows are left out of the import.
+            </p>
+          </div>
+          <div className="space-y-3">
+            {groups.map((group) => {
+              const key = `${group.name}\u0000${group.isIncome ? "income" : "payment"}`;
+              const bankCategory = group.bankCategory ?? group.name;
+              const exists = categoryNameExists(categories, group.name);
+              const signLabel = group.isIncome ? "income" : "payment";
+              const mapOptions = categories
+                .filter((category) => category.is_income === group.isIncome)
+                .map((category) => category.name)
+                .sort((left, right) => left.localeCompare(right));
+              const examples = group.rows.slice(0, MAX_EXAMPLE_ROWS);
+              const createDisabled = busy || exists;
+              return (
+                <div
+                  key={key}
+                  className="space-y-2 rounded-md border bg-muted/30 p-2"
+                >
+                  <div className="space-y-0.5">
+                    <p className="text-sm font-medium">
+                      New "{group.name}" · {group.rows.length} row(s) ·{" "}
+                      {signLabel}
+                    </p>
+                    <ul className="space-y-0.5 text-xs text-muted-foreground">
+                      {examples.map((row) => (
+                        <li key={row.line} className="truncate">
+                          Line {row.line}:{" "}
+                          {row.description || "(no description)"}
+                        </li>
+                      ))}
+                      {group.rows.length > examples.length && (
+                        <li>
+                          … and {group.rows.length - examples.length} more
+                        </li>
+                      )}
+                    </ul>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={createDisabled}
+                      onClick={() =>
+                        void runAction(`create:${key}`, () =>
+                          onCreateCategory(group.name, group.isIncome),
+                        )
+                      }
+                    >
+                      {busyAction === `create:${key}`
+                        ? "Creating…"
+                        : "Create category"}
+                    </Button>
+                    {exists && (
+                      <span className="text-xs text-muted-foreground">
+                        A category named "{group.name}" already exists — map it
+                        or override rows
+                      </span>
+                    )}
+                    <Select
+                      value={mapSelections[key] ?? ""}
+                      onValueChange={(value) =>
+                        setMapSelections((prev) => ({ ...prev, [key]: value }))
+                      }
+                      disabled={busy || mapOptions.length === 0}
+                    >
+                      <SelectTrigger
+                        className="w-48"
+                        aria-label={`Map "${group.name}" to an existing category`}
+                      >
+                        <SelectValue placeholder="Map to existing…" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {mapOptions.map((name) => (
+                          <SelectItem key={name} value={name}>
+                            {name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || !mapSelections[key]}
+                      onClick={() => {
+                        const target = mapSelections[key];
+                        if (target === undefined) return;
+                        void runAction(`map:${key}`, () =>
+                          onMapAlias(bankCategory, target),
+                        );
+                      }}
+                    >
+                      {busyAction === `map:${key}` ? "Mapping…" : "Map"}
+                    </Button>
+                  </div>
+                  <div className="grid gap-2 md:grid-cols-2">
+                    {group.rows.map((row) => (
+                      <div
+                        key={row.line}
+                        className="flex items-center justify-between gap-2 rounded-md border bg-background p-2"
+                      >
+                        <p className="min-w-0 truncate text-sm">
+                          Line {row.line}:{" "}
+                          {row.description || "(no description)"}
+                        </p>
+                        <Select
+                          value={overrides[row.line] ?? ""}
+                          onValueChange={(value) => onOverride(row.line, value)}
+                          disabled={busy}
+                        >
+                          <SelectTrigger
+                            className="w-40"
+                            aria-label={`Category for line ${row.line}`}
+                          >
+                            <SelectValue placeholder="Override" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {categories.map((category) => (
+                              <SelectItem
+                                key={category.id}
+                                value={category.name}
+                              >
+                                {category.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {needsReview.length > 0 && (
+        <div className="space-y-3 rounded-lg border border-dashed p-3">
+          <div className="space-y-1">
+            <div className="text-sm font-medium">
+              Needs review ({needsReview.length})
+            </div>
+            <p className="text-xs text-muted-foreground">
+              These categories were guessed from the transaction sign. Confirm
+              or change each one before importing.
+            </p>
+          </div>
+          <div className="grid gap-3 md:grid-cols-2">
+            {needsReview.map((row) => (
+              <div
+                key={row.line}
+                className="flex items-end gap-2 rounded-md border bg-muted/30 p-2"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="truncate text-sm font-medium">
+                    Line {row.line}: {row.description || "(no description)"}
+                  </p>
+                  <p className="font-mono text-xs text-muted-foreground">
+                    {row.amount || "—"} · {row.date || "—"}
+                  </p>
+                </div>
+                <Select
+                  value={overrides[row.line] ?? row.category ?? ""}
+                  onValueChange={(value) => onOverride(row.line, value)}
+                  disabled={busy}
+                >
+                  <SelectTrigger
+                    className="w-44"
+                    aria-label={`Category for line ${row.line}`}
+                  >
+                    <SelectValue placeholder="Category" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {categories
+                      .map((category) => category.name)
+                      .sort((left, right) => left.localeCompare(right))
+                      .map((name) => (
+                        <SelectItem key={name} value={name}>
+                          {name}
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

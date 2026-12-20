@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { Field } from "@/components/forms/Field";
 import { BankImportCard } from "@/components/imports/BankImportCard";
+import { BankCategoryAliasesCard } from "@/components/imports/BankCategoryAliasesCard";
 import { ImportHistoryCard } from "@/components/imports/ImportHistoryCard";
 import {
   DocumentUploadCard,
@@ -78,6 +79,8 @@ export function PaymentsSettingsTab() {
   // Bumping this remounts the import-history card, refreshing it after each
   // CSV commit, bank-statement commit or batch revert.
   const [importsNonce, setImportsNonce] = useState(0);
+  // Bumping this reloads the bank-category aliases card after a mapping.
+  const [aliasesNonce, setAliasesNonce] = useState(0);
 
   const [form, setForm] = useState({
     date: todayIsoDate(),
@@ -284,7 +287,10 @@ export function PaymentsSettingsTab() {
       <BankImportCard
         categories={categories.data ?? []}
         onImported={() => setImportsNonce((value) => value + 1)}
+        onAliasChanged={() => setAliasesNonce((value) => value + 1)}
       />
+
+      <BankCategoryAliasesCard reloadNonce={aliasesNonce} />
 
       <ImportHistoryCard key={importsNonce} />
 

@@ -1,7 +1,6 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import type { ColDef, ICellRendererParams } from "ag-grid-community";
 import {
-  CircleCheck,
   ListPlus,
   Plus,
   RefreshCw,
@@ -19,6 +18,7 @@ import {
   textFormatter,
 } from "@/components/grid/renderers";
 import { Field } from "@/components/forms/Field";
+import { CategoryMappingPanel } from "@/components/imports/CategoryMappingPanel";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -40,15 +40,21 @@ import {
 import { api } from "@/lib/api";
 import {
   buildCommitRows,
-  fallbackRows,
+  categorySourceBadgeVariant,
+  categorySourceLabel,
   importSummary,
   invalidRows,
+  newCategoryRows,
+  rowStatus,
+  rowStatusLabel,
+  rowStatusBadgeVariant,
 } from "@/lib/imports";
 import { isIntegerInRange, safeErrorMessage } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import type {
   Category,
+  ImportAliasesResponse,
   ImportCommitResult,
   ImportCommitRow,
   ImportPreview,
@@ -59,36 +65,7 @@ import type {
 /** Largest accepted CSV size in characters (about 2 MB of text). */
 const MAX_CSV_CHARS = 2_000_000;
 
-function rowStatus(row: ImportPreviewRow): "ready" | "duplicate" | "invalid" {
-  if (row.errors.length > 0) return "invalid";
-  if (row.duplicate) return "duplicate";
-  return "ready";
-}
-
-const CATEGORY_SOURCE_LABELS: Record<ImportPreviewRow["category_source"], string> =
-  {
-    bank: "Bank",
-    rule: "Rule",
-    fallback: "Fallback",
-  };
-
-function sourceBadgeVariant(
-  source: ImportPreviewRow["category_source"],
-): "secondary" | "outline" | "warning" {
-  if (source === "bank") return "secondary";
-  if (source === "rule") return "outline";
-  return "warning";
-}
-
-function statusBadgeVariant(
-  status: "ready" | "duplicate" | "invalid",
-): "outline" | "secondary" | "destructive" {
-  if (status === "invalid") return "destructive";
-  if (status === "duplicate") return "secondary";
-  return "outline";
-}
-
-function makePreviewColumnDefs(): ColDef<ImportPreviewRow>[] {
+function makePreviewColumnDefs(overrides: Record<number, string>): ColDef<ImportPreviewRow>[] {
   return [
     {
       field: "line",
@@ -113,21 +90,22 @@ function makePreviewColumnDefs(): ColDef<ImportPreviewRow>[] {
       filter: false,
       cellRenderer: (params: ICellRendererParams<ImportPreviewRow>) =>
         params.data ? (
-          <Badge variant={sourceBadgeVariant(params.data.category_source)}>
-            {CATEGORY_SOURCE_LABELS[params.data.category_source]}
+          <Badge variant={categorySourceBadgeVariant(params.data.category_source)}>
+            {categorySourceLabel(params.data.category_source)}
           </Badge>
         ) : null,
     },
     {
       colId: "status",
       headerName: "Status",
-      maxWidth: 120,
+      maxWidth: 140,
       sortable: false,
       filter: false,
       cellRenderer: (params: ICellRendererParams<ImportPreviewRow>) => {
         if (!params.data) return null;
-        const status = rowStatus(params.data);
-        return <Badge variant={statusBadgeVariant(status)}>{status}</Badge>;
+        const overridden = overrides[params.data.line] !== undefined;
+        const status = rowStatus(params.data, overridden);
+        return <Badge variant={rowStatusBadgeVariant(status)}>{rowStatusLabel(status)}</Badge>;
       },
     },
   ];
@@ -136,10 +114,13 @@ function makePreviewColumnDefs(): ColDef<ImportPreviewRow>[] {
 export function BankImportCard({
   categories,
   onImported,
+  onAliasChanged,
 }: {
   categories: Category[];
   /** Called after a successful commit (the history card refreshes on it). */
   onImported?: () => void;
+  /** Called after a bank-label alias is saved (the aliases card reloads). */
+  onAliasChanged?: () => void;
 }) {
   const [csvText, setCsvText] = useState<string | null>(null);
   const [filename, setFilename] = useState<string | null>(null);
@@ -151,11 +132,8 @@ export function BankImportCard({
   const [commitError, setCommitError] = useState<string | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [commitBusy, setCommitBusy] = useState(false);
+  const [decisionBusy, setDecisionBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const categoryNames = categories
-    .map((category) => category.name)
-    .sort((left, right) => left.localeCompare(right));
 
   function resetFileState() {
     setCsvText(null);
@@ -246,11 +224,70 @@ export function BankImportCard({
     }
   }
 
+  /** Re-preview the loaded CSV so the mapping panel re-resolves categories. */
+  async function rePreview() {
+    if (csvText === null) return;
+    setPreviewBusy(true);
+    setPreviewError(null);
+    try {
+      const result = await api.post<ImportPreview>("/api/imports/preview", {
+        csv_text: csvText,
+        account: account.trim(),
+      });
+      setPreview(result);
+      setOverrides({});
+    } catch (err) {
+      setPreviewError(safeErrorMessage(err));
+    } finally {
+      setPreviewBusy(false);
+    }
+  }
+
+  /**
+   * Create the proposed category, then re-preview: the row now resolves at
+   * the exact-name "bank" step instead of proposing a new category.
+   */
+  async function handleCreateCategory(name: string, isIncome: boolean) {
+    setDecisionBusy(true);
+    setCommitError(null);
+    try {
+      await api.post<Category>("/api/tracker/categories", {
+        name,
+        description: "",
+        is_income: isIncome,
+      });
+      toast.success(`Category "${name}" created`);
+      await rePreview();
+    } finally {
+      setDecisionBusy(false);
+    }
+  }
+
+  /**
+   * Persist a bank-label → category alias, then re-preview (which resets the
+   * per-row overrides): every future import of that label maps automatically.
+   */
+  async function handleMapAlias(bankCategory: string, category: string) {
+    setDecisionBusy(true);
+    setCommitError(null);
+    try {
+      await api.post<ImportAliasesResponse>("/api/imports/aliases", {
+        bank_category: bankCategory,
+        category,
+      });
+      toast.success(`"${bankCategory}" now maps to ${category}`);
+      onAliasChanged?.();
+      await rePreview();
+    } finally {
+      setDecisionBusy(false);
+    }
+  }
+
   const summary = preview ? importSummary(preview) : null;
-  const needsReview = preview ? fallbackRows(preview) : [];
+  const pendingNewRows = preview ? newCategoryRows(preview) : [];
   const badRows = preview ? invalidRows(preview) : [];
   const commitRows = preview ? buildCommitRows(preview, overrides) : [];
-  const busy = previewBusy || commitBusy;
+  const busy = previewBusy || commitBusy || decisionBusy;
 
   return (
     <div className="space-y-6">
@@ -343,6 +380,11 @@ export function BankImportCard({
                 <Badge variant={summary.invalid > 0 ? "destructive" : "outline"}>
                   Invalid: {summary.invalid}
                 </Badge>
+                {summary.newCategories > 0 && (
+                  <Badge variant="warning">
+                    New category: {summary.newCategories}
+                  </Badge>
+                )}
                 {summary.fallback > 0 && (
                   <Badge variant="warning">Needs review: {summary.fallback}</Badge>
                 )}
@@ -364,63 +406,34 @@ export function BankImportCard({
 
               <DataGrid<ImportPreviewRow>
                 rowData={preview.rows}
-                columnDefs={makePreviewColumnDefs()}
+                columnDefs={makePreviewColumnDefs(overrides)}
                 height={320}
                 emptyMessage="No rows parsed from this file."
                 getRowId={({ data: row }) => String(row.line)}
               />
 
-              {needsReview.length > 0 && (
-                <div className="space-y-3 rounded-lg border border-dashed p-3">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2 text-sm font-medium">
-                      <CircleCheck className="size-4" />
-                      Needs review ({needsReview.length})
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      These categories were guessed from the transaction sign.
-                      Confirm or change each one before importing.
-                    </p>
-                  </div>
-                  <div className="grid gap-3 md:grid-cols-2">
-                    {needsReview.map((row) => (
-                      <div
-                        key={row.line}
-                        className="flex items-end gap-2 rounded-md border bg-muted/30 p-2"
-                      >
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <p className="truncate text-sm font-medium">
-                            Line {row.line}: {row.description || "(no description)"}
-                          </p>
-                          <p className="font-mono text-xs text-muted-foreground">
-                            {row.amount || "—"} · {row.date || "—"}
-                          </p>
-                        </div>
-                        <Select
-                          value={overrides[row.line] ?? row.category ?? ""}
-                          onValueChange={(value) =>
-                            setOverrides((prev) => ({ ...prev, [row.line]: value }))
-                          }
-                          disabled={busy}
-                        >
-                          <SelectTrigger
-                            className="w-44"
-                            aria-label={`Category for line ${row.line}`}
-                          >
-                            <SelectValue placeholder="Category" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {categoryNames.map((name) => (
-                              <SelectItem key={name} value={name}>
-                                {name}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+              <CategoryMappingPanel
+                preview={preview}
+                categories={categories}
+                overrides={overrides}
+                onOverride={(line, category) =>
+                  setOverrides((prev) => ({ ...prev, [line]: category }))
+                }
+                onCreateCategory={(name, isIncome) =>
+                  handleCreateCategory(name, isIncome)
+                }
+                onMapAlias={(bankCategory, category) =>
+                  handleMapAlias(bankCategory, category)
+                }
+                busy={busy}
+              />
+
+              {pendingNewRows.length > 0 && commitRows.length === 0 && (
+                <p className="text-sm text-muted-foreground">
+                  {pendingNewRows.length} row(s) need a category decision
+                  (create the category, map the bank label, or override each
+                  row) before they can be imported.
+                </p>
               )}
 
               {badRows.length > 0 && (

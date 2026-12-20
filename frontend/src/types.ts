@@ -720,7 +720,7 @@ export interface ImportMapping {
   category: string | null;
 }
 
-export type ImportCategorySource = "bank" | "rule" | "fallback";
+export type ImportCategorySource = "bank" | "mapped" | "new" | "rule" | "fallback";
 
 export interface ImportPreviewRow {
   line: number;
@@ -731,6 +731,8 @@ export interface ImportPreviewRow {
   amount: string;
   category: string | null;
   category_source: ImportCategorySource;
+  /** The bank's own category label (trimmed) when the CSV had one; else null. */
+  bank_category: string | null;
   duplicate: boolean;
   errors: string[];
 }
@@ -745,6 +747,8 @@ export interface ImportPreview {
   valid_rows: number;
   duplicate_rows: number;
   invalid_rows: number;
+  /** Clean (non-error, non-duplicate) rows proposing a NEW bank category. */
+  new_category_rows: number;
 }
 
 export interface ImportCommitRow {
@@ -787,6 +791,17 @@ export interface MerchantRule {
   priority: number;
   created_at: string;
   updated_at: string;
+}
+
+/** One persisted bank-label → app-category mapping (kv_state-backed). */
+export interface BankCategoryAlias {
+  key: string;
+  bank_category: string;
+  category: string;
+}
+
+export interface ImportAliasesResponse {
+  aliases: BankCategoryAlias[];
 }
 
 /* --------------------- Document extraction ------------------------------ */

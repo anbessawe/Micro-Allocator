@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type {
+  Category,
   ImportBatch,
   ImportPreview,
   ImportPreviewRow,
@@ -9,11 +10,20 @@ import {
   batchDisplayName,
   batchSourceLabel,
   buildCommitRows,
+  categorySourceBadgeVariant,
+  categorySourceLabel,
+  categoryNameExists,
+  categoryNameKey,
   fallbackRows,
   importSummary,
   invalidRows,
+  newCategoryGroups,
+  newCategoryRows,
   revertConfirmMessage,
   revertToastMessage,
+  rowStatus,
+  rowStatusLabel,
+  rowStatusBadgeVariant,
 } from "./imports";
 
 function previewRow(
@@ -26,6 +36,7 @@ function previewRow(
     amount: "-4.50",
     category: "Coffee",
     category_source: "bank",
+    bank_category: null,
     duplicate: false,
     errors: [],
     ...overrides,
@@ -39,6 +50,7 @@ function preview(
     valid_rows?: number;
     duplicate_rows?: number;
     invalid_rows?: number;
+    new_category_rows?: number;
   } = {},
 ): ImportPreview {
   return {
@@ -63,6 +75,14 @@ function preview(
     invalid_rows: counts.invalid_rows ?? rows.filter(
       (row) => row.errors.length > 0,
     ).length,
+    new_category_rows:
+      counts.new_category_rows ??
+      rows.filter(
+        (row) =>
+          row.errors.length === 0 &&
+          !row.duplicate &&
+          row.category_source === "new",
+      ).length,
   };
 }
 
@@ -214,6 +234,7 @@ describe("importSummary", () => {
       duplicates: 1,
       invalid: 1,
       fallback: 1,
+      newCategories: 0,
     });
   });
 
@@ -229,7 +250,225 @@ describe("importSummary", () => {
       duplicates: 0,
       invalid: 0,
       fallback: 0,
+      newCategories: 0,
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Bank-category mapping helpers (§12.1)
+// ---------------------------------------------------------------------------
+
+const SEED_CATEGORIES: Category[] = [
+  {
+    id: 1,
+    name: "Food & Dining",
+    description: "Groceries, restaurants",
+    is_income: false,
+    parent_category: null,
+  },
+  {
+    id: 2,
+    name: "Other Income",
+    description: "Other sources of income",
+    is_income: true,
+    parent_category: null,
+  },
+];
+
+describe("buildCommitRows with new categories (§12.1)", () => {
+  it("skips new rows unless an override exists", () => {
+    const rows = [
+      previewRow({ line: 1 }),
+      previewRow({
+        line: 2,
+        category: "Merchandise",
+        category_source: "new",
+        bank_category: "Merchandise",
+      }),
+    ];
+    const committed = buildCommitRows(preview(rows), {});
+    expect(committed).toHaveLength(1);
+    expect(committed[0]?.line).toBe(1);
+  });
+
+  it("keeps a new row once it has an override", () => {
+    const rows = [
+      previewRow({
+        line: 3,
+        category: "Merchandise",
+        category_source: "new",
+        bank_category: "Merchandise",
+      }),
+    ];
+    const committed = buildCommitRows(preview(rows), { 3: "Food & Dining" });
+    expect(committed).toHaveLength(1);
+    expect(committed[0]?.category).toBe("Food & Dining");
+  });
+});
+
+describe("newCategoryRows / newCategoryGroups", () => {
+  it("selects only clean non-duplicate new rows with a proposed name", () => {
+    const rows = [
+      previewRow({ line: 1 }),
+      previewRow({
+        line: 2,
+        category: "Merchandise",
+        category_source: "new",
+        bank_category: "Merchandise",
+      }),
+      previewRow({
+        line: 3,
+        category: "Merchandise",
+        category_source: "new",
+        duplicate: true,
+      }),
+      previewRow({
+        line: 4,
+        category: "Merchandise",
+        category_source: "new",
+        errors: ["Bad amount"],
+      }),
+    ];
+    const source = preview(rows);
+    const clean = newCategoryRows(source);
+    expect(clean).toHaveLength(1);
+    expect(clean[0]?.line).toBe(2);
+    expect(newCategoryGroups(source)).toHaveLength(1);
+  });
+
+  it("groups rows by proposed name and sign, income groups first", () => {
+    const rows = [
+      previewRow({
+        line: 1,
+        category: "Merchandise",
+        amount: "-105.82",
+        category_source: "new",
+        bank_category: "Merchandise",
+      }),
+      previewRow({
+        line: 2,
+        category: "Merchandise",
+        amount: "-9.99",
+        category_source: "new",
+        bank_category: "Merchandise",
+      }),
+      previewRow({
+        line: 3,
+        category: "Merchandise",
+        amount: "3500.00",
+        category_source: "new",
+        bank_category: "Merchandise",
+      }),
+      previewRow({
+        line: 4,
+        category: "Airfare",
+        amount: "-412.10",
+        category_source: "new",
+        bank_category: "Airfare",
+      }),
+      previewRow({
+        line: 5,
+        category: "Airfare",
+        amount: "20.00",
+        category_source: "new",
+        bank_category: "Airfare",
+      }),
+    ];
+    const groups = newCategoryGroups(preview(rows));
+    // Names sort alphabetically; within a name the income group comes first.
+    expect(groups.map((group) => [group.name, group.isIncome])).toEqual([
+      ["Airfare", true],
+      ["Airfare", false],
+      ["Merchandise", true],
+      ["Merchandise", false],
+    ]);
+    expect(groups[0]?.rows.map((item) => item.line)).toEqual([5]);
+    expect(groups[1]?.rows.map((item) => item.line)).toEqual([4]);
+    expect(groups[2]?.rows.map((item) => item.line)).toEqual([3]);
+    expect(groups[3]?.rows.map((item) => item.line)).toEqual([1, 2]);
+    expect(groups[3]?.bankCategory).toBe("Merchandise");
+  });
+});
+
+describe("rowStatus matrix", () => {
+  it("classifies invalid, duplicate, needs-category and ready rows", () => {
+    expect(
+      rowStatus(previewRow({ errors: ["Bad amount"] }), false),
+    ).toBe("invalid");
+    expect(rowStatus(previewRow({ duplicate: true }), false)).toBe("duplicate");
+    expect(
+      rowStatus(
+        previewRow({ category: "Merchandise", category_source: "new" }),
+        false,
+      ),
+    ).toBe("needs_category");
+    expect(
+      rowStatus(
+        previewRow({ category: "Merchandise", category_source: "new" }),
+        true,
+      ),
+    ).toBe("ready");
+    expect(rowStatus(previewRow(), false)).toBe("ready");
+  });
+
+  it("maps each status to its badge variant and label", () => {
+    expect(rowStatusBadgeVariant("invalid")).toBe("destructive");
+    expect(rowStatusBadgeVariant("duplicate")).toBe("secondary");
+    expect(rowStatusBadgeVariant("needs_category")).toBe("warning");
+    expect(rowStatusBadgeVariant("ready")).toBe("outline");
+    expect(rowStatusLabel("needs_category")).toBe("Needs category");
+    expect(rowStatusLabel("ready")).toBe("ready");
+  });
+});
+
+describe("category source labels and variants", () => {
+  it("labels every source", () => {
+    expect(categorySourceLabel("bank")).toBe("Bank");
+    expect(categorySourceLabel("mapped")).toBe("Mapped");
+    expect(categorySourceLabel("new")).toBe("New");
+    expect(categorySourceLabel("rule")).toBe("Rule");
+    expect(categorySourceLabel("fallback")).toBe("Fallback");
+  });
+
+  it("variants flag New and Fallback for review", () => {
+    expect(categorySourceBadgeVariant("bank")).toBe("secondary");
+    expect(categorySourceBadgeVariant("mapped")).toBe("secondary");
+    expect(categorySourceBadgeVariant("new")).toBe("warning");
+    expect(categorySourceBadgeVariant("rule")).toBe("outline");
+    expect(categorySourceBadgeVariant("fallback")).toBe("warning");
+  });
+});
+
+describe("category name duplicate equality", () => {
+  it("trims, collapses whitespace and lowercases before comparing", () => {
+    expect(categoryNameKey("  Food   &  DINING ")).toBe("food & dining");
+    expect(categoryNameExists(SEED_CATEGORIES, "food & dining")).toBe(true);
+    expect(categoryNameExists(SEED_CATEGORIES, "  Merchandise ")).toBe(false);
+  });
+});
+
+describe("importSummary with new categories", () => {
+  it("counts clean new rows in newCategories", () => {
+    const rows = [
+      previewRow({ line: 1 }),
+      previewRow({
+        line: 2,
+        category: "Merchandise",
+        category_source: "new",
+        bank_category: "Merchandise",
+      }),
+      previewRow({
+        line: 3,
+        category: "Merchandise",
+        category_source: "new",
+        bank_category: "Merchandise",
+        duplicate: true,
+      }),
+    ];
+    const summary = importSummary(preview(rows));
+    expect(summary.newCategories).toBe(1);
+    expect(summary.fallback).toBe(0);
   });
 });
 // ---------------------------------------------------------------------------

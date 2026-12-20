@@ -1,5 +1,7 @@
 import type {
+  Category,
   ImportBatch,
+  ImportCategorySource,
   ImportCommitRow,
   ImportPreview,
   ImportPreviewRow,
@@ -8,7 +10,10 @@ import type {
 /**
  * Build the commit payload rows from a preview.
  *
- * Only rows with no errors and not duplicates are included. The category is
+ * Only rows with no errors and not duplicates are included. A row whose
+ * category is an unresolved *new* proposal (`category_source === "new"`) is
+ * skipped unless a per-line override exists — the proposed name does not
+ * exist as a category yet, so committing it would 400. The category is
  * resolved as the per-line override, else the preview's suggested category,
  * else ""; a row with no resolved category is skipped entirely. Amounts stay
  * decimal strings — never converted to JS floats.
@@ -20,7 +25,9 @@ export function buildCommitRows(
   const rows: ImportCommitRow[] = [];
   for (const row of preview.rows) {
     if (row.errors.length > 0 || row.duplicate) continue;
-    const category = overrides[row.line] ?? row.category ?? "";
+    const override = overrides[row.line];
+    if (row.category_source === "new" && override === undefined) continue;
+    const category = override ?? row.category ?? "";
     if (category === "") continue;
     rows.push({
       line: row.line,
@@ -48,11 +55,133 @@ export function invalidRows(preview: ImportPreview): ImportPreviewRow[] {
   return preview.rows.filter((row) => row.errors.length > 0);
 }
 
+/**
+ * Clean (non-error, non-duplicate) rows whose category is a proposed NEW
+ * bank category — they need a create-or-map decision before importing.
+ */
+export function newCategoryRows(preview: ImportPreview): ImportPreviewRow[] {
+  return preview.rows.filter(
+    (row) =>
+      row.errors.length === 0 &&
+      !row.duplicate &&
+      row.category_source === "new" &&
+      row.category !== null,
+  );
+}
+
+/** One proposed-new-category group: rows sharing a proposed name and sign. */
+export interface NewCategoryGroup {
+  name: string;
+  bankCategory: string | null;
+  isIncome: boolean;
+  rows: ImportPreviewRow[];
+}
+
+/**
+ * Group the proposed-new rows by (proposed name, sign of the amount), for
+ * the mapping panel's "New bank categories" section. A label seen with both
+ * signs yields two groups with the same proposed name (income-first order);
+ * groups sort by name, then income before payment, deterministically.
+ */
+export function newCategoryGroups(preview: ImportPreview): NewCategoryGroup[] {
+  const grouped = new Map<string, NewCategoryGroup>();
+  for (const row of newCategoryRows(preview)) {
+    const name = row.category ?? "";
+    const isIncome = !row.amount.startsWith("-");
+    const key = `${name}\u0000${isIncome ? "income" : "payment"}`;
+    let group = grouped.get(key);
+    if (group === undefined) {
+      group = {
+        name,
+        bankCategory: row.bank_category,
+        isIncome,
+        rows: [],
+      };
+      grouped.set(key, group);
+    }
+    group.rows.push(row);
+  }
+  return Array.from(grouped.values()).sort(
+    (left, right) =>
+      left.name.localeCompare(right.name) ||
+      Number(right.isIncome) - Number(left.isIncome) ||
+      (left.bankCategory ?? "").localeCompare(right.bankCategory ?? ""),
+  );
+}
+
+export type RowStatus = "ready" | "duplicate" | "invalid" | "needs_category";
+
+/**
+ * Review status of a preview row: parse failure first, then duplicate, then
+ * a proposed-new category without an override ("needs category"), else ready.
+ */
+export function rowStatus(row: ImportPreviewRow, overridden: boolean): RowStatus {
+  if (row.errors.length > 0) return "invalid";
+  if (row.duplicate) return "duplicate";
+  if (row.category_source === "new" && !overridden) return "needs_category";
+  return "ready";
+}
+
+/** Display label for a row's category source. */
+export function categorySourceLabel(source: ImportCategorySource): string {
+  if (source === "bank") return "Bank";
+  if (source === "mapped") return "Mapped";
+  if (source === "new") return "New";
+  if (source === "rule") return "Rule";
+  return "Fallback";
+}
+
+/** Badge variant for a row's category source (New/Fallback flag for review). */
+export function categorySourceBadgeVariant(
+  source: ImportCategorySource,
+): "secondary" | "outline" | "warning" {
+  if (source === "bank" || source === "mapped") return "secondary";
+  if (source === "new" || source === "fallback") return "warning";
+  return "outline";
+}
+
+/** Badge variant for a row's review status. */
+export function rowStatusBadgeVariant(
+  status: RowStatus,
+): "outline" | "secondary" | "destructive" | "warning" {
+  if (status === "invalid") return "destructive";
+  if (status === "duplicate") return "secondary";
+  if (status === "needs_category") return "warning";
+  return "outline";
+}
+
+/** Human-readable label for a review status badge. */
+export function rowStatusLabel(status: RowStatus): string {
+  if (status === "needs_category") return "Needs category";
+  return status;
+}
+
+/**
+ * Trim → collapse internal whitespace → lowercase, mirroring the server's
+ * `create_category` duplicate rule (the 409 backstop).
+ */
+export function categoryNameKey(name: string): string {
+  return name.trim().split(/\s+/).join(" ").toLowerCase();
+}
+
+/**
+ * True when any existing category already uses this name under the server's
+ * duplicate equality — the mapping panel disables "Create" for these groups.
+ */
+export function categoryNameExists(
+  categories: Category[],
+  name: string,
+): boolean {
+  const key = categoryNameKey(name);
+  return categories.some((category) => categoryNameKey(category.name) === key);
+}
+
 export interface ImportSummary {
   ready: number;
   duplicates: number;
   invalid: number;
   fallback: number;
+  newCategories: number;
 }
 
 /** Aggregate counts for the preview summary badges. */
@@ -62,6 +191,7 @@ export function importSummary(preview: ImportPreview): ImportSummary {
     duplicates: preview.duplicate_rows,
     invalid: preview.invalid_rows,
     fallback: fallbackRows(preview).length,
+    newCategories: newCategoryRows(preview).length,
   };
 }
 
