@@ -75,11 +75,18 @@ Notes:
   summary card above a mortgage-statement upload card). Both upload cards
   follow the CSV importer's preview → warnings/duplicate badge → commit flow;
   PDFs are read client-side as base64 (caps: 10 MB raw, 400,000 characters of
-  text) and PDFs without a text layer are rejected until OCR lands (§8.5
-  step 3). Committed W-2s feed `GET /api/documents/tax-documents` into the
-  Tax section's read-only "Employment income & withholding" grid; committed
-  mortgage statements feed the Payments summary card, which can auto-fill a
-  monthly "Mortgage" recurring schedule from the latest statement.
+  text). The preview reports its origin in `source` (`pdf-text-layer`,
+  `pdf-ocr`, `pdf-no-text-layer` or `upload-text`): scanned PDFs without a text
+  layer are recognized with OCRmyPDF/Tesseract (`--skip-text` keeps existing
+  text pages untouched) and flagged for manual review; if OCR finds nothing,
+  the upload is rejected with a 400. The `ocrmypdf` import is lazy and the OCR
+  step fails safe to `[]`, so the endpoint never 500s when the OCR binaries are
+  absent. When `LLM_HOST` points at a non-local endpoint, previews additionally
+  carry a warning that document text was sent remotely (warn, never block).
+  Committed W-2s feed `GET /api/documents/tax-documents` into the Tax section's
+  read-only "Employment income & withholding" grid; committed mortgage
+  statements feed the Payments summary card, which can auto-fill a monthly
+  "Mortgage" recurring schedule from the latest statement.
 - Forecast what-ifs are temporary scenario overrides in the Forecast tab. Saving
   them is an explicit action; durable assumptions live in Settings.
 - The forecast playground seeds category levers from the trailing 3-month
@@ -364,6 +371,12 @@ that image instead of rebuilding, add a `GHCR_TOKEN` repository secret (a PAT
 with `read:packages`); without it the deploy falls back to building on the
 host. The compose services take `IMAGE_NAME` / `IMAGE_TAG`, defaulting to
 `micro-allocator:latest`.
+
+The prod image (`python:3.12-slim`, Debian bookworm) installs
+`tesseract-ocr`, `tesseract-ocr-eng`, `ghostscript` and `qpdf` via apt
+alongside `build-essential`, `cron` and `tzdata`; bookworm ships Tesseract 5,
+and the `ocrmypdf` pip dependency drives those binaries for scanned-PDF OCR
+(Ghostscript is AGPL but is only invoked as an external subprocess).
 
 In production the app is exposed through the existing Cloudflare Tunnel at
 `https://money.cascadeplanner.com`, routed to `http://localhost:8000`.

@@ -669,7 +669,7 @@ export type DocumentKind = "w2" | "mortgage" | "bank_statement";
 export interface DocumentPreview {
   kind: DocumentKind;
   filename: string;
-  source: "pdf-text-layer" | "pdf-no-text-layer" | "upload-text";
+  source: "pdf-text-layer" | "pdf-ocr" | "pdf-no-text-layer" | "upload-text";
   page_count: number;
   duplicate: boolean;
   duplicate_of: string | null;

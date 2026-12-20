@@ -14,6 +14,8 @@ import base64
 import binascii
 import hashlib
 import io
+import os
+import tempfile
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
@@ -66,7 +68,7 @@ class DocumentPreviewError(ValueError):
 
 
 # ---------------------------------------------------------------------------
-# File sniffing + text extraction (deterministic, no OCR yet)
+# File sniffing + text extraction (deterministic; OCR degrades fail-safe)
 # ---------------------------------------------------------------------------
 
 
@@ -92,15 +94,80 @@ def extract_pdf_text(raw: bytes) -> List[str]:
         return []
 
 
+def ocr_pdf_pages(raw: bytes) -> List[str]:
+    """
+    Run OCRmyPDF over a scanned PDF and return per-page text.
+
+    The ``ocrmypdf`` import is lazy so the module stays importable without the
+    dependency (the local dev venv may lack it, and the prod image installs it
+    via pip). The PDF is written to a temporary file and OCR'd with
+    ``skip_text=True`` — pages that already carry a text layer are left
+    untouched, only image-only pages get OCR'd. The searchable PDF is then read
+    back with :func:`extract_pdf_text`. Any failure (missing ocrmypdf, missing
+    tesseract binary, parse error) degrades to ``[]`` — OCR never crashes the
+    upload endpoint.
+    """
+    src_path = ""
+    dst_path = ""
+    try:
+        import ocrmypdf
+
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as src:
+            src.write(raw)
+            src_path = src.name
+        dst_path = src_path + ".ocr.pdf"
+        ocrmypdf.ocr(
+            src_path,
+            dst_path,
+            skip_text=True,
+            language="eng",
+            output_type="pdf",
+            jobs=1,
+        )
+        with open(dst_path, "rb") as ocr_file:
+            return extract_pdf_text(ocr_file.read())
+    except Exception:
+        return []
+    finally:
+        for path in (src_path, dst_path):
+            if path:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
+
+LOCAL_HOST_MARKERS = (
+    "localhost",
+    "127.0.0.1",
+    "0.0.0.0",
+    "::1",
+    "host.docker.internal",
+    ".internal",
+    ".lan",
+)
+
+
+def llm_host_is_local() -> bool:
+    """True when LLM_HOST points at a local/private endpoint (or is unset)."""
+    host = os.getenv("LLM_HOST", "").strip()
+    if not host:
+        return True  # unconfigured: extraction fails safe to a VETO anyway
+    lowered = host.lower()
+    return any(marker in lowered for marker in LOCAL_HOST_MARKERS)
+
+
 def prepare_document_text(
     *, filename: str, content_type: str, raw: bytes, provided_text: Optional[str]
 ) -> Tuple[List[str], str]:
     """
     Return ``(page_texts, source)`` for an upload.
 
-    ``source`` is one of ``"pdf-text-layer"``, ``"pdf-no-text-layer"`` or
-    ``"upload-text"``. PDFs are parsed with pypdf (no OCR yet); text uploads
-    must supply ``provided_text`` (the browser reads files with
+    ``source`` is one of ``"pdf-text-layer"``, ``"pdf-ocr"`` (scanned PDFs
+    recognized by OCRmyPDF/Tesseract), ``"pdf-no-text-layer"`` or
+    ``"upload-text"``. PDFs are parsed with pypdf; image-only PDFs fall back
+    to OCR (:func:`ocr_pdf_pages`, which degrades to ``[]`` on any failure);
+    text uploads must supply ``provided_text`` (the browser reads files with
     ``file.text()``, exactly like the CSV importer).
     """
     if len(raw) > MAX_UPLOAD_BYTES:
@@ -114,6 +181,10 @@ def prepare_document_text(
     if content_type in ALLOWED_PDF_CONTENT_TYPES or suffix == ".pdf":
         page_texts = extract_pdf_text(raw)
         if not any(page.strip() for page in page_texts):
+            # Scanned/image-only PDF: try OCR (fail-safe degrades to []).
+            ocr_texts = ocr_pdf_pages(raw)
+            if any(page.strip() for page in ocr_texts):
+                return ocr_texts, "pdf-ocr"
             return [], "pdf-no-text-layer"
         return page_texts, "pdf-text-layer"
     if content_type.startswith("text/") or suffix in ALLOWED_TEXT_SUFFIXES:
@@ -428,7 +499,7 @@ def _build_preview(
     )
     if source == "pdf-no-text-layer":
         raise DocumentPreviewError(
-            "No text layer found; OCR support arrives later — export the PDF "
+            "No text layer found and OCR produced no text — export the PDF "
             "as text or paste the statement text."
         )
     joined = "\n\n".join(page_texts)
@@ -446,6 +517,16 @@ def _build_preview(
         else hashlib.sha256(joined.encode("utf-8")).hexdigest()
     )
     warnings: List[str] = []
+    if source == "pdf-ocr":
+        warnings.append(
+            "OCR'd from a scanned PDF — verify the extracted text against "
+            "the original."
+        )
+    if not llm_host_is_local():
+        warnings.append(
+            "LLM_HOST is not local — document text was sent to a remote "
+            "endpoint."
+        )
     existing = db.scalars(
         select(DocumentImport).where(DocumentImport.source_sha256 == fingerprint)
     ).first()

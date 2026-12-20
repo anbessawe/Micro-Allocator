@@ -1655,7 +1655,7 @@ class DocumentPreviewRequest(BaseModel):
 class DocumentPreview(BaseModel):
     kind: Literal["w2", "mortgage", "bank_statement"]
     filename: str
-    source: Literal["pdf-text-layer", "pdf-no-text-layer", "upload-text"]
+    source: Literal["pdf-text-layer", "pdf-ocr", "pdf-no-text-layer", "upload-text"]
     page_count: int
     duplicate: bool
     duplicate_of: Optional[str] = None

@@ -165,13 +165,71 @@ def test_preview_w2_flags_inconsistent_ss_tax(client: TestClient, monkeypatch) -
 
 def test_preview_pdf_without_text_layer_errors(client: TestClient, monkeypatch) -> None:
     _login(client)
-    # pypdf is absent (or the bytes fail to parse), so a PDF has no pages.
+    # No text layer and OCR produced nothing: the upload 400s with the
+    # OCR-attempted message rather than crashing.
+    monkeypatch.setattr(documents_service, "ocr_pdf_pages", lambda raw: [])
     response = client.post(
         "/api/documents/preview",
         json={"filename": "scan.pdf", "content_type": "application/pdf"},
     )
     assert response.status_code == 400, response.text
-    assert "No text layer" in response.json()["detail"]
+    assert "No text layer found and OCR produced no text" in response.json()["detail"]
+
+
+def test_preview_scanned_pdf_falls_back_to_ocr(client: TestClient, monkeypatch) -> None:
+    """A PDF with no text layer is OCR'd; the preview flags it for review."""
+    _login(client)
+    monkeypatch.setattr(
+        documents_service, "ocr_pdf_pages", lambda raw: ["scanned page text"]
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(_good_w2()))
+    response = client.post(
+        "/api/documents/preview",
+        json={"filename": "scan.pdf", "content_type": "application/pdf", "kind": "w2"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["source"] == "pdf-ocr"
+    assert body["page_count"] == 1
+    assert any("OCR'd from a scanned PDF" in warning for warning in body["warnings"])
+
+
+def test_ocr_pdf_pages_degrades_when_import_fails(monkeypatch) -> None:
+    """A missing ocrmypdf (lazy import failure) degrades to [] — never raise."""
+
+    class _Boom:
+        def __getattr__(self, name: str):
+            raise ModuleNotFoundError("No module named 'ocrmypdf'")
+
+    import sys
+
+    monkeypatch.setitem(sys.modules, "ocrmypdf", _Boom())
+    assert documents_service.ocr_pdf_pages(b"junk bytes, not a pdf") == []
+
+
+def test_ocr_pdf_pages_handles_junk_bytes() -> None:
+    """Junk input (or a missing tesseract binary) degrades to [] — never raise."""
+    assert documents_service.ocr_pdf_pages(b"junk bytes, not a pdf") == []
+
+
+def test_llm_host_guard_warns_for_remote_hosts(
+    client: TestClient, monkeypatch
+) -> None:
+    _login(client)
+    monkeypatch.setenv("LLM_HOST", "http://cloud.example:11434")
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(_good_w2()))
+    preview = _preview(client, W2_TEXT, monkeypatch, _good_w2(), kind="w2")
+    assert any("LLM_HOST is not local" in warning for warning in preview["warnings"])
+
+
+def test_llm_host_guard_silent_for_local_hosts(
+    client: TestClient, monkeypatch
+) -> None:
+    _login(client)
+    monkeypatch.setenv("LLM_HOST", "http://host.docker.internal:11434")
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(_good_w2()))
+    preview = _preview(client, W2_TEXT, monkeypatch, _good_w2(), kind="w2")
+    assert not any("LLM_HOST is not local" in warning for warning in preview["warnings"])
 
 
 def test_commit_w2_twice_upserts(client: TestClient, monkeypatch) -> None:
