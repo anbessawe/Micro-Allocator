@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import date, datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -18,7 +18,7 @@ def _strict_decimal(value: object, field_name: str = "value") -> Decimal:
         raise ValueError(f"{field_name} must be sent as a decimal string")
     try:
         parsed = Decimal(str(value).strip())
-    except Exception as exc:  # Decimal raises InvalidOperation
+    except (InvalidOperation, ValueError, TypeError) as exc:
         raise ValueError(f"{field_name} must be a decimal number") from exc
     if not parsed.is_finite():
         raise ValueError(f"{field_name} must be finite")

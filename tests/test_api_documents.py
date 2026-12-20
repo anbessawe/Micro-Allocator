@@ -392,6 +392,60 @@ def test_extract_fields_passes_configured_model_and_timeout(monkeypatch) -> None
     assert captured["schema_model"] is documents_service.W2Fields
 
 
+def test_extract_fields_warns_on_unparseable_mortgage_statement_date(
+    monkeypatch,
+) -> None:
+    """A mortgage statement_date the coercion cannot parse is surfaced as a warning."""
+    bad_date = MortgageFields(
+        lender="ACME MORTGAGE CO",
+        loan_number="LN-123",
+        statement_date="01/15/2026",
+        total_payment="2000.00",
+        principal="1200.00",
+        interest="700.00",
+        escrow="100.00",
+    )
+    monkeypatch.setattr(
+        ai_extract, "extract_structured", _fake_extract(bad_date)
+    )
+    coerced, warnings = documents_service._extract_fields("mortgage", "stmt text")
+    assert isinstance(coerced, MortgageFields)
+    assert coerced.statement_date is None
+    assert warnings
+    assert "01/15/2026" in warnings[0]
+    assert "could not be parsed" in warnings[0]
+
+
+def test_bank_warnings_flags_rows_over_cap() -> None:
+    """A bank statement with more rows than MAX_BANK_ROWS warns about truncation."""
+    over_cap = BankStatementFields(
+        account="Checking",
+        rows=[
+            BankRow(date="2026-01-15", description="STORE", amount="-1.00")
+            for _ in range(documents_service.MAX_BANK_ROWS + 1)
+        ],
+    )
+    warnings = documents_service.bank_warnings(over_cap)
+    cap_warnings = [
+        warning for warning in warnings if "are imported" in warning
+    ]
+    assert len(cap_warnings) == 1
+    assert str(documents_service.MAX_BANK_ROWS) in cap_warnings[0]
+
+    at_cap = BankStatementFields(
+        account="Checking",
+        rows=[
+            BankRow(date="2026-01-15", description="STORE", amount="-1.00")
+            for _ in range(documents_service.MAX_BANK_ROWS)
+        ],
+    )
+    cap_warnings = [
+        warning for warning in documents_service.bank_warnings(at_cap)
+        if "are imported" in warning
+    ]
+    assert cap_warnings == []
+
+
 def test_preview_ocr_low_confidence_warns_and_exposes_minimum(
     client: TestClient, monkeypatch
 ) -> None:

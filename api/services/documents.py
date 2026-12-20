@@ -550,6 +550,11 @@ def mortgage_warnings(fields: MortgageFields) -> List[str]:
 def bank_warnings(fields: BankStatementFields) -> List[str]:
     """Reconciliation warnings for one extracted bank statement."""
     warnings: List[str] = []
+    if len(fields.rows) > MAX_BANK_ROWS:
+        warnings.append(
+            f"Statement contained {len(fields.rows)} rows; only the first "
+            f"{MAX_BANK_ROWS} are imported."
+        )
     for row in fields.rows:
         label = row.description.strip() or row.date.strip() or "row"
         try:
@@ -715,7 +720,14 @@ def _extract_fields(
     if kind == "mortgage":
         assert isinstance(model, MortgageFields)
         coerced = _coerce_mortgage(model)
-        return coerced, mortgage_warnings(coerced)
+        warnings = mortgage_warnings(coerced)
+        if model.statement_date is not None and coerced.statement_date is None:
+            warnings.insert(
+                0,
+                f"Statement date '{model.statement_date.strip()}' could not be "
+                "parsed; it was cleared.",
+            )
+        return coerced, warnings
     assert isinstance(model, BankStatementFields)
     coerced = _coerce_bank(model)
     return coerced, bank_warnings(coerced)

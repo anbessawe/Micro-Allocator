@@ -372,8 +372,8 @@ export function DocumentUploadCard({
                 <AlertTitle>Preview warnings</AlertTitle>
                 <AlertDescription>
                   <ul className="list-disc space-y-1 pl-4">
-                    {preview.warnings.map((warning) => (
-                      <li key={warning}>{warning}</li>
+                    {preview.warnings.map((warning, index) => (
+                      <li key={`${index}-${warning}`}>{warning}</li>
                     ))}
                   </ul>
                 </AlertDescription>
