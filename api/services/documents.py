@@ -16,6 +16,7 @@ import csv
 import hashlib
 import io
 import os
+import re
 import subprocess
 import tempfile
 from datetime import date, datetime, timedelta
@@ -51,6 +52,14 @@ ALLOWED_TEXT_SUFFIXES = {".txt", ".text", ".md"}
 _OCR_RENDER_DPI = 300
 _OCR_TIMEOUT_SECONDS = 300.0
 _RATE_SCALE = Decimal("0.0001")
+#: Maximum length of a suggested bank-account label (chars).
+ACCOUNT_LABEL_MAX_CHARS = 80
+#: Account keywords scanned (case-insensitive) by :func:`suggest_account_label`
+#: when the statement text carries no account-number line.
+_ACCOUNT_KEYWORDS = ("checking", "savings", "credit card", "money market")
+#: Matches an account-number label line: ``Account number:`` / ``Account#`` /
+#: ``Account #`` / ``Account Number:`` (case-insensitive, flexible spacing).
+_ACCOUNT_LINE_RE = re.compile(r"account\s*(?:number|#)\s*:?\s*", re.IGNORECASE)
 #: Tesseract word-confidence (0-100) below which an OCR'd page is flagged for
 #: manual review; pages at or above it are considered confidently recognized.
 _OCR_LOW_CONFIDENCE_THRESHOLD = 60.0
@@ -131,6 +140,57 @@ def extract_pdf_text(raw: bytes) -> List[str]:
         return [(page.extract_text() or "") for page in reader.pages]
     except Exception:
         return []
+
+
+def _filename_stem(filename: str) -> str:
+    """Last path segment of ``filename`` with its extension stripped."""
+    name = filename.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].strip()
+    dot = name.rfind(".")
+    if dot != -1:
+        name = name[:dot]
+    return name.strip()
+
+
+def suggest_account_label(filename: str, text: str) -> str:
+    """Fallback account label when the extraction left ``account`` blank.
+
+    1. First non-empty line matching an account-number label
+       (``Account number:`` / ``Account#`` / ``Account #`` /
+       ``Account Number:``), whitespace-collapsed, truncated to 80 chars.
+       Real BOA eStmts carry legal boilerplate ("credit cards stored within
+       a digital wallet", "an eligible U.S. checking or savings") above the
+       account line, so the number pattern must win over keyword lines.
+    2. Else the first non-empty line containing an account keyword from
+       :data:`_ACCOUNT_KEYWORDS` (case-insensitive), whitespace-collapsed,
+       truncated to 80 chars.
+    3. Else the filename stem (last path segment, extension stripped)
+       truncated to 80 chars; "" when both are empty.
+
+    Pure and deterministic: handles CRLF/newline line endings, blank lines
+    and filenames with no extension.
+    """
+
+    def _collapse(value: str) -> str:
+        return " ".join(value.split())[:ACCOUNT_LABEL_MAX_CHARS]
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if _ACCOUNT_LINE_RE.search(line):
+            label = _collapse(line)
+            if label:
+                return label
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        lowered = line.lower()
+        if any(keyword in lowered for keyword in _ACCOUNT_KEYWORDS):
+            label = _collapse(line)
+            if label:
+                return label
+    return _collapse(_filename_stem(filename))
 
 
 def _parse_tesseract_tsv_confidence(tsv_path: str) -> Optional[float]:
@@ -445,7 +505,12 @@ def bank_prompt() -> str:
         "Extract the bank statement as JSON: the account name and a rows "
         "array with date (ISO), description, amount (signed decimal string; "
         "negative = debit) and running_balance (or null) for every "
-        "transaction line."
+        "transaction line. On a credit-card statement, purchases/charges "
+        "are NEGATIVE amounts (money out) and payments/credits are "
+        "POSITIVE, matching this negative = debit convention even when the "
+        "statement itself prints purchases unsigned/positive and payments "
+        "negative (its \"Purchases and Adjustments\" / \"Payments and "
+        "Other Credits\" totals show the raw statement sign convention)."
     )
 
 
@@ -858,6 +923,22 @@ def _build_preview(
 
     fields_model, field_warnings = _extract_fields(resolved_kind, joined)
     warnings.extend(field_warnings)
+
+    # §12.2: a blank extracted bank account gets the deterministic
+    # fallback label (account-number line > keyword line > filename stem)
+    # BEFORE the fields payload is built, so the bridge/duplicate status
+    # runs the same account the commit will. The §11.5a edited-fields
+    # commit path never reaches this — a client-supplied account stays
+    # verbatim there.
+    if resolved_kind == "bank_statement" and isinstance(
+        fields_model, BankStatementFields
+    ):
+        if not fields_model.account.strip():
+            fields_model = fields_model.model_copy(
+                update={
+                    "account": suggest_account_label(filename, joined),
+                }
+            )
 
     preview = DocumentPreview(
         kind=resolved_kind,  # type: ignore[arg-type]

@@ -48,6 +48,7 @@ from api.services.documents import (  # noqa: E402
 from api.database import SessionLocal  # noqa: E402
 from api.models import MortgageStatement  # noqa: E402
 from api.services.documents import mortgage_payoff_plan  # noqa: E402
+from api.services.documents import suggest_account_label  # noqa: E402
 
 W2_TEXT = (
     "Form W-2 Wage and Earned Statement\n"
@@ -1703,6 +1704,243 @@ def test_commit_without_fields_re_extracts(client: TestClient, monkeypatch) -> N
     )
     assert response.status_code == 201, response.text
     assert response.json()["status"] == "committed"
+
+# ---------------------------------------------------------------------------
+# §12.2 — bank account-label fallback + bank prompt sign guidance
+# ---------------------------------------------------------------------------
+
+#: Realistic BOA eStmt text: legal boilerplate mentioning the account
+#: keywords appears BEFORE the account-number line, so the keyword scan
+#: alone would grab the wrong line.
+BOA_STATEMENT_TEXT = (
+    "Bank of America eStatement\n"
+    "Learn more about spending, saving and budgeting on the go —\n"
+    "credit cards stored within a digital wallet.\n"
+    "Enjoy free online banking with an eligible U.S. checking or savings\n"
+    "account.\n"
+    "\n"
+    "Account Number:   3340    2895   5110\n"
+    "For the statement period December 7, 2025 - January 6, 2026\n"
+)
+
+
+def test_suggest_account_label_prefers_account_number_line() -> None:
+    """The account-number line wins over earlier keyword/boilerplate lines."""
+    label = suggest_account_label("eStmt_2026-01-06.pdf", BOA_STATEMENT_TEXT)
+    # Whitespace is collapsed to single spaces; the rest is verbatim.
+    assert label == "Account Number: 3340 2895 5110"
+    assert "3340" in label and "5110" in label
+
+
+def test_suggest_account_label_matches_hash_spelling() -> None:
+    """``Account#`` / ``Account #`` (no colon) are matched too."""
+    assert (
+        suggest_account_label("n.pdf", "Monthly summary\nAccount# 7077096985\n")
+        == "Account# 7077096985"
+    )
+    assert (
+        suggest_account_label("n.pdf", "Account # 3097190072\n")
+        == "Account # 3097190072"
+    )
+
+
+def test_suggest_account_label_keyword_line_fallback() -> None:
+    """Without an account-number line, the first keyword line is used."""
+    text = (
+        "Monthly statement\n"
+        "Navy Federal Credit Union\n"
+        "\n"
+        "  EveryDay   Checking \n"
+        "APY on savings grows with your balance.\n"
+    )
+    label = suggest_account_label("statement.txt", text)
+    assert label == "EveryDay Checking"
+
+
+def test_suggest_account_label_filename_stem_fallback() -> None:
+    """No text lines at all: the filename stem (extension stripped)."""
+    assert (
+        suggest_account_label("navy-checking-2026-11.csv", "")
+        == "navy-checking-2026-11"
+    )
+    # Extensionless names keep the full name; dotted names strip only the
+    # final extension; Windows separators and a bare path tail work too.
+    assert suggest_account_label("Monthly Statement", "") == "Monthly Statement"
+    assert suggest_account_label("a.b.txt", "") == "a.b"
+    assert suggest_account_label("folder/statement.pdf", "") == "statement"
+
+
+def test_suggest_account_label_handles_crlf_and_blank_lines() -> None:
+    """CRLF endings and blank lines are handled in both scans."""
+    text = (
+        "Some header\r\n"
+        "\r\n"
+        "Your   savings   account\r\n"
+        "\r\n"
+        "\n"
+        "Account number: 3340 2895 5110\r\n"
+    )
+    assert (
+        suggest_account_label("stmt.pdf", text)
+        == "Account number: 3340 2895 5110"
+    )
+    assert suggest_account_label("stmt.pdf", "Your   savings   account\r\n") == (
+        "Your savings account"
+    )
+
+
+def test_suggest_account_label_truncates_to_eighty_chars() -> None:
+    """Both text-derived labels and filename stems cap at 80 characters."""
+    label = suggest_account_label(
+        "n.pdf", "Account Number: " + "9" * 200 + "\n"
+    )
+    assert len(label) == documents_service.ACCOUNT_LABEL_MAX_CHARS == 80
+    stem = suggest_account_label("x" * 200 + ".pdf", "")
+    assert len(stem) == 80
+
+
+def test_suggest_account_label_empty_everything_returns_empty_string() -> None:
+    assert suggest_account_label("", "") == ""
+    assert suggest_account_label(".pdf", "") == ""
+
+
+def test_bank_prompt_documents_credit_card_sign_convention() -> None:
+    """Credit-card guidance: purchases negative, payments positive."""
+    prompt = documents_service.bank_prompt()
+    assert "NEGATIVE" in prompt
+    assert "POSITIVE" in prompt
+    assert "Purchases and Adjustments" in prompt
+
+
+def test_preview_bank_blank_account_falls_back_to_number_line(
+    client: TestClient, monkeypatch
+) -> None:
+    """A blank extracted account is filled from the statement's
+    account-number line before the fields payload is built."""
+    _login(client)
+    bank = BankStatementFields(
+        account="",
+        rows=[
+            BankRow(
+                date="2026-01-15", description="ACME PAYROLL", amount="2500.00"
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    response = client.post(
+        "/api/documents/preview",
+        json={
+            "filename": "eStmt_2026-01-06.txt",
+            "content_type": "text/plain",
+            "text": BOA_STATEMENT_TEXT,
+            "kind": "bank_statement",
+        },
+    )
+    assert response.status_code == 200, response.text
+    fields = response.json()["fields"]
+    assert fields["account"] == "Account Number: 3340 2895 5110"
+    # The filled account flows through the bridge identically: the row
+    # status is computed for the same statement the commit will run.
+    assert fields["rows_status"] == [{"duplicate": False, "errors": []}]
+
+
+def test_preview_bank_blank_account_keyword_fallback(
+    client: TestClient, monkeypatch
+) -> None:
+    """No account-number line: the first keyword line fills the account."""
+    _login(client)
+    bank = BankStatementFields(account="")
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    response = client.post(
+        "/api/documents/preview",
+        json={
+            "filename": "statement.txt",
+            "content_type": "text/plain",
+            "text": "EveryDay Checking\nAPY statement",
+            "kind": "bank_statement",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["fields"]["account"] == "EveryDay Checking"
+
+
+def test_preview_bank_non_blank_account_is_kept(client: TestClient, monkeypatch) -> None:
+    """A non-blank extracted account is never overridden."""
+    _login(client)
+    bank = BankStatementFields(
+        account="checking",
+        rows=[
+            BankRow(
+                date="2026-01-15", description="ACME PAYROLL", amount="2500.00"
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    response = client.post(
+        "/api/documents/preview", json=_bank_preview_body(bank)
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["fields"]["account"] == "checking"
+
+
+def test_commit_edited_fields_keeps_client_account_verbatim(
+    client: TestClient, monkeypatch
+) -> None:
+    """The §11.5a ``fields`` commit path never overrides the client's
+    account: a blank supplied account stays blank (no fallback fill), and
+    a supplied account is stored verbatim even when the text carries a
+    different account-number line."""
+    from api.database import SessionLocal
+
+    _login(client)
+    rows = [
+        BankRow(
+            date="2026-01-15", description="ACME PAYROLL", amount="2500.00"
+        ),
+        BankRow(
+            date="2026-01-16", description="BILLS", amount="-2500.00"
+        ),
+    ]
+    blank_response, _calls = _commit_with_fields(
+        client,
+        monkeypatch,
+        kind="bank_statement",
+        text=BOA_STATEMENT_TEXT,
+        filename="eStmt-blank.txt",
+        fields={"account": "", "rows": [row.model_dump(mode="json") for row in rows]},
+    )
+    assert blank_response.status_code == 201, blank_response.text
+    assert blank_response.json()["imported"] == 2
+    with SessionLocal() as db:
+        blank_batch = db.get(models.ImportBatch, blank_response.json()["batch_id"])
+        assert blank_batch is not None
+        # A blank supplied account stays blank — the preview fill never
+        # reaches the edited commit path.
+        assert blank_batch.account == ""
+
+    # Distinct rows (no dedupe collision): a supplied account is stored
+    # verbatim even when the text carries a different account-number line.
+    supplied_response, _calls2 = _commit_with_fields(
+        client,
+        monkeypatch,
+        kind="bank_statement",
+        text=BOA_STATEMENT_TEXT,
+        filename="eStmt-verbatim.txt",
+        fields={
+            "account": "  3340 2895 5110  ",
+            "rows": [row.model_dump(mode="json") for row in rows],
+        },
+    )
+    assert supplied_response.status_code == 201, supplied_response.text
+    assert supplied_response.json()["imported"] == 2
+    with SessionLocal() as db:
+        supplied_batch = db.get(
+            models.ImportBatch, supplied_response.json()["batch_id"]
+        )
+        assert supplied_batch is not None
+        # Verbatim client edit (coerced only by the shared strip), not the
+        # statement's full account-number line.
+        assert supplied_batch.account == "3340 2895 5110"
 
 # ---------------------------------------------------------------------------
 # §11.9 — mortgage payoff planner
