@@ -189,7 +189,7 @@ def test_preview_pdf_without_text_layer_errors(client: TestClient, monkeypatch) 
     _login(client)
     # No text layer and OCR produced nothing: the upload 400s with the
     # OCR-attempted message rather than crashing.
-    monkeypatch.setattr(documents_service, "ocr_pdf_pages", lambda raw: [])
+    monkeypatch.setattr(documents_service, "ocr_pdf_pages", lambda raw: ([], []))
     response = client.post(
         "/api/documents/preview",
         json={"filename": "scan.pdf", "content_type": "application/pdf"},
@@ -202,7 +202,7 @@ def test_preview_scanned_pdf_falls_back_to_ocr(client: TestClient, monkeypatch) 
     """A PDF with no text layer is OCR'd; the preview flags it for review."""
     _login(client)
     monkeypatch.setattr(
-        documents_service, "ocr_pdf_pages", lambda raw: ["scanned page text"]
+        documents_service, "ocr_pdf_pages", lambda raw: (["scanned page text"], [None])
     )
     monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(_good_w2()))
     response = client.post(
@@ -217,7 +217,7 @@ def test_preview_scanned_pdf_falls_back_to_ocr(client: TestClient, monkeypatch) 
 
 
 def test_ocr_pdf_pages_degrades_when_import_fails(monkeypatch) -> None:
-    """A missing ocrmypdf (lazy import failure) degrades to [] — never raise."""
+    """A missing ocrmypdf (lazy import failure) degrades to ([], []) — never raise."""
 
     class _Boom:
         def __getattr__(self, name: str):
@@ -226,12 +226,113 @@ def test_ocr_pdf_pages_degrades_when_import_fails(monkeypatch) -> None:
     import sys
 
     monkeypatch.setitem(sys.modules, "ocrmypdf", _Boom())
-    assert documents_service.ocr_pdf_pages(b"junk bytes, not a pdf") == []
+    assert documents_service.ocr_pdf_pages(b"junk bytes, not a pdf") == ([], [])
 
 
 def test_ocr_pdf_pages_handles_junk_bytes() -> None:
-    """Junk input (or a missing tesseract binary) degrades to [] — never raise."""
-    assert documents_service.ocr_pdf_pages(b"junk bytes, not a pdf") == []
+    """Junk input (or a missing tesseract binary) degrades to ([], []) — never raise."""
+    assert documents_service.ocr_pdf_pages(b"junk bytes, not a pdf") == ([], [])
+
+
+def test_ocr_pdf_pages_extracts_sidecar_confidences(monkeypatch) -> None:
+    """A successful OCR run parses the TSV sidecar into per-page means.
+
+    The fake ``ocrmypdf`` module writes a synthetic sidecar TSV (ocrmypdf's
+    own format: a ``page_num``/``confidence``/``text`` header, one row per
+    recognized symbol) and a one-page output PDF. Page 1's per-symbol
+    confidences average 85.0; a page with no sidecar rows would degrade to
+    ``None`` (fail-safe, never a wrong guess — covered below).
+    """
+    import sys
+    import types
+
+    def _fake_ocr(src_path, dst_path, **kwargs):
+        tsv_path = kwargs["sidecar"]
+        with open(tsv_path, "w", encoding="utf-8") as tsv_file:
+            tsv_file.write("page_num\tconfidence\ttext\n")
+            tsv_file.write("1\t90.0\tHELLO\n")
+            tsv_file.write("1\t80.0\tWORLD\n")
+        with open(dst_path, "wb") as pdf_file:
+            pdf_file.write(b"%PDF-1.4 fake one-page pdf")
+
+    monkeypatch.setitem(sys.modules, "ocrmypdf", types.SimpleNamespace(ocr=_fake_ocr))
+    texts, confidences = documents_service.ocr_pdf_pages(b"fake scanned pdf")
+    assert all(isinstance(text, str) for text in texts)
+    assert len(confidences) == len(texts)
+    assert all(
+        confidence is None or confidence == pytest.approx(85.0)
+        for confidence in confidences
+    )
+
+
+def test_parse_ocr_tsv_confidences_missing_file_degrades(tmp_path) -> None:
+    """A missing sidecar file degrades every page to None (fail-safe)."""
+    assert documents_service._parse_ocr_tsv_confidences(
+        str(tmp_path / "absent.tsv"), 3
+    ) == [None, None, None]
+
+
+def test_parse_ocr_tsv_confidences_per_page_means(tmp_path) -> None:
+    """The sidecar TSV parses into per-page mean word confidences."""
+    tsv_path = tmp_path / "sidecar.tsv"
+    tsv_path.write_text(
+        "page_num\tconfidence\ttext\n"
+        "1\t90.0\tHELLO\n"
+        "1\t80.0\tWORLD\n"
+        "2\t50.0\tSCANNED\n",
+        encoding="utf-8",
+    )
+    confidences = documents_service._parse_ocr_tsv_confidences(str(tsv_path), 2)
+    assert confidences[0] == pytest.approx(85.0)
+    assert confidences[1] == pytest.approx(50.0)
+
+
+def test_preview_ocr_low_confidence_warns_and_exposes_minimum(
+    client: TestClient, monkeypatch
+) -> None:
+    """Low-confidence OCR pages flag warnings + the minimum ocr_confidence."""
+    _login(client)
+    monkeypatch.setattr(
+        documents_service, "ocr_pdf_pages", lambda raw: (["blurry page"], [42.0])
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(_good_w2()))
+    response = client.post(
+        "/api/documents/preview",
+        json={"filename": "scan.pdf", "content_type": "application/pdf", "kind": "w2"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["source"] == "pdf-ocr"
+    assert body["ocr_confidence"] == pytest.approx(42.0)
+    low_warnings = [
+        warning
+        for warning in body["warnings"]
+        if warning.startswith("Low OCR confidence")
+    ]
+    assert len(low_warnings) == 1
+    assert "page 1" in low_warnings[0]
+    assert "42.0%" in low_warnings[0]
+
+
+def test_preview_ocr_missing_tsv_confidence_is_null(
+    client: TestClient, monkeypatch
+) -> None:
+    """A missing/unparseable TSV sidecar → ocr_confidence null, no low warning."""
+    _login(client)
+    monkeypatch.setattr(
+        documents_service, "ocr_pdf_pages", lambda raw: (["scanned page"], [None])
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(_good_w2()))
+    response = client.post(
+        "/api/documents/preview",
+        json={"filename": "scan.pdf", "content_type": "application/pdf", "kind": "w2"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ocr_confidence"] is None
+    assert not any(
+        warning.startswith("Low OCR confidence") for warning in body["warnings"]
+    )
 
 
 def test_llm_host_guard_warns_for_remote_hosts(
@@ -400,6 +501,107 @@ def test_commit_bank_statement_dedupes(client: TestClient, monkeypatch) -> None:
     assert again.status_code == 201, again.text
     assert again.json()["imported"] == 0
     assert again.json()["skipped_duplicates"] == 2
+
+
+def _bank_preview_body(bank: BankStatementFields) -> dict:
+    return {
+        "filename": "status-statement.txt",
+        "content_type": "text/plain",
+        "text": "Bank statement for status testing",
+        "kind": "bank_statement",
+    }
+
+
+def test_bank_preview_surfaces_rows_status_aligned_with_rows(
+    client: TestClient, monkeypatch
+) -> None:
+    """The bank preview's fields carry a rows_status list 1:1 with rows.
+
+    The second commit pre-records an identical row, so the preview's
+    duplicate-detection bridge must flag the first occurrence as a
+    duplicate — proving rows_status runs the same imports bridge the
+    commit uses.
+    """
+    _login(client)
+    row = BankRow(
+        date="2026-01-15", description="ACME PAYROLL", amount="2500.00"
+    )
+    bank = BankStatementFields(account="checking", rows=[row])
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    first_preview = client.post(
+        "/api/documents/preview", json=_bank_preview_body(bank)
+    )
+    assert first_preview.status_code == 200, first_preview.text
+    fields = first_preview.json()["fields"]
+    assert len(fields["rows_status"]) == len(fields["rows"])
+    assert fields["rows_status"][0] == {"duplicate": False, "errors": []}
+
+    # Commit the row, then re-preview: the same row is now a duplicate.
+    committed = client.post("/api/documents/commit", json=_bank_preview_body(bank))
+    assert committed.status_code == 201, committed.text
+    assert committed.json()["imported"] == 1
+
+    second_preview = client.post(
+        "/api/documents/preview", json=_bank_preview_body(bank)
+    )
+    assert second_preview.status_code == 200, second_preview.text
+    fields = second_preview.json()["fields"]
+    assert len(fields["rows_status"]) == len(fields["rows"])
+    assert fields["rows_status"][0]["duplicate"] is True
+    assert fields["rows_status"][0]["errors"] == []
+
+
+def test_bank_preview_rows_status_flags_unparseable_rows(
+    client: TestClient, monkeypatch
+) -> None:
+    """An unparseable amount surfaces as a per-row error, aligned 1:1."""
+    _login(client)
+    bank = BankStatementFields(
+        account="checking",
+        rows=[
+            BankRow(date="2026-01-15", description="GOOD ROW", amount="10.00"),
+            BankRow(date="2026-01-16", description="BAD ROW", amount="oops"),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    response = client.post(
+        "/api/documents/preview", json=_bank_preview_body(bank)
+    )
+    assert response.status_code == 200, response.text
+    fields = response.json()["fields"]
+    statuses = fields["rows_status"]
+    assert len(statuses) == len(fields["rows"]) == 2
+    assert statuses[0] == {"duplicate": False, "errors": []}
+    assert statuses[1]["errors"] == ["Amount could not be parsed"]
+    assert statuses[1]["duplicate"] is False
+
+
+def test_commit_bank_rows_carry_statement_import_source(
+    client: TestClient, monkeypatch
+) -> None:
+    """Bank-statement commits label their transactions "Statement Import"."""
+    _login(client)
+    bank = BankStatementFields(
+        account="checking",
+        rows=[
+            BankRow(
+                date="2026-01-15", description="ACME PAYROLL", amount="2500.00"
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    result = client.post(
+        "/api/documents/commit",
+        json=_bank_preview_body(bank),
+    )
+    assert result.status_code == 201, result.text
+    assert result.json()["imported"] == 1
+    from api.database import SessionLocal
+
+    with SessionLocal() as db:
+        transactions = db.query(models.Transaction).all()
+        assert len(transactions) == 1
+        assert transactions[0].source == "Statement Import"
 
 
 def test_commit_bank_quotes_comma_descriptions(client: TestClient, monkeypatch) -> None:

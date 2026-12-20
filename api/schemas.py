@@ -376,9 +376,13 @@ class ImportCommitRequest(BaseModel):
 
     account: str = Field(default="", max_length=80)
     filename: str = Field(default="", max_length=200)
+    #: Transaction source label; defaults to ``"CSV Import"`` for the CSV
+    #: importer. The bank-statement document path overrides it with
+    #: ``"Statement Import"`` so the report grids can tell the two apart.
+    source: str = Field(default="CSV Import", max_length=40)
     rows: List[ImportCommitRow] = Field(min_length=1, max_length=MAX_IMPORT_ROWS)
 
-    @field_validator("account", "filename")
+    @field_validator("account", "filename", "source")
     @classmethod
     def _strip_text(cls, value: str) -> str:
         return value.strip()
@@ -1662,6 +1666,10 @@ class DocumentPreview(BaseModel):
     warnings: List[str]
     #: Validated per-kind extraction; money travels as decimal strings.
     fields: Dict[str, Any]
+    #: Minimum per-page mean OCR confidence (0-100) across OCR'd pages;
+    #: null when the document was not OCR'd or the TSV sidecar was
+    #: missing/unparseable (fail-safe — never blocks the preview).
+    ocr_confidence: Optional[float] = None
 
 
 class DocumentCommitRequest(BaseModel):

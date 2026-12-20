@@ -1,5 +1,5 @@
 import { useRef, useState, type ChangeEvent } from "react";
-import type { ColDef } from "ag-grid-community";
+import type { ColDef, ICellRendererParams } from "ag-grid-community";
 import {
   CalendarDays,
   FileText,
@@ -45,7 +45,7 @@ import {
   w2FieldRows,
 } from "@/lib/documents";
 import type { BankRow } from "@/lib/documents";
-import { formatDateTime, safeErrorMessage } from "@/lib/format";
+import { formatDateTime, formatPercent, safeErrorMessage } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import type {
@@ -75,11 +75,17 @@ function isPdf(file: File): boolean {
 }
 
 /**
- * Bank-statement preview columns: date/description/amount only. The backend
- * preview rows carry no per-row duplicate/error flags, so the commit toast
- * (imported + skipped duplicates) and the warnings list are the status
- * surface for this slice.
+ * Bank-statement preview columns: date/description/amount plus a Status
+ * column rendering the preview's per-row duplicate/error flags (the same
+ * imports-bridge status the CSV importer's grid shows). Errors win over
+ * duplicates; a clean row renders an outline "Ready" badge.
  */
+function bankRowStatus(row: BankRow): "ready" | "duplicate" | "error" {
+  if (row.errors.length > 0) return "error";
+  if (row.duplicate) return "duplicate";
+  return "ready";
+}
+
 function makeBankPreviewColumnDefs(): ColDef<BankRow>[] {
   return [
     { field: "date", headerName: "Date", maxWidth: 130, valueFormatter: dateFormatter },
@@ -89,6 +95,34 @@ function makeBankPreviewColumnDefs(): ColDef<BankRow>[] {
       headerName: "Amount",
       maxWidth: 140,
       valueFormatter: signedMoneyFormatter,
+    },
+    {
+      colId: "status",
+      headerName: "Status",
+      maxWidth: 150,
+      sortable: false,
+      filter: false,
+      cellRenderer: (params: ICellRendererParams<BankRow>) => {
+        if (!params.data) return null;
+        const status = bankRowStatus(params.data);
+        if (status === "error") {
+          const errors = params.data.errors;
+          const truncated =
+            errors.length > 1
+              ? `${errors[0]} (+${errors.length - 1} more)`
+              : errors[0];
+          return (
+            <span className="inline-flex items-center gap-1 text-destructive" title={errors.join("\n")}>
+              <TriangleAlert className="size-3.5 shrink-0" />
+              <span className="truncate text-xs">{truncated}</span>
+            </span>
+          );
+        }
+        if (status === "duplicate") {
+          return <Badge variant="warning">Duplicate</Badge>;
+        }
+        return <Badge variant="outline">Ready</Badge>;
+      },
     },
   ];
 }
@@ -323,6 +357,11 @@ export function DocumentUploadCard({
               {preview.duplicate && (
                 <Badge variant="warning">
                   Matches previously imported "{preview.duplicate_of ?? "file"}"
+                </Badge>
+              )}
+              {preview.source === "pdf-ocr" && preview.ocr_confidence !== null && (
+                <Badge variant="outline">
+                  OCR confidence {formatPercent(preview.ocr_confidence)}
                 </Badge>
               )}
             </div>

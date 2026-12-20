@@ -300,6 +300,71 @@ def test_commit_inserts_dedupes_and_respects_sign_rules(client: TestClient) -> N
     assert other_account["valid_rows"] == 2
 
 
+def test_commit_honors_a_custom_source_label(client: TestClient) -> None:
+    """A non-default source (e.g. the statement path's "Statement Import")
+    labels the committed transactions instead of falling back to "CSV Import".
+    """
+    _login(client)
+    csv_text = "Date,Description,Amount,Category\n2026-03-01,Salary,1000.00,Salary\n"
+    preview = _preview(client, csv_text, account="checking")
+    rows = [
+        {
+            "line": row["line"],
+            "date": row["date"],
+            "description": row["description"],
+            "amount": row["amount"],
+            "category": row["category"],
+        }
+        for row in preview["rows"]
+        if not row["errors"] and not row["duplicate"]
+    ]
+    committed = client.post(
+        "/api/imports/commit",
+        json={
+            "account": "checking",
+            "filename": "mar.csv",
+            "rows": rows,
+            "source": "Statement Import",
+        },
+    )
+    assert committed.status_code == 201, committed.text
+    assert committed.json()["imported"] == 1
+
+    listed = client.get("/api/tracker/transactions")
+    assert listed.status_code == 200
+    transactions = listed.json()
+    assert len(transactions) == 1
+    assert transactions[0]["source"] == "Statement Import"
+
+
+def test_commit_blank_source_falls_back_to_csv_import(client: TestClient) -> None:
+    """A whitespace-only source strips down to the "CSV Import" default."""
+    _login(client)
+    csv_text = "Date,Description,Amount,Category\n2026-04-01,Salary,1000.00,Salary\n"
+    preview = _preview(client, csv_text, account="checking")
+    rows = [
+        {
+            "line": row["line"],
+            "date": row["date"],
+            "description": row["description"],
+            "amount": row["amount"],
+            "category": row["category"],
+        }
+        for row in preview["rows"]
+        if not row["errors"] and not row["duplicate"]
+    ]
+    committed = client.post(
+        "/api/imports/commit",
+        json={"account": "checking", "rows": rows, "source": "   "},
+    )
+    assert committed.status_code == 201, committed.text
+    listed = client.get("/api/tracker/transactions")
+    assert listed.status_code == 200
+    transactions = listed.json()
+    assert len(transactions) == 1
+    assert transactions[0]["source"] == "CSV Import"
+
+
 def test_commit_multiset_dedupe_preserves_identical_rows(
     client: TestClient,
 ) -> None:

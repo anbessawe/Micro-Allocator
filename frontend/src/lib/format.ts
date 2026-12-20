@@ -40,9 +40,19 @@ export function formatQuantity(
   return `${negative ? "-" : ""}${groupThousands(whole)}${trimmed ? `.${trimmed}` : ""}`;
 }
 
-export function formatPercent(value: string | null | undefined): string {
+/**
+ * Format a percentage for display. String inputs go through the existing
+ * truncating money-style path; number inputs (e.g. OCR confidences on the
+ * tesseract 0-100 scale) round to one decimal — confidence is a percentage,
+ * not money, so it never picks up the currency formatting. Non-finite
+ * numbers degrade to an em-dash rather than showing "NaN%".
+ */
+export function formatPercent(value: string | number | null | undefined): string {
   if (value === null || value === undefined || value === "") return "—";
-  const raw = String(value).trim();
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? `${value.toFixed(1)}%` : "—";
+  }
+  const raw = value.trim();
   if (!MONEY_PATTERN.test(raw)) return raw;
   const [whole, fraction = ""] = raw.replace(/^[+-]/, "").split(".");
   const decimals = fraction.slice(0, 2);

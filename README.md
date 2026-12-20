@@ -77,16 +77,29 @@ Notes:
   summary card and the mortgage-statement upload card). The bank-statement PDF
   card feeds the same preview→commit flow as the CSV importer (LLM rows →
   bridge CSV → dedupe by import hash) and previews its extracted transactions
-  in an AG Grid (date/description/amount). Both upload cards
+  in an AG Grid (date/description/amount) with a **Status** column: the
+  preview response carries a `rows_status` list (per-row `duplicate` flag +
+  `errors`) aligned 1:1 with `fields.rows`, computed by the same imports
+  bridge the commit uses (degrades to empty status when the bridge output
+  does not align). Both upload cards
   follow the CSV importer's preview → warnings/duplicate badge → commit flow;
   PDFs are read client-side as base64 (caps: 10 MB raw, 400,000 characters of
   text). The preview reports its origin in `source` (`pdf-text-layer`,
   `pdf-ocr`, `pdf-no-text-layer` or `upload-text`): scanned PDFs without a text
   layer are recognized with OCRmyPDF/Tesseract (`--skip-text` keeps existing
   text pages untouched) and flagged for manual review; if OCR finds nothing,
-  the upload is rejected with a 400. The `ocrmypdf` import is lazy and the OCR
-  step fails safe to `[]`, so the endpoint never 500s when the OCR binaries are
-  absent. When `LLM_HOST` points at a non-local endpoint, previews additionally
+  the upload is rejected with a 400. OCR runs additionally write an ocrmypdf
+  TSV sidecar: the preview exposes `ocr_confidence` (the minimum per-page mean
+  word confidence, 0-100, or `null` when the sidecar is missing/unparseable),
+  shows an "OCR confidence {n}%" badge for OCR'd documents, and appends one
+  "Low OCR confidence (page N: X%)" warning per page below 60% (capped at the
+  first 3). The `ocrmypdf` import is lazy and the OCR
+  step fails safe to `([], [])`, so the endpoint never 500s when the OCR binaries are
+  absent. Bank-statement rows commit with source `"Statement Import"` (the CSV
+  importer keeps `"CSV Import"`; `ImportCommitRequest.source` carries the
+  label, max 40 chars), and the Incomes/Payments report transaction grids show
+  a **Source** column so manual vs CSV vs statement rows are distinguishable.
+  When `LLM_HOST` points at a non-local endpoint, previews additionally
   carry a warning that document text was sent remotely (warn, never block).
   Committed W-2s and 1099-INT/DIVs feed `GET /api/documents/tax-documents` into
   the Tax section's read-only "Employment income & withholding" grid (with a

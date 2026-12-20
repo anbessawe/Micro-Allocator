@@ -83,6 +83,10 @@ export interface BankRow {
   date: string;
   description: string;
   amount: string;
+  /** Per-row duplicate flag from the preview's imports-bridge status. */
+  duplicate: boolean;
+  /** Per-row parse/validation errors from the preview's imports-bridge status. */
+  errors: string[];
 }
 
 /** W-2 display rows: Employer, EIN, Tax year, State, Box 1 … Box 17. */
@@ -218,25 +222,49 @@ export function mortgageSummaryRows(fields: Record<string, unknown>): FieldRow[]
 }
 
 /**
- * Bank-statement display rows. Only the three documented fields
- * (date, description, amount) are read; missing/wrong-typed rows are
- * skipped. Amounts stay decimal strings for the grid formatters.
+ * Bank-statement display rows. The three documented fields
+ * (date, description, amount) plus the per-row preview status
+ * (``duplicate`` / ``errors``) that rides alongside the rows in
+ * ``fields.rows_status``, aligned 1:1 by index. Missing/wrong-typed rows
+ * are skipped; amounts stay decimal strings for the grid formatters. When
+ * the payload lacks the status (older responses), every row defaults to
+ * ``duplicate: false`` / ``errors: []`` — backward compatible.
  */
 export function bankRows(fields: Record<string, unknown>): BankRow[] {
   const raw = fields["rows"];
   if (!Array.isArray(raw)) return [];
+  const rawStatus = fields["rows_status"];
+  const statuses = Array.isArray(rawStatus) ? rawStatus : [];
   const rows: BankRow[] = [];
-  for (const item of raw) {
+  for (const [rawIndex, item] of raw.entries()) {
     if (typeof item !== "object" || item === null) continue;
     const record = item as Record<string, unknown>;
     const date = textValue(record, "date");
     const description = textValue(record, "description");
     const amount = moneyValue(record, "amount");
     if (date === "" && description === "" && amount === null) continue;
+    // rows_status aligns 1:1 with the raw rows array by index (skipped
+    // malformed rows keep the alignment intact — it indexes the payload,
+    // not the display list).
+    const status = statuses[rawIndex];
+    const statusRecord =
+      typeof status === "object" && status !== null
+        ? (status as Record<string, unknown>)
+        : undefined;
+    const duplicate =
+      statusRecord !== undefined && statusRecord["duplicate"] === true;
+    const errors =
+      statusRecord !== undefined && Array.isArray(statusRecord["errors"])
+        ? statusRecord["errors"].filter(
+            (error): error is string => typeof error === "string",
+          )
+        : [];
     rows.push({
       date: date || "—",
       description: description || "—",
       amount: amount ?? "—",
+      duplicate,
+      errors,
     });
   }
   return rows;

@@ -676,6 +676,9 @@ export interface DocumentPreview {
   warnings: string[];
   /** Per-kind extraction; money travels as decimal strings. */
   fields: Record<string, unknown>;
+  /** Minimum per-page mean OCR confidence (0-100) across OCR'd pages;
+   * null when not OCR'd or the TSV sidecar was missing/unparseable. */
+  ocr_confidence: number | null;
 }
 
 export interface DocumentCommitResult {

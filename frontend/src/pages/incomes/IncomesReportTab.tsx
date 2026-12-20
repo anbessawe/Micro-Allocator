@@ -79,6 +79,7 @@ export function IncomesReportTab() {
     { field: "category", headerName: "Category" },
     { field: "subcategory", headerName: "Subcategory", valueFormatter: textFormatter },
     { field: "amount", headerName: "Amount", valueFormatter: moneyFormatter },
+    { field: "source", headerName: "Source", maxWidth: 130, valueFormatter: textFormatter },
     { field: "notes", headerName: "Notes", valueFormatter: textFormatter },
     {
       colId: "actions",

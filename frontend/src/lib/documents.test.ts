@@ -216,7 +216,7 @@ describe("mortgageSummaryRows", () => {
 });
 
 describe("bankRows", () => {
-  it("maps well-shaped rows to display rows", () => {
+  it("maps well-shaped rows to display rows with default status", () => {
     const rows = bankRows({
       account: "checking",
       rows: [
@@ -225,9 +225,76 @@ describe("bankRows", () => {
       ],
     });
     expect(rows).toEqual([
-      { date: "2026-01-15", description: "ACME PAYROLL", amount: "2500.00" },
-      { date: "2026-01-16", description: "COFFEE SHOP", amount: "-4.50" },
+      {
+        date: "2026-01-15",
+        description: "ACME PAYROLL",
+        amount: "2500.00",
+        duplicate: false,
+        errors: [],
+      },
+      {
+        date: "2026-01-16",
+        description: "COFFEE SHOP",
+        amount: "-4.50",
+        duplicate: false,
+        errors: [],
+      },
     ]);
+  });
+
+  it("surfaces duplicate flags and errors from rows_status", () => {
+    const rows = bankRows({
+      rows: [
+        { date: "2026-01-15", description: "ACME PAYROLL", amount: "2500.00" },
+        { date: "2026-01-16", description: "BAD ROW", amount: "oops" },
+      ],
+      rows_status: [
+        { duplicate: true, errors: [] },
+        { duplicate: false, errors: ["Amount could not be parsed"] },
+      ],
+    });
+    expect(rows[0].duplicate).toBe(true);
+    expect(rows[0].errors).toEqual([]);
+    expect(rows[1].duplicate).toBe(false);
+    expect(rows[1].errors).toEqual(["Amount could not be parsed"]);
+  });
+
+  it("defaults to false/[] when the status payload is absent or malformed", () => {
+    const rows = bankRows({
+      rows: [{ date: "2026-01-15", description: "OK", amount: "1.00" }],
+      rows_status: "not-a-list",
+    });
+    expect(rows[0].duplicate).toBe(false);
+    expect(rows[0].errors).toEqual([]);
+
+    const missing = bankRows({
+      rows: [{ date: "2026-01-15", description: "OK", amount: "1.00" }],
+    });
+    expect(missing[0].duplicate).toBe(false);
+    expect(missing[0].errors).toEqual([]);
+
+    // Non-string entries inside the errors list are filtered out.
+    const mixed = bankRows({
+      rows: [{ date: "2026-01-15", description: "OK", amount: "1.00" }],
+      rows_status: [{ duplicate: false, errors: ["bad", 7, null] }],
+    });
+    expect(mixed[0].errors).toEqual(["bad"]);
+  });
+
+  it("keeps rows_status aligned by raw index when rows are malformed", () => {
+    const rows = bankRows({
+      rows: [
+        { date: 5 },
+        { date: "2026-01-15", description: "OK", amount: "1.00" },
+      ],
+      rows_status: [
+        { duplicate: true, errors: ["ignored — malformed row"] },
+        { duplicate: false, errors: [] },
+      ],
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].duplicate).toBe(false);
+    expect(rows[0].errors).toEqual([]);
   });
 
   it("skips malformed rows and returns [] when rows is absent", () => {
@@ -240,7 +307,15 @@ describe("bankRows", () => {
           null,
         ],
       }),
-    ).toEqual([{ date: "2026-01-15", description: "OK", amount: "1.00" }]);
+    ).toEqual([
+      {
+        date: "2026-01-15",
+        description: "OK",
+        amount: "1.00",
+        duplicate: false,
+        errors: [],
+      },
+    ]);
     expect(bankRows({})).toEqual([]);
   });
 });

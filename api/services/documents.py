@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import base64
 import binascii
+import csv
 import hashlib
 import io
 import os
 import tempfile
 from datetime import date, datetime, timedelta
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict
@@ -44,6 +45,11 @@ ALLOWED_PDF_CONTENT_TYPES = {"application/pdf"}
 ALLOWED_TEXT_SUFFIXES = {".txt", ".text", ".md"}
 
 _RATE_SCALE = Decimal("0.0001")
+#: Tesseract word-confidence (0-100) below which an OCR'd page is flagged for
+#: manual review; pages at or above it are considered confidently recognized.
+_OCR_LOW_CONFIDENCE_THRESHOLD = 60.0
+#: Cap on the per-page low-confidence OCR warnings in one preview.
+_OCR_LOW_CONFIDENCE_WARNING_CAP = 3
 _W2_MONEY_FIELDS = (
     "box1_wages",
     "box2_federal_withheld",
@@ -117,17 +123,60 @@ def extract_pdf_text(raw: bytes) -> List[str]:
         return []
 
 
-def ocr_pdf_pages(raw: bytes) -> List[str]:
+def _parse_ocr_tsv_confidences(tsv_path: str, page_count: int) -> List[Optional[float]]:
+    """Parse ocrmypdf's TSV sidecar into per-page mean word confidences.
+
+    The sidecar is ocrmypdf's own TSV (not Tesseract's): a ``page_num`` /
+    ``confidence`` / ``text`` header followed by one row per recognized
+    symbol, with pages separated by form feeds. Confidence is tesseract's
+    0-100 scale. The parse is fail-safe: a missing file, unreadable rows or
+    an all-zero layout degrades that page to ``None`` (no confidence), so
+    the caller never crashes on a malformed sidecar.
     """
-    Run OCRmyPDF over a scanned PDF and return per-page text.
+    confidences: List[Optional[float]] = [None] * max(page_count, 0)
+    sums = [Decimal("0")] * max(page_count, 0)
+    counts = [0] * max(page_count, 0)
+    try:
+        with open(tsv_path, encoding="utf-8") as tsv_file:
+            reader = csv.DictReader(tsv_file, delimiter="\t")
+            for record in reader:
+                raw_page = (record.get("page_num") or "").strip()
+                raw_conf = (record.get("confidence") or "").strip()
+                if not raw_page.isdigit() or not raw_conf:
+                    continue
+                page_index = int(raw_page) - 1
+                if not 0 <= page_index < page_count:
+                    continue
+                try:
+                    confidence = Decimal(raw_conf)
+                except InvalidOperation:
+                    continue
+                if not confidence.is_finite():
+                    continue
+                sums[page_index] += confidence
+                counts[page_index] += 1
+    except (OSError, csv.Error, UnicodeDecodeError):
+        return [None] * max(page_count, 0)
+    for index in range(page_count):
+        if counts[index] > 0:
+            confidences[index] = float(sums[index] / counts[index])
+    return confidences
+
+
+def ocr_pdf_pages(raw: bytes) -> Tuple[List[str], List[Optional[float]]]:
+    """
+    Run OCRmyPDF over a scanned PDF and return per-page text + confidence.
 
     The ``ocrmypdf`` import is lazy so the module stays importable without the
     dependency (the local dev venv may lack it, and the prod image installs it
     via pip). The PDF is written to a temporary file and OCR'd with
     ``skip_text=True`` — pages that already carry a text layer are left
-    untouched, only image-only pages get OCR'd. The searchable PDF is then read
-    back with :func:`extract_pdf_text`. Any failure (missing ocrmypdf, missing
-    tesseract binary, parse error) degrades to ``[]`` — OCR never crashes the
+    untouched, only image-only pages get OCR'd — plus a ``sidecar`` TSV whose
+    per-symbol confidences feed :func:`_parse_ocr_tsv_confidences` for a
+    per-page mean confidence (``None`` when the sidecar is missing or
+    unparseable). The searchable PDF is then read back with
+    :func:`extract_pdf_text`. Any failure (missing ocrmypdf, missing tesseract
+    binary, parse error) degrades to ``([], [])`` — OCR never crashes the
     upload endpoint.
     """
     src_path = ""
@@ -139,6 +188,7 @@ def ocr_pdf_pages(raw: bytes) -> List[str]:
             src.write(raw)
             src_path = src.name
         dst_path = src_path + ".ocr.pdf"
+        tsv_path = dst_path + ".tsv"
         ocrmypdf.ocr(
             src_path,
             dst_path,
@@ -146,13 +196,16 @@ def ocr_pdf_pages(raw: bytes) -> List[str]:
             language="eng",
             output_type="pdf",
             jobs=1,
+            sidecar=tsv_path,
         )
         with open(dst_path, "rb") as ocr_file:
-            return extract_pdf_text(ocr_file.read())
+            page_texts = extract_pdf_text(ocr_file.read())
+        confidences = _parse_ocr_tsv_confidences(tsv_path, len(page_texts))
+        return page_texts, confidences
     except Exception:
-        return []
+        return [], []
     finally:
-        for path in (src_path, dst_path):
+        for path in (src_path, dst_path, dst_path + ".tsv"):
             if path:
                 try:
                     os.remove(path)
@@ -182,14 +235,16 @@ def llm_host_is_local() -> bool:
 
 def prepare_document_text(
     *, filename: str, content_type: str, raw: bytes, provided_text: Optional[str]
-) -> Tuple[List[str], str]:
+) -> Tuple[List[str], str, List[Optional[float]]]:
     """
-    Return ``(page_texts, source)`` for an upload.
+    Return ``(page_texts, source, ocr_confidences)`` for an upload.
 
     ``source`` is one of ``"pdf-text-layer"``, ``"pdf-ocr"`` (scanned PDFs
     recognized by OCRmyPDF/Tesseract), ``"pdf-no-text-layer"`` or
     ``"upload-text"``. PDFs are parsed with pypdf; image-only PDFs fall back
-    to OCR (:func:`ocr_pdf_pages`, which degrades to ``[]`` on any failure);
+    to OCR (:func:`ocr_pdf_pages`, which degrades to ``([], [])`` on any
+    failure) and carry a per-page mean OCR confidence (``None`` entries when
+    the TSV sidecar is missing/unparseable; ``[]`` for non-OCR sources);
     text uploads must supply ``provided_text`` (the browser reads files with
     ``file.text()``, exactly like the CSV importer).
     """
@@ -205,11 +260,11 @@ def prepare_document_text(
         page_texts = extract_pdf_text(raw)
         if not any(page.strip() for page in page_texts):
             # Scanned/image-only PDF: try OCR (fail-safe degrades to []).
-            ocr_texts = ocr_pdf_pages(raw)
+            ocr_texts, ocr_confidences = ocr_pdf_pages(raw)
             if any(page.strip() for page in ocr_texts):
-                return ocr_texts, "pdf-ocr"
-            return [], "pdf-no-text-layer"
-        return page_texts, "pdf-text-layer"
+                return ocr_texts, "pdf-ocr", ocr_confidences
+            return [], "pdf-no-text-layer", []
+        return page_texts, "pdf-text-layer", []
     if content_type.startswith("text/") or suffix in ALLOWED_TEXT_SUFFIXES:
         text = (provided_text or "").strip()
         if not text:
@@ -221,7 +276,7 @@ def prepare_document_text(
             raise ValueError(
                 f"Document text exceeds the {MAX_TEXT_CHARS} character limit"
             )
-        return [text], "upload-text"
+        return [text], "upload-text", []
     raise ValueError(f"Unsupported content type: {content_type}")
 
 
@@ -545,9 +600,48 @@ def _coerce_bank(fields: BankStatementFields) -> BankStatementFields:
     return fields.model_copy(update={"account": fields.account.strip(), "rows": rows})
 
 
-def _fields_payload(model: BaseModel) -> Dict[str, Any]:
-    """Serialize a coerced model to JSON-safe values (Decimals as strings)."""
-    return model.model_dump(mode="json")
+def _fields_payload(
+    db: Session, kind: str, fields_model: BaseModel
+) -> Dict[str, Any]:
+    """Serialize a coerced model to JSON-safe values (Decimals as strings).
+
+    For ``bank_statement`` the payload additionally carries a ``rows_status``
+    list aligned 1:1 with ``fields.rows``: the per-row ``duplicate`` flag and
+    ``errors`` list computed by the *same* :func:`imports_service.preview_import`
+    bridge that ``_commit_bank`` runs at commit time (without committing), so
+    the preview grid can show duplicate/error status before the commit. The
+    bridge may drop or reorder rows in future — when its output is not the same
+    length as ``fields.rows``, the status degrades to empty lists per row
+    (fail-safe, never a wrong alignment).
+    """
+    payload = fields_model.model_dump(mode="json")
+    if kind == "bank_statement" and isinstance(payload.get("rows"), list):
+        rows_count = len(payload["rows"])
+        statuses: List[Dict[str, Any]] = []
+        try:
+            assert isinstance(fields_model, BankStatementFields)
+            csv_text = _bank_bridge_csv(fields_model)
+            bridge = imports_service.preview_import(
+                db,
+                ImportPreviewRequest(csv_text=csv_text, account=fields_model.account),
+            )
+            aligned = len(bridge.rows) == rows_count
+            for row in bridge.rows:
+                statuses.append(
+                    {
+                        "duplicate": bool(row.duplicate) if aligned else False,
+                        "errors": list(row.errors) if aligned else [],
+                    }
+                )
+            if len(statuses) < rows_count:
+                statuses.extend(
+                    {"duplicate": False, "errors": []}
+                    for _ in range(rows_count - len(statuses))
+                )
+        except Exception:
+            statuses = []
+        payload["rows_status"] = statuses[:rows_count]
+    return payload
 
 
 # ---------------------------------------------------------------------------
@@ -601,7 +695,7 @@ def _build_preview(
     kind: Optional[str],
 ) -> Tuple[DocumentPreview, str]:
     """Run the full preview pipeline; return (preview, source fingerprint)."""
-    page_texts, source = prepare_document_text(
+    page_texts, source, ocr_confidences = prepare_document_text(
         filename=filename, content_type=content_type, raw=raw, provided_text=provided_text
     )
     if source == "pdf-no-text-layer":
@@ -624,11 +718,27 @@ def _build_preview(
         else hashlib.sha256(joined.encode("utf-8")).hexdigest()
     )
     warnings: List[str] = []
+    ocr_confidence: Optional[float] = None
     if source == "pdf-ocr":
         warnings.append(
             "OCR'd from a scanned PDF — verify the extracted text against "
             "the original."
         )
+        known = [value for value in ocr_confidences if value is not None]
+        if known:
+            ocr_confidence = min(known)
+        # One warning per low-confidence page (tesseract 0-100 scale), capped
+        # at the first 3 so a badly scanned document does not flood the list.
+        low_flagged = 0
+        for index, value in enumerate(ocr_confidences):
+            if value is None or low_flagged >= 3:
+                continue
+            if value < _OCR_LOW_CONFIDENCE_THRESHOLD:
+                low_flagged += 1
+                warnings.append(
+                    f"Low OCR confidence (page {index + 1}: "
+                    f"{value:.1f}%) — verify the extracted text."
+                )
     if not llm_host_is_local():
         warnings.append(
             "LLM_HOST is not local — document text was sent to a remote "
@@ -655,7 +765,8 @@ def _build_preview(
         duplicate=duplicate,
         duplicate_of=existing.filename if existing is not None else None,
         warnings=warnings,
-        fields=_fields_payload(fields_model),
+        fields=_fields_payload(db, resolved_kind, fields_model),
+        ocr_confidence=ocr_confidence,
     )
     return preview, fingerprint
 
@@ -865,16 +976,27 @@ def _csv_quote(value: str) -> str:
     return value
 
 
-def _commit_bank(
-    db: Session, fields: BankStatementFields, filename: str, warnings: List[str]
-) -> Tuple[int, int]:
-    """Feed extracted bank rows through the CSV imports preview/commit path."""
+def _bank_bridge_csv(fields: BankStatementFields) -> str:
+    """Serialize bank-statement rows into the CSV the imports bridge parses.
+
+    Shared by the preview path (:func:`_fields_payload`, which surfaces the
+    bridge's per-row duplicate/error flags) and the commit path
+    (:func:`_commit_bank`), so both always run the exact same rows through
+    :func:`imports_service.preview_import`.
+    """
     csv_lines = ["Date,Description,Amount"]
     for row in fields.rows[:MAX_BANK_ROWS]:
         csv_lines.append(
             f"{_csv_quote(row.date)},{_csv_quote(row.description)},{_csv_quote(row.amount)}"
         )
-    csv_text = "\n".join(csv_lines) + "\n"
+    return "\n".join(csv_lines) + "\n"
+
+
+def _commit_bank(
+    db: Session, fields: BankStatementFields, filename: str, warnings: List[str]
+) -> Tuple[int, int]:
+    """Feed extracted bank rows through the CSV imports preview/commit path."""
+    csv_text = _bank_bridge_csv(fields)
     preview = imports_service.preview_import(
         db, ImportPreviewRequest(csv_text=csv_text, account=fields.account)
     )
@@ -902,7 +1024,10 @@ def _commit_bank(
     result = imports_service.commit_import(
         db,
         ImportCommitRequest(
-            account=fields.account, filename=filename, rows=commit_rows
+            account=fields.account,
+            filename=filename,
+            rows=commit_rows,
+            source=imports_service.STATEMENT_IMPORT_SOURCE,
         ),
     )
     return result.imported, result.skipped_duplicates

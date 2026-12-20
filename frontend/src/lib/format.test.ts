@@ -75,6 +75,15 @@ describe("formatPercent", () => {
   ])("formats %s as %s", (input, expected) => {
     expect(formatPercent(input)).toBe(expected);
   });
+
+  it("formats numeric confidences with one decimal", () => {
+    expect(formatPercent(85)).toBe("85.0%");
+    expect(formatPercent(42.34)).toBe("42.3%");
+    expect(formatPercent(0)).toBe("0.0%");
+    expect(formatPercent(null)).toBe("—");
+    expect(formatPercent(undefined)).toBe("—");
+    expect(formatPercent(Number.NaN)).toBe("—");
+  });
 });
 
 describe("addMoneyStrings", () => {

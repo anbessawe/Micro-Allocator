@@ -38,6 +38,10 @@ from api.schemas import (
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
 IMPORT_SOURCE = "CSV Import"
+#: Source label for transactions committed through the bank-statement
+#: document path (``api.services.documents._commit_bank``), which shares the
+#: CSV importer's preview/commit plumbing but must stay distinguishable.
+STATEMENT_IMPORT_SOURCE = "Statement Import"
 
 _DATE_FORMATS: Tuple[str, ...] = (
     "%Y-%m-%d",
@@ -504,6 +508,7 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
 
 def commit_import(db: Session, payload: ImportCommitRequest) -> ImportCommitResult:
     """Insert approved CSV rows in one transaction, skipping duplicates."""
+    source = payload.source.strip() or IMPORT_SOURCE
     categories = _category_map(db)
     validated: List[Tuple[ImportCommitRow, Decimal, str]] = []
     for row in payload.rows:
@@ -544,7 +549,7 @@ def commit_import(db: Session, payload: ImportCommitRequest) -> ImportCommitResu
             category=row.category.strip(),
             subcategory=row.subcategory.strip(),
             is_child_support=(row.category.strip() == "Child Support"),
-            source=IMPORT_SOURCE,
+            source=source,
             notes=row.notes.strip() or note_text,
             import_hash=row_hash,
         )

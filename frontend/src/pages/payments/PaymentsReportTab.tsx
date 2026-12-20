@@ -86,6 +86,7 @@ export function PaymentsReportTab() {
       headerName: "Amount (signed)",
       valueFormatter: moneyFormatter,
     },
+    { field: "source", headerName: "Source", maxWidth: 130, valueFormatter: textFormatter },
     { field: "notes", headerName: "Notes", valueFormatter: textFormatter },
     {
       colId: "actions",
