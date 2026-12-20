@@ -1,0 +1,537 @@
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ImportsInbox } from "@/components/imports/ImportsInbox";
+import { api } from "@/lib/api";
+import type {
+  Category,
+  DocumentPreview,
+  ImportCommitResult,
+  ImportPreview,
+  ImportPreviewRow,
+} from "@/types";
+
+vi.mock("@/lib/api", () => ({
+  api: {
+    get: vi.fn(),
+    post: vi.fn(),
+    put: vi.fn(),
+    delete: vi.fn(),
+    download: vi.fn(),
+  },
+  login: vi.fn(),
+  logout: vi.fn(),
+}));
+
+const CATEGORIES: Category[] = [
+  {
+    id: 1,
+    name: "Food & Dining",
+    description: "Groceries, restaurants",
+    is_income: false,
+    parent_category: null,
+  },
+  {
+    id: 2,
+    name: "Other Income",
+    description: "Other sources of income",
+    is_income: true,
+    parent_category: null,
+  },
+];
+
+/** jsdom's File lacks ``text()`` and ``webkitRelativePath``; stub both. */
+function fakeFile(
+  path: string,
+  contents = "file body",
+  overrides: { type?: string; lastModified?: number; size?: number } = {},
+): File {
+  const file = new File([contents], path.split("/").pop() ?? path, {
+    type: overrides.type ?? "text/plain",
+  });
+  Object.defineProperty(file, "text", {
+    value: () => Promise.resolve(contents),
+  });
+  Object.defineProperty(file, "webkitRelativePath", {
+    value: path,
+  });
+  if (overrides.lastModified !== undefined) {
+    Object.defineProperty(file, "lastModified", {
+      value: overrides.lastModified,
+    });
+  }
+  if (overrides.size !== undefined) {
+    Object.defineProperty(file, "size", { value: overrides.size });
+  }
+  return file;
+}
+
+/** The item card for a path: the queue renders each item inside a Card. */
+function itemCard(path: string): HTMLElement {
+  const heading = screen.getByText(path);
+  const card = heading.closest('[data-slot="card"]');
+  if (card === null) throw new Error(`No queue card for ${path}`);
+  return card as HTMLElement;
+}
+
+function fileInput(): HTMLInputElement {
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]');
+  if (input === null) throw new Error("No folder input rendered");
+  return input;
+}
+
+function documentPreview(
+  overrides: Partial<DocumentPreview> = {},
+): DocumentPreview {
+  return {
+    kind: "w2",
+    filename: "w2.pdf",
+    source: "pdf-text-layer",
+    page_count: 1,
+    duplicate: false,
+    duplicate_of: null,
+    warnings: [],
+    fields: { employer: "ACME", tax_year: 2025 },
+    ocr_confidence: null,
+    ...overrides,
+  };
+}
+
+function previewRow(
+  overrides: Partial<ImportPreviewRow> = {},
+): ImportPreviewRow {
+  return {
+    line: 1,
+    date: "2026-01-15",
+    description: "Coffee shop",
+    amount: "-4.50",
+    category: "Food & Dining",
+    category_source: "bank",
+    bank_category: "Coffee",
+    duplicate: false,
+    errors: [],
+    ...overrides,
+  };
+}
+
+function csvPreview(rows: ImportPreviewRow[]): ImportPreview {
+  return {
+    columns: ["Date", "Description", "Amount", "Category"],
+    mapping: {
+      date: "Date",
+      description: "Description",
+      amount: "Amount",
+      debit: null,
+      credit: null,
+      category: "Category",
+    },
+    rows,
+    warnings: [],
+    total_rows: rows.length,
+    valid_rows: rows.filter(
+      (row) => row.errors.length === 0 && !row.duplicate,
+    ).length,
+    duplicate_rows: rows.filter((row) => row.duplicate).length,
+    invalid_rows: rows.filter((row) => row.errors.length > 0).length,
+    new_category_rows: rows.filter(
+      (row) =>
+        row.errors.length === 0 &&
+        !row.duplicate &&
+        row.category_source === "new",
+    ).length,
+  };
+}
+
+function csvCommitResult(): ImportCommitResult {
+  return {
+    imported: 1,
+    skipped_duplicates: 0,
+    transaction_ids: [1],
+    skipped_lines: [],
+    batch_id: 4,
+  };
+}
+
+/** Route the mocked api.get (categories) + api.post (preview) responses. */
+function stubApi(options: {
+  categories?: Category[] | Error;
+  /** Preview responses keyed by the posted filename. */
+  previews?: Record<string, DocumentPreview | Error>;
+  defaultPreview?: DocumentPreview;
+  csvPreview?: ImportPreview;
+}) {
+  vi.mocked(api.get).mockImplementation((path: string) => {
+    if (path === "/api/tracker/categories") {
+      return options.categories instanceof Error
+        ? Promise.reject(options.categories)
+        : Promise.resolve(options.categories ?? CATEGORIES);
+    }
+    return Promise.resolve([]);
+  });
+  vi.mocked(api.post).mockImplementation(
+    (path: string, body?: unknown): Promise<unknown> => {
+      if (path === "/api/documents/preview") {
+        const record = (body ?? {}) as { filename?: string };
+        const name = record.filename ?? "";
+        const response =
+          options.previews?.[name] ?? options.defaultPreview ?? documentPreview();
+        return response instanceof Error
+          ? Promise.reject(response)
+          : Promise.resolve(response);
+      }
+      if (path === "/api/imports/preview") {
+        return Promise.resolve(
+          options.csvPreview ?? csvPreview([previewRow()]),
+        );
+      }
+      if (path === "/api/documents/commit") {
+        return Promise.resolve({
+          status: "committed",
+          document_id: 9,
+          imported: 1,
+          skipped_duplicates: 0,
+          batch_id: null,
+          warnings: [],
+        });
+      }
+      if (path === "/api/imports/commit") {
+        return Promise.resolve(csvCommitResult());
+      }
+      return Promise.resolve({});
+    },
+  );
+}
+
+/** Fire the hidden folder input with a list of fake files. */
+function selectFiles(files: File[]): void {
+  fireEvent.change(fileInput(), { target: { files } });
+}
+
+function dropFiles(files: File[]): void {
+  const zone = screen.getByText(/Drop statement PDFs/).closest("div");
+  if (zone === null) throw new Error("No drop zone rendered");
+  fireEvent.drop(zone, {
+    dataTransfer: {
+      items: files.map(() => ({ webkitGetAsEntry: () => null })),
+      files,
+    },
+  });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("ImportsInbox — empty state", () => {
+  it("shows the empty state before any scan", () => {
+    stubApi({});
+    render(<ImportsInbox />);
+    expect(screen.getByText("Import inbox")).toBeInTheDocument();
+    expect(screen.getByText("No files queued")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Select a folder or drop statement PDFs, text files or CSVs here.",
+      ),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("ImportsInbox — scanning + document auto-preview", () => {
+  it("queues a document and auto-previews it without the kind field", async () => {
+    stubApi({});
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("statements/w2.txt", "w2 text")]);
+    await waitFor(() => {
+      expect(screen.getByText("statements/w2.txt")).toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith(
+        "/api/documents/preview",
+        expect.objectContaining({
+          filename: "w2.txt",
+          content_type: "text/plain",
+          text: "w2 text",
+        }),
+      );
+    });
+    // The kind is omitted so the backend sniffs it.
+    const previewBody = vi
+      .mocked(api.post)
+      .mock.calls.find(([path]) => path === "/api/documents/preview")?.[1] as
+      | Record<string, unknown>
+      | undefined;
+    expect(previewBody?.["kind"]).toBeUndefined();
+    // The scan summary reports the queued file.
+    expect(screen.getByText(/1 file queued/)).toBeInTheDocument();
+  });
+
+  it("processes documents sequentially (one preview in flight at a time)", async () => {
+    const first = deferred();
+    const second = deferred();
+    stubApi({
+      previews: {
+        "a.pdf": first.promise as unknown as DocumentPreview,
+        "b.pdf": second.promise as unknown as DocumentPreview,
+      },
+    });
+    render(<ImportsInbox />);
+    selectFiles([
+      fakeFile("a.pdf", "a text", { lastModified: 1 }),
+      fakeFile("b.pdf", "b text", { lastModified: 2 }),
+    ]);
+    await waitFor(() => {
+      const previewCalls = vi
+        .mocked(api.post)
+        .mock.calls.filter(([path]) => path === "/api/documents/preview");
+      expect(previewCalls.length).toBeGreaterThanOrEqual(1);
+    });
+    // Only the first file is previewing while its request is pending.
+    const previewCalls = vi
+      .mocked(api.post)
+      .mock.calls.filter(([path]) => path === "/api/documents/preview");
+    expect(previewCalls).toHaveLength(1);
+    first.resolve(documentPreview({ filename: "a.pdf" }));
+    await waitFor(() => {
+      const done = vi
+        .mocked(api.post)
+        .mock.calls.filter(([path]) => path === "/api/documents/preview");
+      expect(done.length).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it("re-previews with the explicit kind when the user overrides it", async () => {
+    stubApi({ defaultPreview: documentPreview() });
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("statements/mystery.txt", "mystery text")]);
+    await waitFor(() => {
+      expect(screen.getByText("statements/mystery.txt")).toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(
+        vi
+          .mocked(api.post)
+          .mock.calls.filter(([path]) => path === "/api/documents/preview"),
+      ).toHaveLength(1);
+    });
+    // Override the sniffed kind: the re-preview must carry the explicit kind.
+    fireEvent.click(screen.getByRole("combobox", { name: /document type/i }));
+    fireEvent.click(screen.getByText("Mortgage statement"));
+    await waitFor(() => {
+      const bodies = vi
+        .mocked(api.post)
+        .mock.calls.filter(([path]) => path === "/api/documents/preview")
+        .map(([, body]) => body as Record<string, unknown>);
+      expect(bodies).toHaveLength(2);
+      expect(bodies[1]!["kind"]).toBe("mortgage");
+      expect(bodies[1]!["filename"]).toBe("mystery.txt");
+    });
+  });
+
+  it("falls back to a retryable error item when the preview fails", async () => {
+    stubApi({
+      previews: { "bad.pdf": new Error("Extraction failed: LLM down.") },
+    });
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("bad.pdf")]);
+    await waitFor(() => {
+      expect(screen.getByText("Preview failed")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Extraction failed: LLM down.")).toBeInTheDocument();
+  });
+});
+
+describe("ImportsInbox — CSV items wait for account + Preview", () => {
+  it("does not auto-preview CSVs; Preview posts the account", async () => {
+    stubApi({});
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("exports/capital-one-2026.csv", "date,amount\n2026-01-15,-4.50")]);
+    await waitFor(() => {
+      expect(screen.getByText("exports/capital-one-2026.csv")).toBeInTheDocument();
+    });
+    // The account is pre-filled from the filename stem; no preview yet.
+    const accountInput = await screen.findByLabelText("Account");
+    expect(accountInput).toHaveValue("capital-one-2026");
+    const importPreviews = vi
+      .mocked(api.post)
+      .mock.calls.filter(([path]) => path === "/api/imports/preview");
+    expect(importPreviews).toHaveLength(0);
+    // Click the item's Preview button (scoped to its card).
+    const previewButton = within(itemCard("exports/capital-one-2026.csv")).getByRole(
+      "button",
+      { name: /^Preview$/i },
+    );
+    fireEvent.click(previewButton);
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith("/api/imports/preview", {
+        csv_text: expect.stringContaining("2026-01-15"),
+        account: "capital-one-2026",
+      });
+    });
+  });
+});
+
+describe("ImportsInbox — commit all clean", () => {
+  it("commits only the clean items, with unedited preview fields", async () => {
+    stubApi({
+      defaultPreview: documentPreview({
+        kind: "w2",
+        fields: { employer: "ACME", tax_year: 2025 },
+        warnings: [],
+      }),
+    });
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("w2.txt")]);
+    await waitFor(() => {
+      expect(screen.getByLabelText("Employer")).toBeInTheDocument();
+    });
+    const commitAll = screen.getByRole("button", {
+      name: /^Commit all clean/i,
+    });
+    expect(commitAll).toBeEnabled();
+    fireEvent.click(commitAll);
+    await waitFor(() => {
+      const commits = vi
+        .mocked(api.post)
+        .mock.calls.filter(([path]) => path === "/api/documents/commit");
+      expect(commits).toHaveLength(1);
+    });
+    const commitBody = vi
+      .mocked(api.post)
+      .mock.calls.find(([path]) => path === "/api/documents/commit")?.[1] as {
+        kind?: string;
+        fields?: Record<string, unknown>;
+      };
+    expect(commitBody["kind"]).toBe("w2");
+    expect(commitBody["fields"]?.["employer"]).toBe("ACME");
+    expect(commitBody["fields"]?.["tax_year"]).toBe(2025);
+  });
+
+  it("excludes flagged (duplicate/warning) documents", async () => {
+    stubApi({
+      defaultPreview: documentPreview({
+        warnings: ["Low OCR confidence on a page."],
+      }),
+    });
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("w2.txt")]);
+    await waitFor(() => {
+      expect(screen.getByText("Preview warnings")).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("button", { name: /^Commit all clean/i }),
+    ).toBeDisabled();
+    const commits = vi
+      .mocked(api.post)
+      .mock.calls.filter(([path]) => path === "/api/documents/commit");
+    expect(commits).toHaveLength(0);
+  });
+});
+
+describe("ImportsInbox — merge on rescan", () => {
+  it("keeps existing items untouched and queues only new files", async () => {
+    stubApi({});
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("w2.txt", "w2 text", { lastModified: 1000 })]);
+    await waitFor(() => {
+      expect(screen.getByText("w2.txt")).toBeInTheDocument();
+    });
+    vi.mocked(api.post).mockClear();
+    // Re-scan the SAME file (same key) plus a new one.
+    selectFiles([
+      fakeFile("w2.txt", "w2 text", { lastModified: 1000 }),
+      fakeFile("alt.txt", "alt text", { lastModified: 2000 }),
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText("alt.txt")).toBeInTheDocument();
+    });
+    // Only the new file previews again — the existing item is untouched.
+    const previewCalls = vi
+      .mocked(api.post)
+      .mock.calls.filter(([path]) => path === "/api/documents/preview");
+    expect(previewCalls).toHaveLength(1);
+    expect(previewCalls[0]?.[1]).toMatchObject({ filename: "alt.txt" });
+    expect(screen.getByText(/Scan complete/)).toBeInTheDocument();
+  });
+});
+
+describe("ImportsInbox — remove + clear", () => {
+  it("removes a single item", async () => {
+    stubApi({});
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("w2.txt")]);
+    await waitFor(() => {
+      expect(screen.getByText("w2.txt")).toBeInTheDocument();
+    });
+    fireEvent.click(
+      within(itemCard("w2.txt")).getByRole("button", { name: /Remove/i }),
+    );
+    expect(screen.queryByText("w2.txt")).not.toBeInTheDocument();
+    expect(screen.getByText("No files queued")).toBeInTheDocument();
+  });
+
+  it("clears the whole queue", async () => {
+    stubApi({});
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("w2.txt")]);
+    await waitFor(() => {
+      expect(screen.getByText("w2.txt")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Clear queue/i }));
+    expect(screen.getByText("No files queued")).toBeInTheDocument();
+    expect(screen.queryByText("w2.txt")).not.toBeInTheDocument();
+  });
+});
+
+describe("ImportsInbox — drag and drop", () => {
+  it("queues dropped files via the files fallback", async () => {
+    stubApi({});
+    render(<ImportsInbox />);
+    dropFiles([fakeFile("dropped.txt", "dropped text")]);
+    await waitFor(() => {
+      expect(screen.getByText("dropped.txt")).toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith(
+        "/api/documents/preview",
+        expect.objectContaining({ filename: "dropped.txt" }),
+      );
+    });
+  });
+});
+
+describe("ImportsInbox — categories error state", () => {
+  it("shows the inline error alert with retry when categories fail", async () => {
+    stubApi({ categories: new Error("Could not load categories.") });
+    render(<ImportsInbox />);
+    await waitFor(() => {
+      expect(screen.getByText("Could not load categories")).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: /Retry/i })).toBeInTheDocument();
+    // Document queueing still works — the categories only feed CSV selects.
+    expect(screen.getByText("No files queued")).toBeInTheDocument();
+  });
+});
+
+/* ------------------------------- test helpers ------------------------------ */
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (err: unknown) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (err: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}

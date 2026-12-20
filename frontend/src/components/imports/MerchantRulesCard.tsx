@@ -31,8 +31,8 @@ import type { Category, MerchantRule } from "@/types";
  * Merchant → category rule management (§8.1): map description patterns to
  * categories when the bank provides no category. Higher priority wins;
  * patterns are matched case-insensitively as substrings. Extracted verbatim
- * from `BankImportCard.tsx` for the §12.2 Imports hub's rules tab; the CSV
- * import card renders the same component.
+ * from `BankImportCard.tsx` for the §12.2 Imports hub's rules tab (the card
+ * it came from is deleted; the hub's Rules tab is its only consumer).
  */
 export function MerchantRulesCard({ categories }: { categories: Category[] }) {
   const rules = useAsyncData(() => api.get<MerchantRule[]>("/api/imports/rules"), []);

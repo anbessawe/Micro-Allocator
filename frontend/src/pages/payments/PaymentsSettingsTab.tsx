@@ -4,13 +4,7 @@ import { toast } from "sonner";
 
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { Field } from "@/components/forms/Field";
-import { BankImportCard } from "@/components/imports/BankImportCard";
-import { BankCategoryAliasesCard } from "@/components/imports/BankCategoryAliasesCard";
-import { ImportHistoryCard } from "@/components/imports/ImportHistoryCard";
-import {
-  DocumentUploadCard,
-  MortgageSummaryCard,
-} from "@/components/imports/DocumentUploadCard";
+import { MortgageSummaryCard } from "@/components/mortgage/MortgageSummaryCard";
 import { MortgagePlannerCard } from "@/components/mortgage/MortgagePlannerCard";
 import { RecurringSchedulesCard } from "@/components/recurring/RecurringSchedulesCard";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -73,14 +67,10 @@ export function PaymentsSettingsTab() {
     (category) => !category.is_income,
   );
   const categoryNames = paymentCategories.map((category) => category.name);
-  // Bumping this remounts the mortgage summary card, refreshing it after
-  // each committed document upload (the upload card's onCommitted callback).
+  // Bumping this remounts the mortgage summary + planner cards, refreshing
+  // them after the monthly schedule is seeded from the summary card (the
+  // upload cards that used to bump it live in the Imports hub now).
   const [documentsNonce, setDocumentsNonce] = useState(0);
-  // Bumping this remounts the import-history card, refreshing it after each
-  // CSV commit, bank-statement commit or batch revert.
-  const [importsNonce, setImportsNonce] = useState(0);
-  // Bumping this reloads the bank-category aliases card after a mapping.
-  const [aliasesNonce, setAliasesNonce] = useState(0);
 
   const [form, setForm] = useState({
     date: todayIsoDate(),
@@ -284,39 +274,12 @@ export function PaymentsSettingsTab() {
         </CardContent>
       </Card>
 
-      <BankImportCard
-        categories={categories.data ?? []}
-        onImported={() => setImportsNonce((value) => value + 1)}
-        onAliasChanged={() => setAliasesNonce((value) => value + 1)}
-      />
-
-      <BankCategoryAliasesCard reloadNonce={aliasesNonce} />
-
-      <ImportHistoryCard key={importsNonce} />
-
-      <DocumentUploadCard
-        kind="bank_statement"
-        title="Import bank statement (PDF or text)"
-        description="Upload a bank statement PDF (or paste its text) to extract transactions, review the preview with suggested categories and duplicate flags, then commit them to the ledger."
-        onCommitted={() => {
-          setDocumentsNonce((value) => value + 1);
-          setImportsNonce((value) => value + 1);
-        }}
-      />
-
       <MortgageSummaryCard
         key={documentsNonce}
         onScheduleSeeded={() => setDocumentsNonce((value) => value + 1)}
       />
 
       <MortgagePlannerCard key={`planner-${documentsNonce}`} />
-
-      <DocumentUploadCard
-        kind="mortgage"
-        title="Import mortgage statement"
-        description="Upload a mortgage statement with a text layer (or paste the statement text) to extract the lender, payment split and remaining balance, review the preview, then commit it."
-        onCommitted={() => setDocumentsNonce((value) => value + 1)}
-      />
 
       <RecurringSchedulesCard
         kind="payment"

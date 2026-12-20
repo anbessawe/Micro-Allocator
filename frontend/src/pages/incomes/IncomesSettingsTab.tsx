@@ -4,13 +4,6 @@ import { toast } from "sonner";
 
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { Field } from "@/components/forms/Field";
-import { BankImportCard } from "@/components/imports/BankImportCard";
-import { BankCategoryAliasesCard } from "@/components/imports/BankCategoryAliasesCard";
-import { ImportHistoryCard } from "@/components/imports/ImportHistoryCard";
-import {
-  DocumentUploadCard,
-  TaxDocumentsHistoryCard,
-} from "@/components/imports/DocumentUploadCard";
 import { RecurringSchedulesCard } from "@/components/recurring/RecurringSchedulesCard";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -60,14 +53,6 @@ export function IncomesSettingsTab() {
     () => api.get<Category[]>("/api/tracker/categories"),
     [],
   );
-  // Bumping this remounts the W-2 history card, refreshing it after each
-  // committed document upload (the upload card's onCommitted callback).
-  const [documentsNonce, setDocumentsNonce] = useState(0);
-  // Bumping this remounts the import-history card, refreshing it after each
-  // CSV commit, bank-statement commit or batch revert.
-  const [importsNonce, setImportsNonce] = useState(0);
-  // Bumping this reloads the bank-category aliases card after a mapping.
-  const [aliasesNonce, setAliasesNonce] = useState(0);
   const incomeCategories = (categories.data ?? []).filter(
     (category) => category.is_income,
   );
@@ -267,42 +252,6 @@ export function IncomesSettingsTab() {
           </form>
         </CardContent>
       </Card>
-
-      <BankImportCard
-        categories={categories.data ?? []}
-        onImported={() => setImportsNonce((value) => value + 1)}
-        onAliasChanged={() => setAliasesNonce((value) => value + 1)}
-      />
-
-      <BankCategoryAliasesCard reloadNonce={aliasesNonce} />
-
-      <ImportHistoryCard key={importsNonce} />
-
-      <DocumentUploadCard
-        kind="bank_statement"
-        title="Import bank statement (PDF or text)"
-        description="Upload a bank statement PDF (or paste its text) to extract transactions, review the preview with suggested categories and duplicate flags, then commit them to the ledger."
-        onCommitted={() => {
-          setDocumentsNonce((value) => value + 1);
-          setImportsNonce((value) => value + 1);
-        }}
-      />
-
-      <DocumentUploadCard
-        kind="w2"
-        title="Import W-2 (PDF or text)"
-        description="Upload a W-2 with a text layer (or paste the statement text) to extract employer, EIN, tax year and the money boxes, review the preview, then commit it to the tax documents."
-        onCommitted={() => setDocumentsNonce((value) => value + 1)}
-      />
-
-      <DocumentUploadCard
-        kind="tax_1099"
-        title="Import 1099-INT / 1099-DIV (PDF or text)"
-        description="Upload a Form 1099-INT or 1099-DIV with a text layer (or paste the statement text) to extract the payer, TIN, tax year and the interest/dividend money boxes, review the preview, then commit it to the tax documents."
-        onCommitted={() => setDocumentsNonce((value) => value + 1)}
-      />
-
-      <TaxDocumentsHistoryCard key={documentsNonce} />
 
       <RecurringSchedulesCard
         kind="income"

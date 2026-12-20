@@ -1,0 +1,920 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+} from "react";
+import {
+  FolderOpen,
+  RefreshCw,
+  Trash2,
+  TriangleAlert,
+  Upload,
+} from "lucide-react";
+import { toast } from "sonner";
+
+import { CsvImportItem } from "@/components/imports/CsvImportItem";
+import { DocumentImportItem } from "@/components/imports/DocumentImportItem";
+import { EmptyState } from "@/components/common/States";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { api } from "@/lib/api";
+import {
+  commitFieldsFor,
+  describeCommit,
+  editableFieldsFor,
+  fileToBase64,
+  MAX_DOCUMENT_TEXT_CHARS,
+  MAX_UPLOAD_BYTES,
+} from "@/lib/documents";
+import { safeErrorMessage } from "@/lib/format";
+import { buildCommitRows } from "@/lib/imports";
+import {
+  csvIsClean,
+  defaultCsvAccount,
+  documentIsClean,
+  itemKey,
+  MAX_CSV_CHARS,
+  missingFromQueue,
+  planScan,
+  scanSummary,
+  walkDroppedEntries,
+} from "@/lib/importQueue";
+import type {
+  CsvQueueItem,
+  DocumentQueueItem,
+  EntryLike,
+  QueueItem,
+  ScanFileLike,
+  ScanPlan,
+} from "@/lib/importQueue";
+import { useAsyncData } from "@/lib/hooks";
+import type {
+  Category,
+  DocumentCommitResult,
+  DocumentKind,
+  DocumentPreview,
+  ImportCommitResult,
+  ImportPreview,
+} from "@/types";
+
+/** A scanned file held until its pipeline runs: scan metadata + the File.
+ *  `kind` is set when the user overrides the sniffed kind — the re-preview
+ *  then sends it explicitly (spec decision 4). */
+interface QueuedFile {
+  scan: ScanFileLike;
+  file: File;
+  kind: DocumentKind | null;
+}
+
+/** One preview body (the shared shape of both preview endpoints). */
+interface FilePayload {
+  filename: string;
+  content_type: string;
+  text: string | null;
+  raw_base64: string | null;
+}
+
+/**
+ * Read one queued file into its pipeline payload. Mirrors the caps the old
+ * upload cards enforced client-side: documents 10 MB raw / 400,000
+ * characters, CSVs 2,000,000 characters. Money stays decimal strings.
+ */
+async function readPayload(file: File): Promise<FilePayload> {
+  const isPdf =
+    file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+  if (isPdf) {
+    if (file.size > MAX_UPLOAD_BYTES) {
+      throw new Error(
+        `File is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB; limit ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB).`,
+      );
+    }
+    return {
+      filename: file.name,
+      content_type: "application/pdf",
+      text: null,
+      raw_base64: await fileToBase64(file),
+    };
+  }
+  const text = await file.text();
+  const isCsv = file.name.toLowerCase().endsWith(".csv");
+  const cap = isCsv ? MAX_CSV_CHARS : MAX_DOCUMENT_TEXT_CHARS;
+  if (text.length > cap) {
+    throw new Error(
+      `File is too large (${text.length.toLocaleString("en-US")} characters; limit ${cap.toLocaleString("en-US")}).`,
+    );
+  }
+  return {
+    filename: file.name,
+    content_type: isCsv ? file.type || "text/csv" : file.type || "text/plain",
+    text,
+    raw_base64: null,
+  };
+}
+
+/** `webkitGetAsEntry()` result guard — structural, test fakes included. */
+function isEntryLike(value: unknown): value is EntryLike {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Partial<EntryLike>;
+  return (
+    typeof record.isFile === "boolean" &&
+    typeof record.isDirectory === "boolean" &&
+    typeof record.name === "string"
+  );
+}
+
+/** The merge/queue predicate: only `.csv` files take the CSV pipeline. */
+function isCsvPath(path: string): boolean {
+  return path.toLowerCase().endsWith(".csv");
+}
+
+/**
+ * §12.2 Imports hub — the queue owner. A folder scan classifies every file
+ * (`planScan`), merges into the existing queue keyed by
+ * `path|size|lastModified` (append, don't replace), then runs ONE preview at
+ * a time: documents auto-preview with the kind omitted (the backend sniffs
+ * it), CSVs wait for an account label + explicit Preview. Every commit is
+ * explicit — "Commit all clean" walks only the clean items with their
+ * UNEDITED preview fields/rows. The queue is browser state: reloading loses
+ * it, re-scanning the folder is safe.
+ */
+export function ImportsInbox() {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  /** Keyed File references — queue items carry metadata; retries and the
+   *  bulk commit re-read the original File from here. */
+  const fileRefs = useRef<Map<string, File>>(new Map());
+  const [queue, setQueue] = useState<QueueItem[]>([]);
+  /** Files awaiting their turn in the sequential preview runner. */
+  const pendingRef = useRef<QueuedFile[]>([]);
+  const [running, setRunning] = useState(false);
+  const [processedCount, setProcessedCount] = useState(0);
+  const [scanNote, setScanNote] = useState<string | null>(null);
+  const [commitAllBusy, setCommitAllBusy] = useState(false);
+  const [commitAllProgress, setCommitAllProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
+
+  // `webkitdirectory` is not in React's input typings — set the DOM
+  // attributes in an effect (spec: no cast / @ts-expect-error).
+  useEffect(() => {
+    const input = fileInputRef.current;
+    if (input === null) return;
+    input.setAttribute("webkitdirectory", "");
+    input.setAttribute("directory", "");
+  }, []);
+
+  const categories = useAsyncData(
+    () => api.get<Category[]>("/api/tracker/categories"),
+    [],
+  );
+
+  /* ------------------------------ queue patching ----------------------------- */
+
+  const patchItem = useCallback(
+    (key: string, patch: (item: QueueItem) => QueueItem): void => {
+      setQueue((prev) =>
+        prev.map((item) => (item.key === key ? patch(item) : item)),
+      );
+    },
+    [],
+  );
+
+  /** Pipeline-narrowed patches: the union's `preview`/`commitResult` types
+   *  differ per variant, so each mutation guards on the pipeline first. */
+  const patchDocumentItem = useCallback(
+    (key: string, patch: (item: DocumentQueueItem) => DocumentQueueItem): void => {
+      setQueue((prev) =>
+        prev.map((item) =>
+          item.key === key && item.pipeline === "document"
+            ? patch(item)
+            : item,
+        ),
+      );
+    },
+    [],
+  );
+
+  const patchCsvItem = useCallback(
+    (key: string, patch: (item: CsvQueueItem) => CsvQueueItem): void => {
+      setQueue((prev) =>
+        prev.map((item) =>
+          item.key === key && item.pipeline === "csv" ? patch(item) : item,
+        ),
+      );
+    },
+    [],
+  );
+
+  /** Snapshot the queue for synchronous runner logic (stale closures are the
+   *  trap in the sequential loops below). */
+  const queueRef = useRef<QueueItem[]>([]);
+  useEffect(() => {
+    queueRef.current = queue;
+  }, [queue]);
+
+  function itemByKey(key: string): QueueItem | undefined {
+    return queueRef.current.find((item) => item.key === key);
+  }
+
+  function fileFor(item: QueueItem): File | undefined {
+    return fileRefs.current.get(item.key);
+  }
+
+  /* ------------------------------ scan + merge ------------------------------- */
+
+  function queueItemsFor(entries: ScanPlan["entries"]): QueueItem[] {
+    const items: QueueItem[] = [];
+    for (const entry of entries) {
+      const key = itemKey(entry);
+      const base = {
+        key,
+        path: entry.path,
+        size: entry.size,
+        lastModified: entry.lastModified,
+        status: "previewing" as const,
+        error: null,
+      };
+      if (entry.pipeline === "csv") {
+        items.push({
+          ...base,
+          status: "queued" as const,
+          pipeline: "csv",
+          account: defaultCsvAccount(entry.path),
+          preview: null,
+          overrides: {},
+          commitResult: null,
+        });
+      } else {
+        items.push({
+          ...base,
+          pipeline: "document",
+          kind: null,
+          preview: null,
+          editedFields: {},
+          tinRevealed: false,
+          commitResult: null,
+        });
+      }
+    }
+    return items;
+  }
+
+  /**
+   * Merge a scan into the queue: append the new files only (existing items
+   * in ANY state keep their state), remember their File references, and hand
+   * the document files to the sequential preview runner.
+   */
+  function ingestScan(
+    scanned: ReadonlyArray<ScanFileLike>,
+    fileByPath: ReadonlyMap<string, File>,
+  ): void {
+    const plan = planScan(scanned);
+    const existingKeys = new Set(queueRef.current.map((item) => item.key));
+    const fresh = missingFromQueue(existingKeys, plan);
+    const queued: QueuedFile[] = [];
+    for (const entry of fresh) {
+      const file = fileByPath.get(entry.path);
+      if (file !== undefined) queued.push({ scan: entry, file, kind: null });
+    }
+    const newItems = queueItemsFor(
+      fresh.filter((entry) => fileByPath.has(entry.path)),
+    );
+    for (const item of newItems) {
+      const entry = fresh.find((scan) => itemKey(scan) === item.key);
+      if (entry === undefined) continue;
+      const file = fileByPath.get(entry.path);
+      if (file !== undefined) fileRefs.current.set(item.key, file);
+    }
+    setQueue((prev) => [...prev, ...newItems]);
+    queueRef.current = [...queueRef.current, ...newItems];
+    setProcessedCount(0);
+    setScanNote(scanSummary(plan, newItems.length));
+    const documentQueue: QueuedFile[] = [];
+    for (const item of queued) {
+      if (!isCsvPath(item.scan.path)) documentQueue.push(item);
+    }
+    pendingRef.current.push(...documentQueue);
+    void runPreviewRunner();
+  }
+
+  function handleFolderChange(event: ChangeEvent<HTMLInputElement>): void {
+    const files = event.target.files;
+    if (files === null || files.length === 0) return;
+    const scanned: ScanFileLike[] = [];
+    const fileByPath = new Map<string, File>();
+    for (let index = 0; index < files.length; index += 1) {
+      const file = files[index];
+      if (file === undefined) continue;
+      // Directory picks expose webkitRelativePath; a flat multi-pick has ""
+      // there, so fall back to the bare name.
+      const path =
+        file.webkitRelativePath === "" ? file.name : file.webkitRelativePath;
+      scanned.push({
+        path,
+        size: file.size,
+        lastModified: file.lastModified,
+      });
+      fileByPath.set(path, file);
+    }
+    ingestScan(scanned, fileByPath);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
+
+  async function handleDrop(event: DragEvent<HTMLDivElement>): Promise<void> {
+    event.preventDefault();
+    const dataTransfer = event.dataTransfer;
+    const scanned: ScanFileLike[] = [];
+    const fileByPath = new Map<string, File>();
+
+    // Preferred path: walk the dropped entries (folders resolve recursively).
+    const entries: EntryLike[] = [];
+    for (let index = 0; index < dataTransfer.items.length; index += 1) {
+      const item = dataTransfer.items[index];
+      if (item === null) continue;
+      const entry = (
+        item as { webkitGetAsEntry: () => unknown }
+      ).webkitGetAsEntry();
+      if (isEntryLike(entry)) entries.push(entry);
+    }
+    if (entries.length > 0) {
+      for (const entry of entries) {
+        const walked = await walkDroppedEntries(entry, "");
+        for (const file of walked) {
+          scanned.push({
+            path: file.path,
+            size: file.file.size,
+            lastModified: file.file.lastModified,
+          });
+          fileByPath.set(file.path, file.file);
+        }
+      }
+    }
+    if (scanned.length === 0) {
+      // Fallback: browsers without entry support (or a plain files drop).
+      for (let index = 0; index < dataTransfer.files.length; index += 1) {
+        const file = dataTransfer.files[index];
+        if (file === undefined) continue;
+        const path =
+          file.webkitRelativePath === "" ? file.name : file.webkitRelativePath;
+        scanned.push({
+          path,
+          size: file.size,
+          lastModified: file.lastModified,
+        });
+        fileByPath.set(path, file);
+      }
+    }
+    ingestScan(scanned, fileByPath);
+  }
+
+  /* --------------------------- sequential preview runner --------------------- */
+
+  async function previewDocument(queued: QueuedFile): Promise<void> {
+    const key = itemKey(queued.scan);
+    try {
+      const payload = await readPayload(queued.file);
+      const body: Record<string, unknown> = {
+        filename: payload.filename,
+        content_type: payload.content_type,
+      };
+      if (payload.text !== null) body["text"] = payload.text;
+      if (payload.raw_base64 !== null) {
+        body["raw_base64"] = payload.raw_base64;
+      }
+      // Preview without a kind: the backend sniffs it; with one (a user
+      // override) the explicit kind is sent (spec decision 4).
+      if (queued.kind !== null) body["kind"] = queued.kind;
+      const result = await api.post<DocumentPreview>(
+        "/api/documents/preview",
+        body,
+      );
+      patchDocumentItem(key, (item) => ({
+        ...item,
+        status: "review",
+        kind: result.kind,
+        preview: result,
+        editedFields: editableFieldsFor(result.kind, result.fields),
+        error: null,
+      }));
+    } catch (err) {
+      patchItem(key, (item) => ({
+        ...item,
+        status: "error",
+        error: safeErrorMessage(err),
+      }));
+    }
+  }
+
+  async function runPreviewRunner(): Promise<void> {
+    if (running) return;
+    setRunning(true);
+    try {
+      while (pendingRef.current.length > 0) {
+        const next = pendingRef.current.shift();
+        if (next === undefined) break;
+        await previewDocument(next);
+        setProcessedCount((value) => value + 1);
+      }
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  /* ------------------------------ per-item actions ---------------------------- */
+
+  function handleRemove(key: string): void {
+    setQueue((prev) => prev.filter((item) => item.key !== key));
+    queueRef.current = queueRef.current.filter((item) => item.key !== key);
+    fileRefs.current.delete(key);
+    pendingRef.current = pendingRef.current.filter(
+      (pending) => itemKey(pending.scan) !== key,
+    );
+  }
+
+  function handleClearQueue(): void {
+    setQueue([]);
+    queueRef.current = [];
+    pendingRef.current = [];
+    fileRefs.current.clear();
+    setProcessedCount(0);
+    setScanNote(null);
+  }
+
+  /** Re-preview a document with the explicit user-chosen kind. */
+  function handleChangeKind(key: string, kind: DocumentKind): void {
+    const item = itemByKey(key);
+    if (item === undefined || item.pipeline !== "document") return;
+    const file = fileFor(item);
+    if (file === undefined) return;
+    patchDocumentItem(key, (entry) => ({
+      ...entry,
+      status: "previewing",
+      kind,
+      preview: null,
+      editedFields: {},
+      tinRevealed: false,
+      error: null,
+    }));
+    pendingRef.current.push({
+      scan: { path: item.path, size: item.size, lastModified: item.lastModified },
+      file,
+      kind,
+    });
+    void runPreviewRunner();
+  }
+
+  /** Re-run a failed preview (document: sniff again; CSV: re-parse). */
+  function handleRetry(key: string): void {
+    const item = itemByKey(key);
+    if (item === undefined) return;
+    const file = fileFor(item);
+    if (file === undefined) return;
+    if (item.pipeline === "csv") {
+      patchCsvItem(key, (entry) => ({ ...entry, status: "previewing", error: null }));
+      void previewCsv(item as CsvQueueItem);
+      return;
+    }
+    patchDocumentItem(key, (entry) => ({ ...entry, status: "previewing", error: null }));
+    pendingRef.current.push({
+      scan: { path: item.path, size: item.size, lastModified: item.lastModified },
+      file,
+      // A retry keeps the user's kind override when there is one.
+      kind: item.kind,
+    });
+    void runPreviewRunner();
+  }
+
+  /**
+   * Preview (or re-preview) one CSV with the item's current account label —
+   * the account feeds `import_hash`, so every re-preview resets the overrides.
+   */
+  async function previewCsv(item: CsvQueueItem): Promise<void> {
+    const file = fileRefs.current.get(item.key);
+    if (file === undefined) {
+      patchCsvItem(item.key, (entry) => ({
+        ...entry,
+        status: "error",
+        error: "The file reference was lost — remove this item and re-scan it.",
+      }));
+      return;
+    }
+    patchCsvItem(item.key, (entry) => ({ ...entry, status: "previewing", error: null }));
+    try {
+      const payload = await readPayload(file);
+      const result = await api.post<ImportPreview>("/api/imports/preview", {
+        csv_text: payload.text ?? "",
+        account: item.account.trim(),
+      });
+      patchCsvItem(item.key, (entry) => ({
+        ...entry,
+        status: "review",
+        preview: result,
+        overrides: {},
+        error: null,
+      }));
+    } catch (err) {
+      patchCsvItem(item.key, (entry) => ({
+        ...entry,
+        status: "error",
+        preview: null,
+        overrides: {},
+        error: safeErrorMessage(err),
+      }));
+    }
+  }
+
+  function handleCsvAccountChange(key: string, account: string): void {
+    patchCsvItem(key, (item) => ({ ...item, account }));
+  }
+
+  function handleCsvOverride(key: string, line: number, category: string): void {
+    patchCsvItem(key, (item) => ({
+      ...item,
+      overrides: { ...item.overrides, [line]: category },
+    }));
+  }
+
+  function handleEditedFieldChange(key: string, field: string, value: string): void {
+    patchDocumentItem(key, (item) => ({
+      ...item,
+      editedFields: { ...item.editedFields, [field]: value },
+    }));
+  }
+
+  function handleToggleTin(key: string): void {
+    patchDocumentItem(key, (item) => ({ ...item, tinRevealed: !item.tinRevealed }));
+  }
+
+  /* -------------------------------- commits ---------------------------------- */
+
+  /** Commit a document item with its EDITED fields (its own Commit button). */
+  async function commitDocument(item: DocumentQueueItem): Promise<void> {
+    const kind = item.kind;
+    if (kind === null || item.preview === null) return;
+    const file = fileRefs.current.get(item.key);
+    if (file === undefined) return;
+    const fields = commitFieldsFor(kind, item.editedFields);
+    if (fields === null) {
+      patchDocumentItem(item.key, (entry) => ({
+        ...entry,
+        error:
+          "Fix the highlighted fields before committing — every value " +
+          "must be a number, a decimal, or empty.",
+      }));
+      return;
+    }
+    patchDocumentItem(item.key, (entry) => ({ ...entry, status: "committing", error: null }));
+    try {
+      const payload = await readPayload(file);
+      const result = await api.post<DocumentCommitResult>(
+        "/api/documents/commit",
+        {
+          filename: payload.filename,
+          content_type: payload.content_type,
+          text: payload.text,
+          raw_base64: payload.raw_base64,
+          kind,
+          fields,
+        },
+      );
+      toast.success(describeCommit(kind, result));
+      patchDocumentItem(item.key, (entry) => ({
+        ...entry,
+        status: "committed",
+        commitResult: result,
+        error: null,
+      }));
+    } catch (err) {
+      patchDocumentItem(item.key, (entry) => ({
+        ...entry,
+        status: "error",
+        error: safeErrorMessage(err),
+      }));
+    }
+  }
+
+  /** Commit a CSV item with the current overrides (its own Import button). */
+  async function commitCsv(item: CsvQueueItem): Promise<void> {
+    if (item.preview === null) return;
+    const file = fileRefs.current.get(item.key);
+    if (file === undefined) return;
+    patchCsvItem(item.key, (entry) => ({ ...entry, status: "committing", error: null }));
+    try {
+      const payload = await readPayload(file);
+      const rows = buildCommitRows(item.preview, item.overrides);
+      const result = await api.post<ImportCommitResult>("/api/imports/commit", {
+        account: item.account.trim(),
+        filename: payload.filename,
+        rows,
+      });
+      toast.success(csvCommitToast(result));
+      patchCsvItem(item.key, (entry) => ({
+        ...entry,
+        status: "committed",
+        commitResult: result,
+        error: null,
+      }));
+    } catch (err) {
+      patchCsvItem(item.key, (entry) => ({
+        ...entry,
+        status: "error",
+        error: safeErrorMessage(err),
+      }));
+    }
+  }
+
+  /* ------------------------------ commit all clean --------------------------- */
+
+  const cleanItems = queue.filter((item) => {
+    if (item.status !== "review") return false;
+    if (item.pipeline === "document") {
+      return item.preview !== null && documentIsClean(item.preview);
+    }
+    return item.preview !== null && csvIsClean(item.preview);
+  });
+
+  async function commitAllClean(): Promise<void> {
+    if (commitAllBusy) return;
+    const targets = cleanItems;
+    if (targets.length === 0) return;
+    setCommitAllBusy(true);
+    setCommitAllProgress({ done: 0, total: targets.length });
+    try {
+      for (const [index, item] of targets.entries()) {
+        setCommitAllProgress({ done: index, total: targets.length });
+        // Sequential: one commit in flight at a time.
+        if (item.pipeline === "document") {
+          await commitDocumentClean(item as DocumentQueueItem);
+        } else {
+          await commitCsvClean(item as CsvQueueItem);
+        }
+      }
+      setCommitAllProgress({ done: targets.length, total: targets.length });
+    } finally {
+      setCommitAllBusy(false);
+    }
+  }
+
+  /**
+   * Commit one clean document with its UNEDITED preview fields — the item's
+   * own Commit button posts the edited ones (spec decision 4).
+   */
+  async function commitDocumentClean(item: DocumentQueueItem): Promise<void> {
+    if (item.preview === null || item.kind === null) return;
+    const file = fileRefs.current.get(item.key);
+    if (file === undefined) return;
+    const kind = item.kind;
+    patchDocumentItem(item.key, (entry) => ({ ...entry, status: "committing", error: null }));
+    try {
+      const payload = await readPayload(file);
+      const fields = commitFieldsFor(
+        kind,
+        editableFieldsFor(kind, item.preview.fields),
+      );
+      if (fields === null) {
+        patchDocumentItem(item.key, (entry) => ({
+          ...entry,
+          status: "error",
+          error: "Preview fields could not be rebuilt for the bulk commit.",
+        }));
+        return;
+      }
+      const result = await api.post<DocumentCommitResult>(
+        "/api/documents/commit",
+        {
+          filename: payload.filename,
+          content_type: payload.content_type,
+          text: payload.text,
+          raw_base64: payload.raw_base64,
+          kind,
+          fields,
+        },
+      );
+      toast.success(describeCommit(kind, result));
+      patchDocumentItem(item.key, (entry) => ({
+        ...entry,
+        status: "committed",
+        commitResult: result,
+        error: null,
+      }));
+    } catch (err) {
+      patchDocumentItem(item.key, (entry) => ({
+        ...entry,
+        status: "error",
+        error: safeErrorMessage(err),
+      }));
+    }
+  }
+
+  /** Commit one clean CSV with the UNEDITED preview rows (no overrides). */
+  async function commitCsvClean(item: CsvQueueItem): Promise<void> {
+    if (item.preview === null) return;
+    const file = fileRefs.current.get(item.key);
+    if (file === undefined) return;
+    patchCsvItem(item.key, (entry) => ({ ...entry, status: "committing", error: null }));
+    try {
+      const payload = await readPayload(file);
+      const rows = buildCommitRows(item.preview, {});
+      const result = await api.post<ImportCommitResult>("/api/imports/commit", {
+        account: item.account.trim(),
+        filename: payload.filename,
+        rows,
+      });
+      toast.success(csvCommitToast(result));
+      patchCsvItem(item.key, (entry) => ({
+        ...entry,
+        status: "committed",
+        commitResult: result,
+        error: null,
+      }));
+    } catch (err) {
+      patchCsvItem(item.key, (entry) => ({
+        ...entry,
+        status: "error",
+        error: safeErrorMessage(err),
+      }));
+    }
+  }
+
+  /* -------------------------------- rendering -------------------------------- */
+
+  return (
+    <div className="space-y-6">
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Upload className="size-4" />
+            Import inbox
+          </CardTitle>
+          <CardDescription>
+            Select a folder (or drop files/folders) to queue every importable
+            statement — statement PDFs, text files and CSVs. Documents are
+            extracted and auto-previewed; CSVs wait for an account label and an
+            explicit preview. Review each item, then commit it — or run "Commit
+            all clean" for the items with no flags. Nothing lands in the ledger
+            until you commit.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div
+            className="flex flex-col items-center justify-center gap-3 rounded-lg border-2 border-dashed p-6 text-center"
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => void handleDrop(event)}
+          >
+            <p className="text-sm text-muted-foreground">
+              Drop statement PDFs, text files or CSVs here, or pick a folder.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <FolderOpen className="size-3.5" />
+                Select folder
+              </Button>
+              {queue.length > 0 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={handleClearQueue}
+                >
+                  <Trash2 className="size-3.5" />
+                  Clear queue
+                </Button>
+              )}
+              <Button
+                type="button"
+                onClick={() => void commitAllClean()}
+                disabled={commitAllBusy || cleanItems.length === 0}
+              >
+                {commitAllBusy ? (
+                  <RefreshCw className="size-3.5 animate-spin" />
+                ) : (
+                  <Upload className="size-3.5" />
+                )}
+                {commitAllBusy && commitAllProgress !== null
+                  ? `${commitAllProgress.done} of ${commitAllProgress.total} processed`
+                  : `Commit all clean${cleanItems.length > 0 ? ` (${cleanItems.length})` : ""}`}
+              </Button>
+            </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="sr-only"
+              aria-label="Folder or files to import"
+              onChange={handleFolderChange}
+            />
+          </div>
+
+          {categories.error !== null && categories.data === null && (
+            <Alert variant="destructive">
+              <TriangleAlert className="size-4" />
+              <AlertTitle>Could not load categories</AlertTitle>
+              <AlertDescription>
+                <p>
+                  CSV rows need the category list for their mapping selects —
+                  document items are unaffected.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="mt-3"
+                  onClick={categories.reload}
+                >
+                  <RefreshCw className="size-3.5" />
+                  Retry
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {scanNote !== null && (
+            <p className="text-sm text-muted-foreground" role="status">
+              {scanNote}
+            </p>
+          )}
+
+          {running && queue.length > 0 && (
+            <p className="text-sm text-muted-foreground" role="status">
+              {processedCount} of {queue.length} processed
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      {queue.length === 0 ? (
+        <EmptyState
+          title="No files queued"
+          description="Select a folder or drop statement PDFs, text files or CSVs here."
+        />
+      ) : (
+        <div className="space-y-6">
+          {queue.map((item) => {
+            const inBulkCommit =
+              commitAllBusy &&
+              cleanItems.some((clean) => clean.key === item.key);
+            if (item.pipeline === "csv") {
+              const csvItem = item as CsvQueueItem;
+              return (
+                <CsvImportItem
+                  key={item.key}
+                  item={csvItem}
+                  categories={categories.data ?? []}
+                  busy={inBulkCommit}
+                  onAccountChange={(account) =>
+                    handleCsvAccountChange(item.key, account)
+                  }
+                  onPreview={() => void previewCsv(csvItem)}
+                  onOverride={(line, category) =>
+                    handleCsvOverride(item.key, line, category)
+                  }
+                  onCommit={() => void commitCsv(csvItem)}
+                  onRemove={() => handleRemove(item.key)}
+                  onRetry={() => handleRetry(item.key)}
+                />
+              );
+            }
+            const documentItem = item as DocumentQueueItem;
+            return (
+              <DocumentImportItem
+                key={item.key}
+                item={documentItem}
+                busy={inBulkCommit}
+                onChangeKind={(kind) => handleChangeKind(item.key, kind)}
+                onRetry={() => handleRetry(item.key)}
+                onRemove={() => handleRemove(item.key)}
+                onEditedFieldChange={(field, value) =>
+                  handleEditedFieldChange(item.key, field, value)
+                }
+                onToggleTin={() => handleToggleTin(item.key)}
+                onCommit={() => void commitDocument(documentItem)}
+              />
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Toast copy for a committed CSV (the old BankImportCard's wording). */
+function csvCommitToast(result: ImportCommitResult): string {
+  const parts = [`Imported ${result.imported} transaction(s).`];
+  if (result.skipped_duplicates > 0) {
+    parts.push(`Skipped ${result.skipped_duplicates} duplicate(s).`);
+  }
+  return parts.join(" ");
+}

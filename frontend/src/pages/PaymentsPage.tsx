@@ -14,7 +14,7 @@ const TAB_DESCRIPTIONS: Record<string, string> = {
   forecast:
     "Deterministic payment projection from saved assumptions; what-if edits here stay temporary until saved.",
   settings:
-    "Record one-time payment outflows, manage recurring payment schedules, and set the assumptions that drive forecasts.",
+    "Record one-time payment outflows, manage recurring payment schedules, and set the assumptions that drive forecasts. Statement and document uploads live in the Imports section.",
 };
 
 export function PaymentsPage() {

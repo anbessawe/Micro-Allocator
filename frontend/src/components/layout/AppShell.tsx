@@ -1,6 +1,7 @@
 import {
   CreditCard,
   FileText,
+  Inbox,
   LayoutDashboard,
   Landmark,
   LogOut,
@@ -45,30 +46,42 @@ const NAV_ITEMS = [
     label: "Overall",
     description: "Combined flows & standing",
     icon: LayoutDashboard,
+    defaultTab: "report",
   },
   {
     section: "investments",
     label: "Investments",
     description: "Portfolio, scorecard & projections",
     icon: TrendingUp,
+    defaultTab: "report",
   },
   {
     section: "incomes",
     label: "Incomes",
     description: "Income & recurring schedules",
     icon: Wallet,
+    defaultTab: "report",
   },
   {
     section: "payments",
     label: "Payments",
     description: "Outflows & commitments",
     icon: CreditCard,
+    defaultTab: "report",
+  },
+  {
+    section: "imports",
+    label: "Imports",
+    description: "Upload, review & history",
+    icon: Inbox,
+    defaultTab: "inbox",
   },
   {
     section: "tax",
     label: "Tax",
     description: "Tax center & W-2 records",
     icon: FileText,
+    defaultTab: "report",
   },
 ] as const;
 
@@ -107,7 +120,7 @@ export function AppShell({
               return (
                 <NavLink
                   key={item.section}
-                  to={`/${item.section}/report`}
+                  to={`/${item.section}/${item.defaultTab}`}
                   className={({ isActive }) =>
                     cn(
                       "flex items-start gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors",
@@ -197,7 +210,7 @@ export function AppShell({
             return (
               <NavLink
                 key={item.section}
-                to={`/${item.section}/report`}
+                to={`/${item.section}/${item.defaultTab}`}
                 className={({ isActive }) =>
                   cn(
                     "flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-sm",

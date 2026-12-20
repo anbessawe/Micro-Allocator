@@ -25,7 +25,9 @@ export function SectionTabs({
   tabs = DEFAULT_TABS,
 }: SectionTabsProps) {
   const navigate = useNavigate();
-  const active = tabs.some((item) => item.value === tab) ? tab : "report";
+  const active = tabs.some((item) => item.value === tab)
+    ? tab
+    : tabs[0].value;
   return (
     <Tabs
       value={active}
