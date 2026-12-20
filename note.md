@@ -1,6 +1,6 @@
 # Handoff Note — micro-allocator
 
-**Snapshot:** 2026-12-20 · code HEAD = `495bc12` (§12.2 frontend part B; the note + spec-status bookkeeping commit follows this line); **§12.2 Imports hub SHIPPED in three commits — backend prep `4e5e08c`, frontend part A `6a25c10`, part B `495bc12` (+ README `21a302c`)**; §12.1 bank-category mapping shipped (`e4c2aaa`/`e79e0d1`); §11.1–§11.9 shipped as `0eff160`, §11.10 skipped; prod DB at `0007_tax_documents_form_type`; repo head migration is `0008_import_batches` (§12.2 needs no migration — the queue is browser state); **nothing since `6c98ff8` is pushed (10 commits)**
+**Snapshot:** 2026-12-20 · code HEAD = `dff0e1b` (§12.2 Imports hub + the omlx-on-m4-max LLM ops fix); **§12.2 Imports hub SHIPPED — backend prep `4e5e08c`, frontend part A `6a25c10`, part B `495bc12` (+ README `21a302c`)**; prod LLM is **omlx on m4-max** (`100.92.57.68:11434`, `dff0e1b` — see the LLM-ops fix record); §12.1 bank-category mapping shipped (`e4c2aaa`/`e79e0d1`); §11.1–§11.9 shipped as `0eff160`, §11.10 skipped; prod DB at `0007_tax_documents_form_type`; repo head migration is `0008_import_batches` (§12.2 needs no migration — the queue is browser state); **everything through `dff0e1b` is pushed**
 **For:** whoever picks up next (another agent or qwen4), especially if the previous model's free quota runs out.
 Read this file top-to-bottom before editing anything, then read `AGENTS.md`, `.opencode/rules/*.md`, and `README.md`.
 
@@ -145,11 +145,11 @@ From `AGENTS.md`, `README.md`, `.opencode/rules/*.md`:
 
 ## 2. Verification commands (what "green" means)
 
-As of `495bc12` (§12.2 shipped):
+As of `dff0e1b` (§12.2 shipped + omlx-on-m4-max LLM ops fix):
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Backend tests | `python -m pytest tests/ -q` | **240 passed** |
+| Backend tests | `python -m pytest tests/ -q` | **241 passed** |
 | Frontend typecheck | `cd frontend && npx tsc --noEmit` | clean |
 | Frontend tests | `cd frontend && npx vitest run` | **320 passed**, 24 files |
 | Frontend prod build | `cd frontend && npm run build` | ok (Vite warns on >500 kB chunk; expected; lazy `ImportsPage` chunk 45 kB) |
