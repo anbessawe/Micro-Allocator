@@ -296,4 +296,4 @@ def create_category(db: Session, payload: CategoryCreate) -> FinancialCategory:
 4. **Row-level overrides do not create aliases** (an alias is only written
    by the explicit Map action). Default: yes.
 
-**STATUS: proposed (2026-12-20) — awaiting approval.**
+**STATUS: approved (2026-12-20) — §12.1 SHIPPED: backend `e4c2aaa`, frontend `e79e0d1` (228 backend / 239 frontend tests; no migration; aliases live in `kv_state`). Implementation record: note.md §12.1a.**

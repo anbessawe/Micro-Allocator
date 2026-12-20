@@ -423,7 +423,7 @@ export async function walkDroppedEntries(entry: EntryLike, prefix: string): Prom
 - Auto-commit of clean files; persisted queue across reloads; remembered
   folder handle (File System Access API — Chromium-only).
 
-**STATUS: proposed (2026-12-20) — awaiting approval.** User answers folded
+**STATUS: approved (2026-12-20) — §12.2 in progress.** Backend prep slice shipped as `4e5e08c` (`suggest_account_label` + blank-account fill in `_build_preview` + `bank_prompt()` credit-card sign guidance; 240 backend tests, no migration). Frontend hub slices (queue lib, inbox/history/rules tabs, Settings removal) follow this spec. User answers folded
 in: folder selection in the browser, review queue only (never auto-commit),
 section-only IA (cards removed from Incomes/Payments Settings), kind sniff +
 account-label suggestion. Dry run against the real
