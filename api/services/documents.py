@@ -312,6 +312,9 @@ LOCAL_HOST_MARKERS = (
     "host.docker.internal",
     ".internal",
     ".lan",
+    # Tailscale CGNAT range: the user's own machines (m4-max runs the omlx
+    # LLM server at 100.92.57.68:11434, reached from prod over the tailnet).
+    "100.",
 )
 
 

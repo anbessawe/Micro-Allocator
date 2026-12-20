@@ -2,4 +2,4 @@
 - **Architectural Air-Gap (Enforced by AST Test):** `core/` MUST be 100% deterministic Python and MUST NEVER import `ai`, `ollama`, `httpx`, `requests`, or `edgar`.
 - **Financial & Tax Precision:** ALL currency, share counts, prices, and tax math MUST use `decimal.Decimal` (`ROUND_HALF_UP`) and be stored as `TEXT` in SQLite. NEVER use `float` for money.
 - **Paper vs. Live Isolation:** Paper mode (`ALPACA_PAPER=true`) MUST use `data/paper_ledger.db` and enforce `virtual_cap`; Live mode (`ALPACA_PAPER=false`) MUST use `data/live_ledger.db`.
-- **AI Fail-Safe Contract:** All Ollama calls MUST use Pydantic `model_json_schema()`, `temperature=0.0`, and default to `VETO` on any timeout, connection error, or schema validation failure.
+- **AI Fail-Safe Contract:** All omlx calls MUST use Pydantic `model_json_schema()`, `temperature=0.0`, and default to `VETO` on any timeout, connection error, or schema validation failure. The LLM is the **omlx server on m4-max** (Tailscale `100.92.57.68:11434`, model `Qwen4-35B-A3B-Uncensored-oQ4e-mtp`, API key via `LLM_API_KEY`) — not Ollama; the `OLLAMA_HOST`/`host.docker.internal` fallbacks are legacy.

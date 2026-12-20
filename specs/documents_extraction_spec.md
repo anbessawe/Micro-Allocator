@@ -12,7 +12,7 @@ and tests. (Frontend upload cards are a follow-up slice.)
 - AI air-gap: `ai/` must never be imported by `core/` (AST test already
   enforces); `api/services/` may import `ai` (deterministic side stays in
   services, LLM call in `ai/`).
-- AI fail-safe contract: every Ollama/omlx call uses Pydantic
+- AI fail-safe contract: every omlx call uses Pydantic
   `model_json_schema()`, `temperature=0.0`, and returns a fail-safe result
   (here: an error for review — never partial data) on timeout, connection
   error, malformed JSON or schema-validation failure.

@@ -520,6 +520,18 @@ def test_llm_host_guard_silent_for_local_hosts(
     assert not any("LLM_HOST is not local" in warning for warning in preview["warnings"])
 
 
+def test_llm_host_guard_silent_for_tailscale_hosts(
+    client: TestClient, monkeypatch
+) -> None:
+    _login(client)
+    # m4-max runs the omlx LLM server on a Tailscale CGNAT address; prod
+    # reaches it over the tailnet, so it must NOT warn as "remote".
+    monkeypatch.setenv("LLM_HOST", "http://100.92.57.68:11434")
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(_good_w2()))
+    preview = _preview(client, W2_TEXT, monkeypatch, _good_w2(), kind="w2")
+    assert not any("LLM_HOST is not local" in warning for warning in preview["warnings"])
+
+
 def test_commit_w2_twice_upserts(client: TestClient, monkeypatch) -> None:
     from api.database import SessionLocal
 

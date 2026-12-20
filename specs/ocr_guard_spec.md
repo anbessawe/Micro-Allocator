@@ -93,7 +93,7 @@ if content_type in ALLOWED_PDF_CONTENT_TYPES or suffix == ".pdf":
 
 ```python
 LOCAL_HOST_MARKERS = ("localhost", "127.0.0.1", "0.0.0.0", "::1",
-                      "host.docker.internal", ".internal", ".lan")
+                      "host.docker.internal", ".internal", ".lan", "100.")
 
 def llm_host_is_local() -> bool:
     """True when LLM_HOST points at a local/private endpoint (or is unset)."""
@@ -117,6 +117,9 @@ def llm_host_is_local() -> bool:
   warning.
 - `test_llm_host_guard_silent_for_local_hosts` (monkeypatch
   `LLM_HOST=http://host.docker.internal:11434`): no such warning.
+- `test_llm_host_guard_silent_for_tailscale_hosts` (monkeypatch
+  `LLM_HOST=http://100.92.57.68:11434` — the omlx server on m4-max): no
+  such warning.
 
 ## (c) Dependencies
 

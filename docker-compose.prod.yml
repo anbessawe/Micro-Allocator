@@ -29,7 +29,8 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-micro_allocator}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-micro_allocator}
       ALPACA_PAPER: ${ALPACA_PAPER:-true}
-      # OpenAI-compatible LLM endpoint (omlx server) for the AI risk gate.
+      # OpenAI-compatible LLM endpoint — the omlx server on m4-max
+      # (Tailscale 100.92.57.68:11434 in prod); see LLM_HOST/LLM_API_KEY.
       LLM_HOST: ${LLM_HOST:-${OLLAMA_HOST:-}}
       LLM_API_KEY: ${LLM_API_KEY:-}
       TZ: America/New_York
@@ -59,7 +60,8 @@ services:
     environment:
       - DATABASE_URL=postgresql+psycopg://${POSTGRES_USER:-micro_allocator}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-micro_allocator}
       - ALPACA_PAPER=${ALPACA_PAPER:-true}
-      # OpenAI-compatible LLM endpoint (omlx server) for the AI risk gate.
+      # OpenAI-compatible LLM endpoint — the omlx server on m4-max
+      # (Tailscale 100.92.57.68:11434 in prod); see LLM_HOST/LLM_API_KEY.
       - LLM_HOST=${LLM_HOST:-${OLLAMA_HOST:-}}
       - LLM_API_KEY=${LLM_API_KEY:-}
       - TZ=America/New_York
