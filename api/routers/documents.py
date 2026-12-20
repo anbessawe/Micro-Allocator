@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from api.auth import require_user
 from api.database import get_db
+from api.models import MortgageStatement
 from api.schemas import (
     DocumentCommitRequest,
     DocumentCommitResult,
@@ -16,6 +17,7 @@ from api.schemas import (
     DocumentPreview,
     DocumentPreviewRequest,
     MortgageStatementResponse,
+    MortgageSuggestionResponse,
     TaxDocumentResponse,
 )
 from api.services import documents as documents_service
@@ -99,6 +101,34 @@ def list_mortgage_statements(
         MortgageStatementResponse.model_validate(row)
         for row in documents_service.list_mortgage_statements(db)
     ]
+
+
+@router.get(
+    "/mortgage-statements/{statement_id}/schedule-suggestion",
+    response_model=MortgageSuggestionResponse,
+)
+def mortgage_schedule_suggestion_route(
+    statement_id: int,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> MortgageSuggestionResponse:
+    """Suggested recurring-schedule payload for one mortgage statement.
+
+    404 when the statement is missing; 422 when it has no schedulable
+    amount (``total_payment`` missing or non-positive).
+    """
+    statement = db.get(MortgageStatement, statement_id)
+    if statement is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Mortgage statement not found"
+        )
+    suggestion = documents_service.mortgage_schedule_suggestion(db, statement)
+    if suggestion is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="The statement has no total payment to seed a schedule from.",
+        )
+    return MortgageSuggestionResponse(**suggestion)
 
 
 @router.delete("/{document_id}")

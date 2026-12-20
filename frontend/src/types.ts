@@ -731,3 +731,19 @@ export interface MortgageStatement {
   created_at: string;
 }
 
+/**
+ * Suggested recurring-schedule payload for one mortgage statement; the
+ * shape matches the backend's RecurringEntryCreate, money as a decimal
+ * string. The frontend posts it straight to POST /api/tracker/recurring.
+ */
+export interface MortgageSuggestion {
+  kind: "payment";
+  description: string;
+  category: string;
+  amount: string;
+  start_date: string;
+  duration_months: number;
+  cadence: string;
+  notes: string;
+}
+

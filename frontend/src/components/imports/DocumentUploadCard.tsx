@@ -1,5 +1,6 @@
 import { useRef, useState, type ChangeEvent } from "react";
 import {
+  CalendarDays,
   FileText,
   Home,
   RefreshCw,
@@ -31,6 +32,7 @@ import {
   MAX_DOCUMENT_TEXT_CHARS,
   MAX_UPLOAD_BYTES,
   mortgageFieldRows,
+  mortgageScheduleSeed,
   mortgageSummaryRows,
   w2FieldRows,
 } from "@/lib/documents";
@@ -43,6 +45,8 @@ import type {
   DocumentKind,
   DocumentPreview,
   MortgageStatement,
+  MortgageSuggestion,
+  RecurringEntry,
 } from "@/types";
 
 /** A loaded file ready for preview/commit: text or base64 per content type. */
@@ -499,19 +503,26 @@ export function TaxDocumentsHistoryCard() {
 /**
  * Latest mortgage statement summary for Payments Settings: the committed
  * statement's money split as a definition list plus its audit row with
- * delete. Empty state when nothing has been imported yet.
+ * delete, and a "Seed monthly schedule" button that turns the latest
+ * statement into a monthly Mortgage recurring schedule. Empty state when
+ * nothing has been imported yet.
  */
-export function MortgageSummaryCard() {
+export function MortgageSummaryCard({
+  onScheduleSeeded,
+}: {
+  onScheduleSeeded?: () => void;
+}) {
   const statements = useAsyncData(
     () => api.get<MortgageStatement[]>("/api/documents/mortgage-statements"),
     [],
   );
   const [deleteBusy, setDeleteBusy] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [seedBusy, setSeedBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   async function deleteStatement(target: { id: number; fingerprint: string }) {
     setDeleteBusy(true);
-    setDeleteError(null);
+    setActionError(null);
     try {
       // Delete the newest audit row for this statement's fingerprint;
       // mortgage statements themselves are insert-only and stay.
@@ -527,9 +538,29 @@ export function MortgageSummaryCard() {
       toast.success("Mortgage statement deleted");
       statements.reload();
     } catch (err) {
-      setDeleteError(safeErrorMessage(err));
+      setActionError(safeErrorMessage(err));
     } finally {
       setDeleteBusy(false);
+    }
+  }
+
+  async function seedMonthlySchedule(target: MortgageStatement) {
+    setSeedBusy(true);
+    setActionError(null);
+    try {
+      const suggestion = await api.get<MortgageSuggestion>(
+        `/api/documents/mortgage-statements/${target.id}/schedule-suggestion`,
+      );
+      await api.post<RecurringEntry>("/api/tracker/recurring", {
+        kind: suggestion.kind,
+        ...mortgageScheduleSeed(suggestion),
+      });
+      toast.success("Mortgage schedule seeded — edit it in Recurring schedules.");
+      onScheduleSeeded?.();
+    } catch (err) {
+      setActionError(safeErrorMessage(err));
+    } finally {
+      setSeedBusy(false);
     }
   }
 
@@ -612,31 +643,43 @@ export function MortgageSummaryCard() {
                   {latest.source_sha256.slice(0, 8)}…
                 </span>
               </p>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="text-destructive hover:text-destructive"
-                onClick={() =>
-                  void deleteStatement({
-                    id: latest.id,
-                    fingerprint: latest.source_sha256,
-                  })
-                }
-                disabled={deleteBusy}
-              >
-                <Trash2 className="size-3.5" />
-                {deleteBusy ? "Deleting…" : "Delete"}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void seedMonthlySchedule(latest)}
+                  disabled={seedBusy}
+                >
+                  <CalendarDays className="size-3.5" />
+                  {seedBusy ? "Seeding…" : "Seed monthly schedule"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="text-destructive hover:text-destructive"
+                  onClick={() =>
+                    void deleteStatement({
+                      id: latest.id,
+                      fingerprint: latest.source_sha256,
+                    })
+                  }
+                  disabled={deleteBusy}
+                >
+                  <Trash2 className="size-3.5" />
+                  {deleteBusy ? "Deleting…" : "Delete"}
+                </Button>
+              </div>
             </div>
           </>
         )}
 
-        {deleteError && (
+        {actionError && (
           <Alert variant="destructive">
             <TriangleAlert className="size-4" />
-            <AlertTitle>Could not delete statement</AlertTitle>
-            <AlertDescription>{deleteError}</AlertDescription>
+            <AlertTitle>Action failed</AlertTitle>
+            <AlertDescription>{actionError}</AlertDescription>
           </Alert>
         )}
       </CardContent>

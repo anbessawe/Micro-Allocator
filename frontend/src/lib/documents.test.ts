@@ -6,6 +6,7 @@ import {
   fileToBase64,
   kindLabel,
   mortgageFieldRows,
+  mortgageScheduleSeed,
   mortgageSummaryRows,
   totalWithholding,
   w2FieldRows,
@@ -234,6 +235,50 @@ describe("totalWithholding", () => {
     expect(totalWithholding(null, "3400.00")).toBe("3400.00");
     expect(totalWithholding("12000.00", null)).toBe("12000.00");
     expect(totalWithholding(null, null)).toBeNull();
+  });
+});
+
+describe("mortgageScheduleSeed", () => {
+  it("passes the suggestion through as a recurring-entry body", () => {
+    const seed = mortgageScheduleSeed({
+      kind: "payment",
+      description: "PIEDMONT MORTGAGE mortgage",
+      category: "Mortgage",
+      amount: "1850.00",
+      start_date: "2026-11-15",
+      duration_months: 0,
+      cadence: "monthly",
+      notes: "Auto-filled from the 2026-11-01 mortgage statement.",
+    });
+    expect(seed).toEqual({
+      description: "PIEDMONT MORTGAGE mortgage",
+      category: "Mortgage",
+      amount: "1850.00",
+      start_date: "2026-11-15",
+      duration_months: 0,
+      cadence: "monthly",
+      notes: "Auto-filled from the 2026-11-01 mortgage statement.",
+    });
+  });
+
+  it("trims stray whitespace on the text fields without touching money", () => {
+    const seed = mortgageScheduleSeed({
+      kind: "payment",
+      description: "  PIEDMONT MORTGAGE mortgage  ",
+      category: " Mortgage ",
+      amount: " 1850.00 ",
+      start_date: " 2026-11-15 ",
+      duration_months: 0,
+      cadence: " monthly ",
+      notes: " Auto-filled from the latest mortgage statement. ",
+    });
+    expect(seed.description).toBe("PIEDMONT MORTGAGE mortgage");
+    expect(seed.category).toBe("Mortgage");
+    expect(seed.amount).toBe("1850.00");
+    expect(seed.start_date).toBe("2026-11-15");
+    expect(seed.cadence).toBe("monthly");
+    expect(seed.notes).toBe("Auto-filled from the latest mortgage statement.");
+    expect(seed.duration_months).toBe(0);
   });
 });
 

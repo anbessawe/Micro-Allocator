@@ -78,7 +78,8 @@ Notes:
   text) and PDFs without a text layer are rejected until OCR lands (§8.5
   step 3). Committed W-2s feed `GET /api/documents/tax-documents` into the
   Tax section's read-only "Employment income & withholding" grid; committed
-  mortgage statements feed the Payments summary card.
+  mortgage statements feed the Payments summary card, which can auto-fill a
+  monthly "Mortgage" recurring schedule from the latest statement.
 - Forecast what-ifs are temporary scenario overrides in the Forecast tab. Saving
   them is an explicit action; durable assumptions live in Settings.
 - The forecast playground seeds category levers from the trailing 3-month
@@ -486,6 +487,10 @@ cd frontend && npm test && npm run build
   "Employment income & withholding" grid).
 - `GET /api/documents/mortgage-statements` — committed mortgage statements,
   newest first (feeds the Payments Settings mortgage summary card).
+- `GET /api/documents/mortgage-statements/{id}/schedule-suggestion` —
+  suggested monthly "Mortgage" recurring-schedule payload for one statement
+  (404 unknown id; 422 when it has no total payment), POSTable straight to
+  `POST /api/tracker/recurring`.
 
 Forecast endpoints accept an optional `months` query parameter. Section
 forecast endpoints also accept temporary what-if query overrides matching their

@@ -504,7 +504,120 @@ def test_mortgage_statements_list_newest_first(
     assert rows[0]["interest_rate_percent"] == "6.5000"
 
 
-def test_invalid_kind_and_filename_rejected(client: TestClient) -> None:
+def _commit_mortgage_statement(
+    client: TestClient, monkeypatch, statement: MortgageFields, filename: str
+) -> dict:
+    """Commit one mortgage statement and return its list row (newest first)."""
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(statement))
+    committed = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": filename,
+            "content_type": "text/plain",
+            "text": "Mortgage statement",
+            "kind": "mortgage",
+        },
+    )
+    assert committed.status_code == 201, committed.text
+    listed = client.get("/api/documents/mortgage-statements")
+    assert listed.status_code == 200
+    rows = listed.json()
+    assert len(rows) >= 1
+    return rows[0]
+
+
+def test_mortgage_schedule_suggestion_seeds_payment_payload(
+    client: TestClient, monkeypatch
+) -> None:
+    _login(client)
+    statement = MortgageFields(
+        lender="PIEDMONT MORTGAGE",
+        loan_number="PM-99001",
+        statement_date="2026-11-01",
+        due_day=15,
+        total_payment="1850.00",
+        principal="900.00",
+        interest="650.00",
+        escrow="300.00",
+        remaining_balance="240000.00",
+        interest_rate_percent="6.5000",
+    )
+    row = _commit_mortgage_statement(client, monkeypatch, statement, "mortgage.txt")
+
+    response = client.get(
+        f"/api/documents/mortgage-statements/{row['id']}/schedule-suggestion"
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["kind"] == "payment"
+    assert "PIEDMONT MORTGAGE" in payload["description"]
+    assert payload["category"] == "Mortgage"
+    # Money stays a decimal string end to end.
+    assert payload["amount"] == "1850.00"
+    # The due day is clamped into the statement's month.
+    assert payload["start_date"] == "2026-11-15"
+    assert payload["cadence"] == "monthly"
+    assert payload["duration_months"] == 0
+    assert "2026-11-01" in payload["notes"]
+
+
+def test_mortgage_schedule_suggestion_clamps_out_of_range_due_day(
+    client: TestClient, monkeypatch
+) -> None:
+    _login(client)
+    statement = MortgageFields(
+        lender="PIEDMONT MORTGAGE",
+        loan_number="PM-99002",
+        statement_date="2026-02-01",
+        due_day=40,
+        total_payment="1850.00",
+    )
+    row = _commit_mortgage_statement(client, monkeypatch, statement, "mortgage-b.txt")
+
+    response = client.get(
+        f"/api/documents/mortgage-statements/{row['id']}/schedule-suggestion"
+    )
+    assert response.status_code == 200, response.text
+    # Due day 40 clamps to the 31st of the statement month (February).
+    assert response.json()["start_date"] == "2026-02-28"
+
+
+def test_mortgage_schedule_suggestion_requires_total_payment(
+    client: TestClient, monkeypatch
+) -> None:
+    _login(client)
+    statement = MortgageFields(
+        lender="PIEDMONT MORTGAGE",
+        loan_number="PM-99003",
+        statement_date="2026-11-01",
+        due_day=1,
+        total_payment=None,
+    )
+    row = _commit_mortgage_statement(client, monkeypatch, statement, "mortgage-c.txt")
+
+    response = client.get(
+        f"/api/documents/mortgage-statements/{row['id']}/schedule-suggestion"
+    )
+    assert response.status_code == 422, response.text
+    assert "no total payment" in response.json()["detail"]
+
+
+def test_mortgage_schedule_suggestion_unknown_statement_404(
+    client: TestClient,
+) -> None:
+    _login(client)
+    response = client.get(
+        "/api/documents/mortgage-statements/999/schedule-suggestion"
+    )
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Mortgage statement not found"
+
+
+def test_mortgage_schedule_suggestion_requires_auth(client: TestClient) -> None:
+    assert (
+        client.get("/api/documents/mortgage-statements/1/schedule-suggestion").status_code
+        == 401
+    )
     _login(client)
     bad_kind = client.post(
         "/api/documents/preview",

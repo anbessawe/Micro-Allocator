@@ -274,7 +274,10 @@ export function PaymentsSettingsTab() {
 
       <BankImportCard categories={categories.data ?? []} />
 
-      <MortgageSummaryCard key={documentsNonce} />
+      <MortgageSummaryCard
+        key={documentsNonce}
+        onScheduleSeeded={() => setDocumentsNonce((value) => value + 1)}
+      />
 
       <DocumentUploadCard
         kind="mortgage"

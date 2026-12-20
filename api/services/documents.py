@@ -14,7 +14,7 @@ import base64
 import binascii
 import hashlib
 import io
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -698,6 +698,76 @@ def list_mortgage_statements(db: Session) -> List[MortgageStatement]:
         MortgageStatement.created_at.desc(), MortgageStatement.id.desc()
     )
     return list(db.scalars(stmt).all())
+
+
+def _clamp_day_into_month(day: int, anchor: date) -> int:
+    """Clamp ``day`` into ``anchor``'s month (e.g. day 31 in February -> 28)."""
+    if anchor.month == 12:
+        next_month = anchor.replace(year=anchor.year + 1, month=1, day=1)
+    else:
+        next_month = anchor.replace(month=anchor.month + 1, day=1)
+    last_day = (next_month - timedelta(days=1)).day
+    return min(day, last_day)
+
+
+def mortgage_schedule_suggestion(
+    db: Session, statement: MortgageStatement
+) -> Optional[Dict[str, object]]:
+    """
+    Return the suggested recurring-schedule payload for one committed
+    mortgage statement, or ``None`` when it cannot seed one (currently only
+    when ``total_payment`` is missing or non-positive).
+
+    The payload keys match :class:`~api.schemas.RecurringEntryCreate`
+    exactly so the frontend can POST it straight to ``POST
+    /api/tracker/recurring``:
+
+    - ``start_date``: ``due_day`` (clamped to 1..31) placed in the month of
+      ``statement_date`` — or the current month when the statement date is
+      missing. E.g. due day 40 clamps to the 31st.
+    - ``description``: ``"<lender> mortgage"`` when the lender is non-empty,
+      else ``"Mortgage payment"``.
+    - ``category``: ``"Mortgage"`` (a seeded payment category; the tracker
+      validates it when the schedule is created).
+    - ``cadence`` ``"monthly"``, ``duration_months`` ``0`` (open-ended).
+    - ``notes``: ``"Auto-filled from the {source} mortgage statement."``
+      where ``source`` is the statement-date ISO string or ``"latest"``.
+
+    ``db`` is accepted for API symmetry with the other service helpers but
+    is not needed for this deterministic computation.
+    """
+    if statement.total_payment is None or statement.total_payment <= Decimal("0"):
+        return None
+    amount = money(statement.total_payment, field="total_payment")
+
+    due_day = statement.due_day
+    if statement.statement_date is not None:
+        anchor = statement.statement_date
+        source = anchor.isoformat()
+    else:
+        anchor = date.today()
+        source = "latest"
+    clamped_day = (
+        _clamp_day_into_month(min(31, max(1, due_day)), anchor)
+        if due_day is not None
+        else None
+    )
+    start = (
+        anchor.replace(day=clamped_day) if clamped_day is not None else anchor
+    )
+
+    lender = statement.lender.strip()
+    description = f"{lender} mortgage" if lender else "Mortgage payment"
+    return {
+        "kind": "payment",
+        "description": description,
+        "category": "Mortgage",
+        "amount": amount,
+        "start_date": start,
+        "duration_months": 0,
+        "cadence": "monthly",
+        "notes": f"Auto-filled from the {source} mortgage statement.",
+    }
 
 
 def delete_document(db: Session, document_id: int) -> bool:

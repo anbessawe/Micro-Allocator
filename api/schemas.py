@@ -1731,6 +1731,24 @@ class MortgageStatementResponse(BaseModel):
     created_at: datetime
 
 
+class MortgageSuggestionResponse(BaseModel):
+    """Suggested recurring-schedule payload for one mortgage statement.
+
+    The shape matches :class:`RecurringEntryCreate` exactly, so the frontend
+    can POST it straight to ``POST /api/tracker/recurring``. Money travels
+    as a decimal string; no new create endpoint is needed.
+    """
+
+    kind: Literal["payment"]
+    description: str
+    category: str
+    amount: Decimal
+    start_date: date
+    duration_months: int
+    cadence: str
+    notes: str
+
+
 class DocumentImportResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

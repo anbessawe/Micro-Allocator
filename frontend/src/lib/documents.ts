@@ -7,7 +7,7 @@
  */
 
 import { addMoneyStrings, formatDate, formatMoney } from "@/lib/format";
-import type { DocumentCommitResult, DocumentKind } from "@/types";
+import type { DocumentCommitResult, DocumentKind, MortgageSuggestion } from "@/types";
 
 /** Largest accepted raw upload size in bytes (10 MB), matching the backend. */
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
@@ -221,6 +221,33 @@ export function describeCommit(
   }
   if (kind === "mortgage") return "Saved mortgage statement.";
   return "Saved to tax documents.";
+}
+
+/**
+ * Map a mortgage-schedule suggestion to the POST /api/tracker/recurring
+ * body shape. Straight passthrough with trim guards on the text fields —
+ * money stays a decimal string and the shape keeps the summary card dumb.
+ */
+export function mortgageScheduleSeed(
+  suggestion: MortgageSuggestion,
+): {
+  description: string;
+  category: string;
+  amount: string;
+  start_date: string;
+  duration_months: number;
+  cadence: string;
+  notes: string;
+} {
+  return {
+    description: suggestion.description.trim(),
+    category: suggestion.category.trim(),
+    amount: suggestion.amount.trim(),
+    start_date: suggestion.start_date.trim(),
+    duration_months: suggestion.duration_months,
+    cadence: suggestion.cadence.trim(),
+    notes: suggestion.notes.trim(),
+  };
 }
 
 /**
