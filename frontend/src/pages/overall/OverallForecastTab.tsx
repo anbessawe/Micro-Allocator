@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ColDef } from "ag-grid-community";
-import { BarChart3, RefreshCw, TrendingUp, Waves } from "lucide-react";
+import { BarChart3, History, RefreshCw, TrendingUp, Waves } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
@@ -9,7 +9,7 @@ import {
   type OverlayCurve,
 } from "@/components/charts/ForecastPlaygroundCard";
 import { StatCard } from "@/components/common/StatCard";
-import { ErrorState, LoadingState } from "@/components/common/States";
+import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { Field } from "@/components/forms/Field";
 import { MultiLineChart } from "@/components/charts/MultiLineChart";
 import { DataGrid } from "@/components/grid/DataGrid";
@@ -28,9 +28,12 @@ import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
 import {
   addMoneyStrings,
+  CALIBRATION_SECTIONS,
+  CALIBRATION_SECTION_LABELS,
   formatMoney,
   formatPercent,
   formatSignedMoney,
+  isCalibrationSection,
   isDecimalInRange,
   isIntegerInRange,
   isNegativeMoneyString,
@@ -46,6 +49,8 @@ import {
 } from "@/lib/scenarios";
 import { cn } from "@/lib/utils";
 import type {
+  Calibration,
+  CalibrationSection,
   ConfidenceBands,
   ForecastScenarioSeries,
   OverallForecast,
@@ -412,6 +417,8 @@ export function OverallForecastTab() {
           <SensitivityCard horizon={data.assumptions.forecast_months} />
 
           <ConfidenceBandCard horizon={data.assumptions.forecast_months} />
+
+          <CalibrationCard />
         </>
       )}
     </div>
@@ -557,6 +564,162 @@ function ConfidenceBandCard({ horizon }: { horizon: number }) {
             </div>
           </div>
         ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * Calibration card: compares saved-forecast snapshots against realized
+ * tracker/ledger actuals with a section selector and an aggregate verdict.
+ * Snapshots are captured automatically when assumptions are saved (and by
+ * the daily runner); the "Capture now" button refreshes them on demand.
+ */
+function CalibrationCard() {
+  const [section, setSection] = useState<CalibrationSection>("overall");
+  const [capturing, setCapturing] = useState(false);
+  const calibration = useAsyncData(
+    () => api.get<Calibration>(`/api/calibration?section=${section}`),
+    [section],
+  );
+
+  async function captureNow() {
+    setCapturing(true);
+    try {
+      await api.post("/api/calibration/capture");
+      calibration.reload();
+    } catch (err) {
+      toast.error(safeErrorMessage(err));
+    } finally {
+      setCapturing(false);
+    }
+  }
+
+  const sectionLabels = CALIBRATION_SECTION_LABELS;
+
+  return (
+    <Card>
+      <CardHeader className="flex-row flex-wrap items-start justify-between gap-3">
+        <div>
+          <CardTitle className="flex items-center gap-2">
+            <History className="size-4" />
+            Forecast vs. actual
+          </CardTitle>
+          <CardDescription>
+            Saved projections are snapshotted whenever assumptions are saved
+            (and refreshed by the daily runner), then compared against the
+            realized tracker actuals month by month.
+          </CardDescription>
+        </div>
+        <div className="flex items-end gap-2">
+          <Field label="Compare" htmlFor="calibration-section">
+            <select
+              id="calibration-section"
+              className="h-9 w-36 rounded-md border border-input bg-transparent px-3 text-sm"
+              value={section}
+              onChange={(event) => {
+                const next = event.target.value;
+                if (isCalibrationSection(next)) setSection(next);
+              }}
+              disabled={calibration.loading}
+            >
+              {CALIBRATION_SECTIONS.map((key) => (
+                <option key={key} value={key}>
+                  {sectionLabels[key]}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => void captureNow()}
+            disabled={capturing || calibration.loading}
+          >
+            {capturing ? "Capturing…" : "Capture now"}
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {calibration.loading && !calibration.data && (
+          <LoadingState label="Comparing forecasts against actuals…" />
+        )}
+        {calibration.error && !calibration.data && (
+          <ErrorState message={calibration.error} onRetry={calibration.reload} />
+        )}
+        {calibration.data && calibration.data.entries.length === 0 && (
+          <EmptyState
+            title="No snapshots yet"
+            description="Save assumptions or press Capture now to snapshot the saved plan."
+          />
+        )}
+        {calibration.data && calibration.data.entries.length > 0 && (
+          <>
+            {calibration.data.summary && (
+              <Alert>
+                <AlertTitle>Calibration verdict</AlertTitle>
+                <AlertDescription>
+                  {calibration.data.summary.verdict} · mean absolute error{" "}
+                  {formatPercent(calibration.data.summary.mean_abs_error_percent)}.
+                </AlertDescription>
+              </Alert>
+            )}
+            <div className="overflow-x-auto rounded-md border">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
+                    <th className="px-3 py-2 font-medium">Month</th>
+                    <th className="px-3 py-2 font-medium">Projected</th>
+                    <th className="px-3 py-2 font-medium">Actual</th>
+                    <th className="px-3 py-2 font-medium">Δ</th>
+                    <th className="px-3 py-2 font-medium">Error</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {calibration.data.entries.map((entry) => (
+                    <tr key={entry.month} className="border-b last:border-0">
+                      <td className="px-3 py-2 font-medium">{entry.month}</td>
+                      <td className="px-3 py-2">{formatMoney(entry.projected)}</td>
+                      <td className="px-3 py-2">
+                        {entry.actual === null ? (
+                          <span className="text-muted-foreground">—</span>
+                        ) : (
+                          formatMoney(entry.actual)
+                        )}
+                      </td>
+                      <td className="px-3 py-2">
+                        {entry.delta === null ? (
+                          <span className="text-muted-foreground">—</span>
+                        ) : (
+                          <span
+                            className={
+                              entry.delta.startsWith("-")
+                                ? "text-red-600"
+                                : "text-emerald-600"
+                            }
+                          >
+                            {formatSignedMoney(entry.delta)}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2">
+                        {entry.error_percent === null ? (
+                          <span className="text-muted-foreground">—</span>
+                        ) : (
+                          formatPercent(entry.error_percent)
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Months without realized actuals are pending. Error = (actual −
+              projected) / |projected|; positive means the forecast ran high.
+            </p>
+          </>
+        )}
       </CardContent>
     </Card>
   );

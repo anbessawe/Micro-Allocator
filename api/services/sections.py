@@ -8,6 +8,7 @@ persisted settings.
 
 from __future__ import annotations
 
+import calendar
 import csv
 import io
 import json
@@ -21,8 +22,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
-from api.models import AppSetting, LedgerEntry, Transaction
+from api.models import AppSetting, ForecastSnapshot, LedgerEntry, Transaction
 from api.schemas import (
+    CALIBRATION_SECTIONS,
+    CalibrationEntry,
+    CalibrationResponse,
+    CalibrationSnapshotResponse,
+    CalibrationSummary,
+    CaptureSnapshotsResponse,
     ConfidenceBandsRequest,
     DeflateRequest,
     ForecastScenarioPoint,
@@ -138,6 +145,14 @@ def save_section_settings(db: Session, section: str, payload: BaseModel) -> Any:
     else:
         row.value = serialized
     db.commit()
+    # Calibration: refresh this section's forecast snapshots so the
+    # forecast-vs-actual comparison always reflects the latest saved plan.
+    # Fail-safe — a snapshot error never breaks the settings save.
+    if section in ("incomes", "payments", "overall"):
+        try:
+            capture_forecast_snapshots(db, {}, sections=[section])
+        except Exception:
+            pass
     return payload
 
 
@@ -2361,3 +2376,269 @@ def confidence_bands(
         "growth_delta_percent": payload.growth_delta_percent,
         "inflation_delta_percent": payload.inflation_delta_percent,
     }
+
+
+# ---------------------------------------------------------------------------
+# Calibration (forecast-vs-actual)
+# ---------------------------------------------------------------------------
+
+CALIBRATION_METRIC_FIELDS: Dict[str, str] = {
+    # section -> the calibration metric label reported for that section.
+    "incomes": "income",
+    "payments": "payments",
+    "overall": "net_worth",
+}
+
+
+def _snapshot_month_bounds(month: str) -> Tuple[datetime, datetime]:
+    """First/last instant of a ``YYYY-MM`` month (naive, like the services)."""
+    year_text, month_text = month.split("-")
+    year = int(year_text)
+    number = int(month_text)
+    if year < 1900 or year > 2200 or number < 1 or number > 12:
+        raise ValueError(f"Snapshot month must be YYYY-MM: {month}")
+    last_day = calendar.monthrange(year, number)[1]
+    start = datetime(year, number, 1, 0, 0, 0)
+    end = datetime(year, number, last_day, 23, 59, 59, 999999)
+    return start, end
+
+
+def _snapshot_value(
+    section: str, data: Dict[str, Any], point_index: int
+) -> Decimal:
+    """Extract the metric the snapshot stores for one section/month."""
+    point = data["points"][point_index]
+    if section == "incomes":
+        return money(parse_decimal(point.projected_income))
+    if section == "payments":
+        return money(parse_decimal(point.projected_payments))
+    # overall: net worth for the month.
+    return money(parse_decimal(point.projected_net_worth))
+
+
+def _provenance_for_section(db: Session, section: str) -> str:
+    """One-line provenance for a section's saved plan."""
+    if section == "overall":
+        return forecast_provenance(db, {})
+    settings = get_section_settings(db, section)
+    if section == "incomes":
+        assert isinstance(settings, IncomesSettings)
+        growth = parse_decimal(
+            settings.monthly_growth_percent, field="monthly_growth_percent"
+        )
+        return (
+            f"saved plan · {settings.forecast_months} mo"
+            f" · {settings.history_months}-mo mean income"
+            f" · growth {_signed_percent(growth)}%/mo"
+        )
+    assert isinstance(settings, PaymentsSettings)
+    inflation = parse_decimal(
+        settings.monthly_inflation_percent,
+        field="monthly_inflation_percent",
+    )
+    return (
+        f"saved plan · {settings.forecast_months} mo"
+        f" · {settings.history_months}-mo mean payments"
+        f" · inflation {_signed_percent(inflation)}%/mo"
+    )
+
+
+def capture_forecast_snapshots(
+    db: Session,
+    cfg: Mapping[str, Any],
+    sections: Optional[Iterable[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Idempotently upsert one ``forecast_snapshots`` row per (section, month)
+    for the saved plan's projection.
+
+    Called both when assumptions are saved (one section) and by the daily
+    runner (all sections), so the calibration always compares the latest
+    saved plan against realized actuals. Existing rows for the same
+    (section, month) are refreshed in place. Returns the captured month
+    labels, the sections written and the sections that raised.
+    """
+    wanted = list(sections) if sections is not None else list(CALIBRATION_SECTIONS)
+    captured: List[str] = []
+    captured_sections: List[str] = []
+    skipped: List[str] = []
+    for section in wanted:
+        try:
+            if section == "overall":
+                data = overall_forecast(db, cfg)
+                provenance = forecast_provenance(db, cfg)
+            elif section == "incomes":
+                data = income_forecast(db)
+                provenance = _provenance_for_section(db, section)
+            elif section == "payments":
+                data = payment_forecast(db)
+                provenance = _provenance_for_section(db, section)
+            else:
+                raise ValueError(f"Unknown calibration section: {section}")
+            for index, point in enumerate(data["points"]):
+                label = point.month
+                value = _snapshot_value(section, data, index)
+                row = db.scalar(
+                    select(ForecastSnapshot).where(
+                        ForecastSnapshot.section == section,
+                        ForecastSnapshot.month == label,
+                    )
+                )
+                if row is None:
+                    row = ForecastSnapshot(
+                        section=section, month=label,
+                        projected_value=value, provenance=provenance,
+                    )
+                    db.add(row)
+                else:
+                    row.projected_value = value
+                    row.provenance = provenance
+                captured.append(label)
+            captured_sections.append(section)
+        except ValueError as exc:
+            skipped.append(f"{section}: {exc}")
+    db.commit()
+    return {
+        "captured": captured,
+        "sections": captured_sections,
+        "skipped_sections": skipped,
+    }
+
+
+def _decimal_totals(rows: List[Any]) -> Tuple[Decimal, Decimal]:
+    """(positive income total, absolute negative payments total)."""
+    income = ZERO
+    payments = ZERO
+    for row in rows:
+        amount = parse_decimal(row.amount, field="transactions.amount")
+        if amount > ZERO:
+            income += amount
+        elif amount < ZERO:
+            payments += -amount
+    return money(income), money(payments)
+
+
+def _realized_actual(
+    db: Session, section: str, month: str
+) -> Optional[Decimal]:
+    """
+    Realized tracker/ledger actuals for one snapshot month.
+
+    incomes/payments compare against tracker transactions (income rows are
+    positive amounts, payment rows their absolute negative amounts); a month
+    with no transactions at all reports ``None`` (not yet realized). The
+    overall net-worth comparison uses the ledger's bucket snapshot — the
+    same point-in-time measure the investment starting value uses — which
+    is reported for every snapshot month (the buckets do not vary by month).
+    """
+    start, end = _snapshot_month_bounds(month)
+    if section in ("incomes", "payments"):
+        rows = tracker_service.list_transactions(db, start, end)
+        if not rows:
+            return None
+        income, payments = _decimal_totals(rows)
+        return income if section == "incomes" else payments
+    # overall: net worth = buckets (principal + unrealized + safe to pocket).
+    buckets = ledger_service.get_buckets(db, {})
+    return money(
+        parse_decimal(buckets["principal"])
+        + parse_decimal(buckets["unrealized"])
+        + parse_decimal(buckets["safe_to_pocket"])
+    )
+
+
+def calibration_report(
+    db: Session, cfg: Mapping[str, Any], section: str = "overall"
+) -> Dict[str, Any]:
+    """
+    Compare saved-forecast snapshots against realized actuals, month by
+    month, plus an aggregate verdict (e.g. "6-month income forecast
+    averaged 8% high").
+
+    Only months that have realized actuals count toward the summary; a
+    snapshot whose month has no transactions yet reports ``actual: null``.
+    """
+    if section not in CALIBRATION_SECTIONS:
+        raise ValueError(f"Unknown calibration section: {section}")
+    metric = CALIBRATION_METRIC_FIELDS[section]
+    rows = calibration_snapshots(db, section)
+    entries: List[CalibrationEntry] = []
+    errors: List[Decimal] = []
+    for row in rows:
+        projected = money(parse_decimal(row.projected_value))
+        actual = _realized_actual(db, section, row.month)
+        if actual is None:
+            entries.append(
+                CalibrationEntry(
+                    month=row.month, projected=projected,
+                    actual=None, delta=None, error_percent=None,
+                )
+            )
+            continue
+        delta = money(actual - projected)
+        if projected == ZERO:
+            error_percent: Optional[Decimal] = None
+        else:
+            error_percent = (
+                ((actual - projected) / abs(projected)) * HUNDRED
+            ).quantize(CENT, rounding=ROUND_HALF_UP)
+        entries.append(
+            CalibrationEntry(
+                month=row.month, projected=projected, actual=actual,
+                delta=delta, error_percent=error_percent,
+            )
+        )
+        if error_percent is not None:
+            errors.append(error_percent)
+
+    summary: Optional[CalibrationSummary] = None
+    if errors:
+        mean_error = (sum(errors, ZERO) / Decimal(len(errors))).quantize(
+            CENT, rounding=ROUND_HALF_UP
+        )
+        mean_abs = (
+            sum((abs(value) for value in errors), ZERO) / Decimal(len(errors))
+        ).quantize(CENT, rounding=ROUND_HALF_UP)
+        if mean_error > ZERO:
+            direction = "high"
+        elif mean_error < ZERO:
+            direction = "low"
+        else:
+            direction = "on target"
+        metric_label = {
+            "income": "income",
+            "payments": "payments",
+            "net_worth": "net worth",
+        }[metric]
+        # The errors are already percents — format them directly (a second
+        # _rate_percent multiply would scale by 100 twice).
+        summary = CalibrationSummary(
+            section=section,
+            metric=metric,
+            months_compared=len(errors),
+            mean_error_percent=mean_error,
+            mean_abs_error_percent=mean_abs,
+            verdict=(
+                f"{len(errors)}-month {metric_label} forecast averaged "
+                f"{mean_error.quantize(CENT)}% {direction}"
+            ),
+        )
+    return {
+        "section": section,
+        "metric": metric,
+        "entries": entries,
+        "summary": summary,
+    }
+
+
+def calibration_snapshots(db: Session, section: str) -> List[ForecastSnapshot]:
+    """Stored snapshots for one section, oldest month first."""
+    if section not in CALIBRATION_SECTIONS:
+        raise ValueError(f"Unknown calibration section: {section}")
+    return list(
+        db.scalars(
+            select(ForecastSnapshot)
+            .where(ForecastSnapshot.section == section)
+            .order_by(ForecastSnapshot.month)
+        ).all()
+    )

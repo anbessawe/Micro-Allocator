@@ -193,3 +193,37 @@ class NamedScenario(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
     )
+
+
+class ForecastSnapshot(Base):
+    """
+    A saved-forecast snapshot for one calendar month, used by the
+    forecast-vs-actual calibration.
+
+    One row per (section, month): the saved plan's projection for that
+    calendar month, captured at "Save assumptions" time (and refreshed by
+    the daily runner). ``currency`` is always USD — the projection is
+    domestic throughout.
+    """
+
+    __tablename__ = "forecast_snapshots"
+    __table_args__ = (
+        UniqueConstraint("section", "month", name="uq_forecast_snapshots_section_month"),
+        Index("idx_forecast_snapshots_section", "section"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    section: Mapped[str] = mapped_column(String(32), nullable=False)
+    #: ``YYYY-MM`` calendar month the projection describes.
+    month: Mapped[str] = mapped_column(String(7), nullable=False)
+    #: Projected metric for the month: income / payments / net cash flow /
+    #: investment value / net worth, per the section.
+    projected_value: Mapped[object] = mapped_column(MoneyColumn, nullable=False)
+    #: One-line assumption provenance captured with the projection.
+    provenance: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )

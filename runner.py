@@ -382,6 +382,27 @@ def _run(args: argparse.Namespace, cfg: dict, db, commit) -> int:
     except Exception as exc:
         print(f"Warning: watchlist scan failed: {exc}")
 
+    # Forecast-vs-actual calibration: refresh the saved-plan snapshots so
+    # the calibration card always compares the latest plan against
+    # realized actuals. Fail-safe: never breaks the trading cycle.
+    # ``db.session`` is the underlying SQLAlchemy Session for the app-db
+    # backend (None on the SQLite file backend).
+    # ``db.session`` is the underlying SQLAlchemy Session for the app-db
+    # backend (None on the SQLite file backend).
+    session = getattr(db, "session", None)
+    if session is not None:
+        try:
+            from api.services import sections as sections_service
+
+            result = sections_service.capture_forecast_snapshots(session, cfg)
+            print(
+                "Calibration snapshots refreshed: "
+                f"{len(result['captured'])} month(s) across "
+                f"{len(result['sections'])} section(s)"
+            )
+        except Exception as exc:
+            print(f"Warning: calibration snapshot capture failed: {exc}")
+
     tickers = set(_held_tickers(db)) | {"VOO"}
     prices = _resolve_prices(db, broker, tickers)
     scorecard = build_scorecard(db, prices, cfg.get("expected_annual_return", Decimal("0.10")))

@@ -226,6 +226,50 @@ def test_runner_paper_cycle_records_into_app_db(vault, capsys, monkeypatch):
     assert position is not None and position["shares"] > Decimal("0.00")
 
 
+def test_runner_paper_cycle_refreshes_calibration_snapshots(vault, capsys, monkeypatch):
+    """The daily cycle idempotently refreshes forecast snapshots."""
+    record_deposit(vault, Decimal("100.00"), Decimal("50.00"), "2026-12-17T00:00:00", "seed")
+    cfg: dict = {
+        "min_order": Decimal("10.00"),
+        "shield_ticker": "SGOV",
+        "tax_sgov_batch": Decimal("25.00"),
+        "core_weights": {"VOO": Decimal("1.00")},
+        "watchlist": [],
+        "tax_rate": Decimal("0.27"),
+    }
+    monkeypatch.setattr(
+        runner,
+        "_make_gate_fn",
+        lambda _cfg: (lambda context_type, summary: SimpleNamespace(decision="APPROVE", reason="ok")),
+    )
+    exit_code = runner._run(_args(), cfg, vault, lambda: None)
+    assert exit_code == 0
+    out = capsys.readouterr().out
+    assert "Calibration snapshots refreshed" in out
+
+    from api.models import ForecastSnapshot
+    from api.services import sections as sections_service
+
+    result = sections_service.capture_forecast_snapshots(
+        vault.session, cfg, sections=["overall"]
+    )
+    assert result["skipped_sections"] == []
+    vault.session.commit()
+    rows = vault.session.query(ForecastSnapshot).filter(
+        ForecastSnapshot.section == "overall"
+    ).all()
+    assert len(rows) >= 1
+    # Idempotent: a second capture refreshes the same rows, no duplicates.
+    sections_service.capture_forecast_snapshots(vault.session, cfg, sections=["overall"])
+    vault.session.commit()
+    assert (
+        vault.session.query(ForecastSnapshot)
+        .filter(ForecastSnapshot.section == "overall")
+        .count()
+        == len(rows)
+    )
+
+
 def test_runner_live_without_credentials_fails(vault, monkeypatch):
     """Live mode with no Alpaca credentials exits non-zero with a message."""
     monkeypatch.delenv("ALPACA_API_KEY", raising=False)

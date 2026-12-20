@@ -1421,6 +1421,70 @@ class PaymentForecastResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Calibration (forecast-vs-actual)
+# ---------------------------------------------------------------------------
+
+
+CALIBRATION_SECTIONS = ("incomes", "payments", "overall")
+CALIBRATION_METRICS = ("income", "payments", "net_worth")
+
+
+class CalibrationSnapshotResponse(BaseModel):
+    """One saved projection captured for a calendar month."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    section: str
+    month: str
+    projected_value: Decimal
+    provenance: str
+    updated_at: datetime
+
+
+class CalibrationEntry(BaseModel):
+    """Projected-vs-realized comparison for one snapshot month."""
+
+    month: str
+    projected: Decimal
+    actual: Optional[Decimal] = None
+    #: ``actual − projected``; null until the month has realized data.
+    delta: Optional[Decimal] = None
+    #: ``(actual − projected) / |projected| × 100``; null when the
+    #: projection is zero or the month has not realized yet.
+    error_percent: Optional[Decimal] = None
+
+
+class CalibrationSummary(BaseModel):
+    """Aggregate error across the realized snapshot months."""
+
+    section: str
+    metric: str
+    months_compared: int
+    #: Mean signed error percent (positive = the forecast ran high).
+    mean_error_percent: Decimal
+    #: Mean absolute error percent.
+    mean_abs_error_percent: Decimal
+    #: One-line verdict, e.g. "6-month income forecast averaged 8% high".
+    verdict: str
+
+
+class CalibrationResponse(BaseModel):
+    section: str
+    metric: str
+    entries: List[CalibrationEntry]
+    summary: Optional[CalibrationSummary] = None
+
+
+class CaptureSnapshotsResponse(BaseModel):
+    """Result of a snapshot capture (settings save or daily runner)."""
+
+    captured: List[str]
+    sections: List[str]
+    skipped_sections: List[str]
+
+
+# ---------------------------------------------------------------------------
 # Named scenarios
 # ---------------------------------------------------------------------------
 

@@ -243,3 +243,65 @@ export function isNegativeMoneyString(raw: string): boolean {
   const scaled = decimalToScaled(raw, 2);
   return scaled !== null && scaled < BigInt(0);
 }
+
+/* --------------------- Calibration (forecast-vs-actual) ------------------ */
+
+export const CALIBRATION_SECTIONS = [
+  "overall",
+  "incomes",
+  "payments",
+] as const;
+
+export type CalibrationSectionValue = (typeof CALIBRATION_SECTIONS)[number];
+
+/** Labels for the calibration section selector. */
+export const CALIBRATION_SECTION_LABELS: Record<
+  CalibrationSectionValue,
+  string
+> = {
+  overall: "Net worth",
+  incomes: "Income",
+  payments: "Payments",
+};
+
+export function isCalibrationSection(raw: string): raw is CalibrationSectionValue {
+  return (CALIBRATION_SECTIONS as readonly string[]).includes(raw);
+}
+
+/**
+ * Signed error percent from a projected/actual pair, quantized to two
+ * decimals with ROUND_HALF_UP. Returns null when either input is invalid
+ * or the projection is zero (division guard). Computed at 6-decimal
+ * precision — no pre-rounding — so sub-cent actuals keep their accuracy.
+ */
+export function calibrationErrorPercent(
+  projected: string,
+  actual: string,
+): string | null {
+  const projFine = decimalToScaled(projected, 6);
+  const actFine = decimalToScaled(actual, 6);
+  if (projFine === null || actFine === null) return null;
+  if (projFine === BigInt(0)) return null;
+  const diff = actFine - projFine;
+  const magnitude = diff < BigInt(0) ? -diff : diff;
+  const denominator = projFine < BigInt(0) ? -projFine : projFine;
+  // Both operands are ×10^6, so (magnitude × 10,000) / denominator is the
+  // percent at two decimals (×100); the final divide-by-100 splits
+  // dollars/cents.
+  const numerator = magnitude * BigInt(10_000);
+  const quotient = numerator / denominator;
+  const remainder = numerator % denominator;
+  // ROUND_HALF_UP on the remainder: ≥ half denominator rounds up.
+  const rounded = remainder * BigInt(2) >= denominator ? quotient + BigInt(1) : quotient;
+  const sign = diff < BigInt(0) ? "-" : "";
+  const dollars = rounded / BigInt(100);
+  const cents = String(rounded % BigInt(100)).padStart(2, "0");
+  return `${sign}${dollars}.${cents}`;
+}
+
+/** Direction word for a signed error percent (positive = forecast high). */
+export function calibrationDirection(errorPercent: string): string {
+  const scaled = decimalToScaled(errorPercent, 2);
+  if (scaled === null || scaled === BigInt(0)) return "on target";
+  return scaled > BigInt(0) ? "high" : "low";
+}

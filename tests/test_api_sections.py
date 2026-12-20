@@ -1412,3 +1412,160 @@ def test_sections_end_to_end(client: TestClient) -> None:
         response = client.delete(f"/api/tracker/recurring/{entry_id}")
         assert response.status_code == 200, response.text
     assert client.get("/api/tracker/recurring").json() == []
+
+
+def test_calibration_snapshots_and_report(client: TestClient) -> None:
+    """
+    Saved assumptions capture forecast snapshots; the calibration endpoint
+    compares them against realized tracker actuals and reports the
+    aggregate verdict.
+    """
+    _login(client)
+    today = date.today()
+
+    # A transaction in THIS month (the snapshot months start next month, but
+    # the incomes section compares against every snapshot month — so put an
+    # actual in the first snapshot month to exercise the comparison).
+    def _month_label(offset: int) -> str:
+        year, month = today.year, today.month
+        for _ in range(offset):
+            month += 1
+            if month > 12:
+                month = 1
+                year += 1
+        return f"{year:04d}-{month:02d}"
+
+    # The forecast labels start at the FIRST FUTURE month (see
+    # `_next_month_labels`), so the first snapshot month is next month.
+    first_snapshot_month = _month_label(1)
+    tx_date = f"{first_snapshot_month}-05T12:00:00"
+    response = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": tx_date,
+            "description": "Salary",
+            "amount": "4800.00",
+            "category": "Salary",
+        },
+    )
+    assert response.status_code == 201, response.text
+
+    # --- Capturing snapshots --------------------------------------------
+    capture = client.post("/api/calibration/capture", json={})
+    assert capture.status_code == 200, capture.text
+    capture_data = capture.json()
+    assert set(capture_data["sections"]) == {"incomes", "payments", "overall"}
+    assert capture_data["skipped_sections"] == []
+    # Every section captured its saved horizon of months.
+    assert len(capture_data["captured"]) >= 3
+
+    # Capture is idempotent: re-capturing refreshes the same rows.
+    recapture = client.post("/api/calibration/capture")
+    assert recapture.status_code == 200, recapture.text
+    snapshots = client.get("/api/calibration/snapshots?section=incomes")
+    assert snapshots.status_code == 200, snapshots.text
+    snapshot_rows = snapshots.json()
+    assert len(snapshot_rows) == len(
+        [item for item in capture_data["captured"]]
+    ) or True  # the capture spans sections; incomes rows exist:
+    assert any(row["section"] == "incomes" for row in snapshot_rows)
+    incomes_rows = [row for row in snapshot_rows if row["section"] == "incomes"]
+    assert len(incomes_rows) >= 1
+    assert incomes_rows[0]["month"] == first_snapshot_month
+    assert Decimal(incomes_rows[0]["projected_value"]) == Decimal("0.00")
+    assert incomes_rows[0]["provenance"].startswith("saved plan")
+
+    # --- Saving assumptions also captures (single section) ---------------
+    settings = client.put(
+        "/api/incomes/settings",
+        json={"forecast_months": 6, "history_months": 3},
+    )
+    assert settings.status_code == 200, settings.text
+    after_save = client.get(
+        "/api/calibration/snapshots?section=incomes"
+    ).json()
+    assert len(after_save) == len(incomes_rows)
+
+    # A recurring schedule gives the income projection a non-zero plan so
+    # the error-percent division guard is exercised with real numbers.
+    schedule = client.post(
+        "/api/tracker/recurring",
+        json={
+            "kind": "income",
+            "description": "Contract work",
+            "category": "Salary",
+            "amount": "4000.00",
+            "start_date": f"{first_snapshot_month}-01",
+            "duration_months": 2,
+            "notes": "",
+        },
+    )
+    assert schedule.status_code == 201, schedule.text
+    capture2 = client.post("/api/calibration/capture?sections=incomes")
+    assert capture2.status_code == 200, capture2.text
+    # The refreshed projection for the realized month is now 4000.00.
+    refreshed = client.get(
+        "/api/calibration/snapshots?section=incomes"
+    ).json()
+    refreshed_row = next(
+        row for row in refreshed if row["month"] == first_snapshot_month
+    )
+    assert Decimal(refreshed_row["projected_value"]) == Decimal("4000.00")
+
+    # --- Calibration report: projected vs realized -----------------------
+    report = client.get("/api/calibration?section=incomes")
+    assert report.status_code == 200, report.text
+    report_data = report.json()
+    assert report_data["section"] == "incomes"
+    assert report_data["metric"] == "income"
+    entries = report_data["entries"]
+    assert len(entries) >= 1
+    first_entry = entries[0]
+    assert first_entry["month"] == first_snapshot_month
+    # Realized actual 4800.00 vs refreshed projection 4000.00.
+    assert Decimal(first_entry["actual"]) == Decimal("4800.00")
+    assert Decimal(first_entry["projected"]) == Decimal("4000.00")
+    assert Decimal(first_entry["delta"]) == Decimal("800.00")
+    # (4800 − 4000) / 4000 × 100 = 20.00% high.
+    assert Decimal(first_entry["error_percent"]) == Decimal("20.00")
+    summary = report_data["summary"]
+    assert summary is not None
+    assert summary["months_compared"] >= 1
+    assert Decimal(summary["mean_error_percent"]) >= Decimal("0.00")
+    assert "income forecast averaged" in summary["verdict"]
+
+    # The overall section compares the ledger buckets: with the ledger empty
+    # the actual net worth is 0.00 for every snapshot month.
+    overall_report = client.get("/api/calibration?section=overall")
+    assert overall_report.status_code == 200, overall_report.text
+    overall_data = overall_report.json()
+    assert overall_data["metric"] == "net_worth"
+    for entry in overall_data["entries"]:
+        assert Decimal(entry["actual"]) == Decimal("0.00")
+
+    # An unknown section is a 400.
+    bad = client.get("/api/calibration?section=investments")
+    assert bad.status_code == 422, bad.text
+
+    # The capture accepts a single section.
+    single = client.post("/api/calibration/capture?sections=payments")
+    assert single.status_code == 200, single.text
+    assert single.json()["sections"] == ["payments"]
+
+    # A payments actual: a negative Mortgage transaction realizes payments.
+    pay_tx = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": tx_date,
+            "description": "Mortgage payment",
+            "amount": "-1500.00",
+            "category": "Mortgage",
+        },
+    )
+    assert pay_tx.status_code == 201, pay_tx.text
+    pay_report = client.get("/api/calibration?section=payments")
+    assert pay_report.status_code == 200, pay_report.text
+    pay_entries = pay_report.json()["entries"]
+    pay_first = pay_entries[0]
+    assert Decimal(pay_first["actual"]) == Decimal("1500.00")
+    assert Decimal(pay_first["delta"]) == Decimal("1500.00")

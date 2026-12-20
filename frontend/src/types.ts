@@ -354,6 +354,48 @@ export interface ScenarioOverlays {
   overlays: ScenarioOverlaySeries[];
 }
 
+/* ---------------------- Calibration (forecast-vs-actual) ------------------ */
+
+export type CalibrationSection = "incomes" | "payments" | "overall";
+
+/** One saved projection captured for a calendar month. */
+export interface CalibrationSnapshot {
+  id: number;
+  section: CalibrationSection;
+  month: string;
+  projected_value: string;
+  provenance: string;
+  updated_at: string;
+}
+
+/** Projected-vs-realized comparison for one snapshot month. */
+export interface CalibrationEntry {
+  month: string;
+  projected: string;
+  /** Null until the month has realized data. */
+  actual: string | null;
+  /** ``actual − projected``; null until realized. */
+  delta: string | null;
+  /** Signed error percent; null when the projection is zero. */
+  error_percent: string | null;
+}
+
+export interface CalibrationSummary {
+  section: CalibrationSection;
+  metric: string;
+  months_compared: number;
+  mean_error_percent: string;
+  mean_abs_error_percent: string;
+  verdict: string;
+}
+
+export interface Calibration {
+  section: CalibrationSection;
+  metric: string;
+  entries: CalibrationEntry[];
+  summary: CalibrationSummary | null;
+}
+
 /**
  * Deterministic low/base/high envelope for the combined forecast: each
  * curve is a full replay of the net-worth chain with the rate assumptions

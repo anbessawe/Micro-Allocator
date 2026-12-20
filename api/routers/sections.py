@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
@@ -12,6 +12,11 @@ from api.auth import require_user
 from api.config import get_settings
 from api.database import get_db, parse_decimal
 from api.schemas import (
+    CalibrationEntry,
+    CalibrationResponse,
+    CalibrationSnapshotResponse,
+    CalibrationSummary,
+    CaptureSnapshotsResponse,
     CategoryBaselineResponse,
     ConfidenceBandsRequest,
     ConfidenceBandsResponse,
@@ -266,6 +271,76 @@ def deflate(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
     return DeflateResponse(values=values)
+
+
+# ---------------------------------------------------------------------------
+# Calibration (forecast-vs-actual)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/calibration", response_model=CalibrationResponse)
+def calibration(
+    section: Literal["incomes", "payments", "overall"] = Query(default="overall"),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> CalibrationResponse:
+    """
+    Compare saved-forecast snapshots against realized actuals, month by
+    month, with an aggregate verdict (e.g. "6-month income forecast
+    averaged 8% high").
+    """
+    try:
+        data = sections_service.calibration_report(db, _runtime_config(db), section)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return CalibrationResponse.model_validate(data)
+
+
+@router.get(
+    "/calibration/snapshots", response_model=List[CalibrationSnapshotResponse]
+)
+def calibration_snapshot_list(
+    section: Literal["incomes", "payments", "overall"] = Query(default="overall"),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> List[CalibrationSnapshotResponse]:
+    """Stored forecast snapshots for one section, oldest month first."""
+    try:
+        rows = sections_service.calibration_snapshots(db, section)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return [CalibrationSnapshotResponse.model_validate(row) for row in rows]
+
+
+@router.post(
+    "/calibration/capture", response_model=CaptureSnapshotsResponse
+)
+def calibration_capture(
+    sections: Optional[List[Literal["incomes", "payments", "overall"]]] = Query(
+        default=None
+    ),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> CaptureSnapshotsResponse:
+    """
+    Idempotently capture (refresh) forecast snapshots for the saved plan.
+
+    Defaults to every calibration section; pass ``sections`` to capture a
+    subset. Existing (section, month) rows are refreshed in place.
+    """
+    try:
+        data = sections_service.capture_forecast_snapshots(
+            db, _runtime_config(db), sections=sections
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return CaptureSnapshotsResponse.model_validate(data)
 
 
 @router.get("/overall/settings", response_model=OverallSettings)

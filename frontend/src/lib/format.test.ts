@@ -2,14 +2,19 @@ import { describe, expect, it } from "vitest";
 
 import {
   addMoneyStrings,
+  CALIBRATION_SECTIONS,
+  CALIBRATION_SECTION_LABELS,
   CADENCE_LABELS,
   CADENCE_VALUES,
+  calibrationDirection,
+  calibrationErrorPercent,
   decimalToScaled,
   formatMoney,
   formatPercent,
   formatQuantity,
   formatSignedMoney,
   isCadenceValue,
+  isCalibrationSection,
   isDecimalInRange,
   isIntegerInRange,
   isIsoDateString,
@@ -206,5 +211,46 @@ describe("isNegativeMoneyString", () => {
     expect(isNegativeMoneyString("12.5")).toBe(false);
     expect(isNegativeMoneyString("")).toBe(false);
     expect(isNegativeMoneyString("nope")).toBe(false);
+  });
+});
+
+describe("calibration helpers", () => {
+  it("exposes the three calibration sections with labels", () => {
+    expect(CALIBRATION_SECTIONS).toEqual(["overall", "incomes", "payments"]);
+    for (const section of CALIBRATION_SECTIONS) {
+      expect(isCalibrationSection(section)).toBe(true);
+      expect(CALIBRATION_SECTION_LABELS[section]).toBeTruthy();
+    }
+    expect(isCalibrationSection("investments")).toBe(false);
+    expect(isCalibrationSection("")).toBe(false);
+  });
+
+  it("computes the signed error percent with ROUND_HALF_UP", () => {
+    // 4800 vs 4000 -> +20.00%
+    expect(calibrationErrorPercent("4000.00", "4800.00")).toBe("20.00");
+    // 4000 vs 3600 -> -10.00%
+    expect(calibrationErrorPercent("4000.00", "3600.00")).toBe("-10.00");
+    // Exact match -> 0.00
+    expect(calibrationErrorPercent("1000.00", "1000.00")).toBe("0.00");
+    // Rounding: 100 vs 100.5 -> +0.50%
+    expect(calibrationErrorPercent("100.00", "100.50")).toBe("0.50");
+    // Half-up rounding: 1 vs 1.005 -> +0.50%
+    expect(calibrationErrorPercent("1.00", "1.005")).toBe("0.50");
+    // Negative projection: sign flips with the actual's direction.
+    expect(calibrationErrorPercent("-100.00", "-120.00")).toBe("-20.00");
+  });
+
+  it("returns null for the division guard and malformed input", () => {
+    expect(calibrationErrorPercent("0.00", "4800.00")).toBeNull();
+    expect(calibrationErrorPercent("nope", "4800.00")).toBeNull();
+    expect(calibrationErrorPercent("100.00", "")).toBeNull();
+  });
+
+  it("derives the direction word from the signed error", () => {
+    expect(calibrationDirection("20.00")).toBe("high");
+    expect(calibrationDirection("-10.00")).toBe("low");
+    expect(calibrationDirection("0.00")).toBe("on target");
+    expect(calibrationDirection("-0.00")).toBe("on target");
+    expect(calibrationDirection("nope")).toBe("on target");
   });
 });
