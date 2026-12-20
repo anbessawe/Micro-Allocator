@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Optional
 
 from sqlalchemy import (
     Boolean,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -17,7 +18,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from api.database import Base, MoneyColumn, SharesColumn
+from api.database import Base, DecimalText, MoneyColumn, SharesColumn
 
 
 def _utcnow() -> datetime:
@@ -226,4 +227,93 @@ class ForecastSnapshot(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+
+class TaxDocument(Base):
+    """A W-2 (and later 1099) tax record for one tax year."""
+
+    __tablename__ = "tax_documents"
+    __table_args__ = (
+        UniqueConstraint("tax_year", "issuer", name="uq_tax_documents_year_issuer"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tax_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    issuer: Mapped[str] = mapped_column(String(120), nullable=False)
+    ein: Mapped[str] = mapped_column(String(20), nullable=False, default="")
+    state: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    #: W-2 box money fields; all nullable when the box is absent.
+    box1_wages: Mapped[Optional[object]] = mapped_column(MoneyColumn, nullable=True)
+    box2_federal_withheld: Mapped[Optional[object]] = mapped_column(
+        MoneyColumn, nullable=True
+    )
+    box3_ss_wages: Mapped[Optional[object]] = mapped_column(MoneyColumn, nullable=True)
+    box4_ss_tax: Mapped[Optional[object]] = mapped_column(MoneyColumn, nullable=True)
+    box5_medicare_wages: Mapped[Optional[object]] = mapped_column(
+        MoneyColumn, nullable=True
+    )
+    box6_medicare_tax: Mapped[Optional[object]] = mapped_column(
+        MoneyColumn, nullable=True
+    )
+    box16_state_wages: Mapped[Optional[object]] = mapped_column(
+        MoneyColumn, nullable=True
+    )
+    box17_state_tax: Mapped[Optional[object]] = mapped_column(
+        MoneyColumn, nullable=True
+    )
+    form_type: Mapped[str] = mapped_column(String(16), nullable=False, default="W-2")
+    #: Fingerprint of the source document bytes (sha256 hex).
+    source_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+
+class MortgageStatement(Base):
+    """One mortgage statement extraction (insert-only; no upsert)."""
+
+    __tablename__ = "mortgage_statements"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    lender: Mapped[str] = mapped_column(String(120), nullable=False)
+    loan_number: Mapped[str] = mapped_column(String(60), nullable=False, default="")
+    statement_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    due_day: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    total_payment: Mapped[Optional[object]] = mapped_column(MoneyColumn, nullable=True)
+    principal: Mapped[Optional[object]] = mapped_column(MoneyColumn, nullable=True)
+    interest: Mapped[Optional[object]] = mapped_column(MoneyColumn, nullable=True)
+    escrow: Mapped[Optional[object]] = mapped_column(MoneyColumn, nullable=True)
+    remaining_balance: Mapped[Optional[object]] = mapped_column(
+        MoneyColumn, nullable=True
+    )
+    interest_rate_percent: Mapped[Optional[object]] = mapped_column(
+        DecimalText(9, 4), nullable=True
+    )
+    source_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class DocumentImport(Base):
+    """Audit/history row for every committed document upload."""
+
+    __tablename__ = "document_imports"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    filename: Mapped[str] = mapped_column(String(200), nullable=False)
+    #: Fingerprint of the source document bytes (sha256 hex).
+    source_sha256: Mapped[str] = mapped_column(
+        String(64), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="committed")
+    #: Newline-joined reconciliation warnings.
+    warnings: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
     )

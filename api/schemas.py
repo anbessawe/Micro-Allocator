@@ -1622,3 +1622,92 @@ class ScenarioOverlayResponse(BaseModel):
     horizon_months: int
     baseline_value: Decimal
     overlays: List[ScenarioOverlaySeries]
+
+
+# ---------------------------------------------------------------------------
+# Document extraction (W-2 / mortgage / bank statement uploads)
+# ---------------------------------------------------------------------------
+
+#: Hard bound so a pasted/uploaded document cannot exhaust the request.
+MAX_DOCUMENT_TEXT_CHARS = 400_000
+
+
+class DocumentPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str = Field(min_length=1, max_length=200)
+    content_type: str = Field(default="text/plain", max_length=80)
+    # Document text (the browser reads it with file.text()); required unless
+    # a PDF text layer is supplied via raw_base64. Kept in the request so
+    # preview and commit are both pure-JSON like the CSV importer.
+    text: Optional[str] = Field(default=None, max_length=MAX_DOCUMENT_TEXT_CHARS)
+    kind: Optional[Literal["w2", "mortgage", "bank_statement"]] = None
+    # Optional raw PDF bytes as a base64 string (PDF uploads only), so the
+    # whole pipeline stays pure-JSON (no python-multipart in this slice).
+    raw_base64: Optional[str] = Field(default=None, max_length=14_000_000)
+
+    @field_validator("filename")
+    @classmethod
+    def _strip_filename(cls, value: str) -> str:
+        return value.strip()
+
+
+class DocumentPreview(BaseModel):
+    kind: Literal["w2", "mortgage", "bank_statement"]
+    filename: str
+    source: Literal["pdf-text-layer", "pdf-no-text-layer", "upload-text"]
+    page_count: int
+    duplicate: bool
+    duplicate_of: Optional[str] = None
+    warnings: List[str]
+    #: Validated per-kind extraction; money travels as decimal strings.
+    fields: Dict[str, Any]
+
+
+class DocumentCommitRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str = Field(min_length=1, max_length=200)
+    content_type: str = Field(default="text/plain", max_length=80)
+    text: Optional[str] = Field(default=None, max_length=MAX_DOCUMENT_TEXT_CHARS)
+    raw_base64: Optional[str] = Field(default=None, max_length=14_000_000)
+    kind: Literal["w2", "mortgage", "bank_statement"]
+
+    @field_validator("filename")
+    @classmethod
+    def _strip_filename(cls, value: str) -> str:
+        return value.strip()
+
+
+class DocumentCommitResult(BaseModel):
+    status: Literal["committed"]
+    #: tax_documents / mortgage row id; null for bank-statement commits.
+    document_id: Optional[int] = None
+    #: Bank rows committed through the imports path.
+    imported: int = 0
+    skipped_duplicates: int = 0
+    warnings: List[str]
+
+
+class DocumentImportResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    filename: str
+    source_sha256: str
+    kind: str
+    status: str
+    #: The stored newline-joined warnings text, split for the response.
+    warnings: List[str]
+    created_at: datetime
+
+    @field_validator("warnings", mode="before")
+    @classmethod
+    def _split_warnings(cls, value: Any) -> List[str]:
+        if isinstance(value, list):
+            return value
+        if isinstance(value, str):
+            if not value:
+                return []
+            return value.split("\n")
+        raise ValueError("Stored warnings text must be a string")
