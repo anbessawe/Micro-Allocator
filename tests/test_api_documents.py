@@ -357,6 +357,41 @@ def test_commit_bank_quotes_comma_descriptions(client: TestClient, monkeypatch) 
         assert descriptions == ["SMITH, JONES & CO"]
 
 
+def test_preview_flags_duplicate_of_previously_committed_file(
+    client: TestClient, monkeypatch
+) -> None:
+    """Re-uploading the same text flags the prior import by filename."""
+    _login(client)
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(_good_w2()))
+    committed = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "w2-original.txt",
+            "content_type": "text/plain",
+            "text": W2_TEXT,
+            "kind": "w2",
+        },
+    )
+    assert committed.status_code == 201, committed.text
+
+    # Same content under a new filename: the sha256 fingerprint matches the
+    # committed audit row, so the preview flags the duplicate.
+    preview = client.post(
+        "/api/documents/preview",
+        json={
+            "filename": "w2-reupload.txt",
+            "content_type": "text/plain",
+            "text": W2_TEXT,
+            "kind": "w2",
+        },
+    )
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+    assert body["duplicate"] is True
+    assert body["duplicate_of"] == "w2-original.txt"
+    assert any("w2-original.txt" in warning for warning in body["warnings"])
+
+
 def test_list_and_delete_document_audit_rows(client: TestClient, monkeypatch) -> None:
     _login(client)
     monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(_good_w2()))
