@@ -231,11 +231,13 @@ class ForecastSnapshot(Base):
 
 
 class TaxDocument(Base):
-    """A W-2 (and later 1099) tax record for one tax year."""
+    """A W-2 or 1099-INT/DIV tax record, keyed by (tax_year, issuer, form_type)."""
 
     __tablename__ = "tax_documents"
     __table_args__ = (
-        UniqueConstraint("tax_year", "issuer", name="uq_tax_documents_year_issuer"),
+        UniqueConstraint(
+            "tax_year", "issuer", "form_type", name="uq_tax_documents_year_issuer_form"
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

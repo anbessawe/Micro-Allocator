@@ -664,7 +664,7 @@ export interface MerchantRule {
 
 /* --------------------- Document extraction ------------------------------ */
 
-export type DocumentKind = "w2" | "mortgage" | "bank_statement";
+export type DocumentKind = "w2" | "tax_1099" | "mortgage" | "bank_statement";
 
 export interface DocumentPreview {
   kind: DocumentKind;
@@ -696,13 +696,15 @@ export interface DocumentImport {
   created_at: string;
 }
 
-/** A committed W-2 tax record; money boxes are decimal strings or null. */
+/** A committed W-2/1099 tax record; money boxes are decimal strings or null. */
 export interface TaxDocument {
   id: number;
   tax_year: number;
   issuer: string;
   ein: string;
   state: string;
+  /** ``"W-2"``, ``"1099-INT"`` or ``"1099-DIV"``. */
+  form_type: string;
   box1_wages: string | null;
   box2_federal_withheld: string | null;
   box3_ss_wages: string | null;

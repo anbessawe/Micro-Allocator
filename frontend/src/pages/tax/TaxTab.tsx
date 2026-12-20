@@ -70,6 +70,11 @@ function isZeroMoney(value: string): boolean {
   return /^[+-]?0+(?:\.0+)?$/.test(value.trim());
 }
 
+/** True when a tax-document row is one of the 1099 forms (INT or DIV). */
+function isTax1099Form(formType: string): boolean {
+  return formType === "1099-INT" || formType === "1099-DIV";
+}
+
 export function TaxTab() {
   const tax = useAsyncData(() => api.get<InvestmentsTax>("/api/investments/tax"), []);
   const w2s = useAsyncData(() => api.get<TaxDocument[]>("/api/documents/tax-documents"), []);
@@ -174,19 +179,28 @@ export function TaxTab() {
     },
   ];
 
-  const w2Columns: ColDef<TaxDocument>[] = [
+  const taxDocColumns: ColDef<TaxDocument>[] = [
+    {
+      field: "form_type",
+      headerName: "Form",
+      maxWidth: 110,
+      valueFormatter: textFormatter,
+    },
     { field: "tax_year", headerName: "Tax year", maxWidth: 110 },
     { field: "issuer", headerName: "Issuer", minWidth: 160 },
     { field: "ein", headerName: "EIN", maxWidth: 130, valueFormatter: textFormatter },
     { field: "state", headerName: "State", maxWidth: 90, valueFormatter: textFormatter },
     {
+      // One grid for W-2 and 1099 rows: the 1099 money reuses the W-2 box
+      // columns (INT interest / DIV ordinary dividends live in Box 1), so the
+      // header becomes generic instead of a second grid.
       field: "box1_wages",
-      headerName: "Box 1 wages",
+      headerName: "Box 1 / interest / ordinary dividends",
       valueFormatter: moneyFormatter,
     },
     {
       field: "box2_federal_withheld",
-      headerName: "Box 2 federal withheld",
+      headerName: "Box 2 federal withheld / federal withheld",
       valueFormatter: moneyFormatter,
     },
     {
@@ -205,9 +219,11 @@ export function TaxTab() {
       valueFormatter: (params) =>
         params.data
           ? formatMoney(
+              // 1099 rows carry no state boxes: withholding is the federal
+              // box alone; W-2 rows sum Box 2 federal + Box 17 state tax.
               totalWithholding(
                 params.data.box2_federal_withheld,
-                params.data.box17_state_tax,
+                isTax1099Form(params.data.form_type) ? null : params.data.box17_state_tax,
               ),
             )
           : "—",
@@ -358,8 +374,10 @@ export function TaxTab() {
           <div className="space-y-1">
             <CardTitle>Employment income &amp; withholding</CardTitle>
             <CardDescription>
-              Read-only W-2 records extracted from uploads (newest tax year
-              first). Total withholding is Box 2 federal + Box 17 state tax.
+              Read-only W-2 and 1099-INT/DIV records extracted from uploads
+              (newest tax year first). Total withholding is Box 2 federal +
+              Box 17 state tax for W-2 rows, and the federal box alone for
+              1099 rows.
             </CardDescription>
           </div>
           <Button
@@ -375,7 +393,7 @@ export function TaxTab() {
         </CardHeader>
         <CardContent className="space-y-3">
           {w2s.loading && !w2s.data && (
-            <LoadingState label="Loading W-2 documents…" />
+            <LoadingState label="Loading tax documents…" />
           )}
           {w2s.error && !w2s.data && (
             <ErrorState message={w2s.error} onRetry={w2s.reload} />
@@ -383,18 +401,18 @@ export function TaxTab() {
 
           {!w2s.loading && w2s.data && w2s.data.length === 0 && (
             <EmptyState
-              title="No W-2s uploaded yet"
-              description="Add one in Incomes Settings and it will appear here."
+              title="No tax documents uploaded yet"
+              description="Add a W-2 or 1099 in Incomes Settings and it will appear here."
             />
           )}
 
           {w2s.data && w2s.data.length > 0 && (
             <DataGrid<TaxDocument>
               rowData={w2s.data}
-              columnDefs={w2Columns}
+              columnDefs={taxDocColumns}
               height={260}
               getRowId={({ data: row }) => String(row.id)}
-              emptyMessage="No W-2 documents yet."
+              emptyMessage="No tax documents yet."
             />
           )}
         </CardContent>

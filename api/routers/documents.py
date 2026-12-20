@@ -84,7 +84,7 @@ def list_tax_documents(
     db: Session = Depends(get_db),
     _user: str = Depends(require_user),
 ) -> List[TaxDocumentResponse]:
-    """Committed W-2 records, newest tax year first (Tax Center feed)."""
+    """Committed W-2/1099 tax records, newest tax year first (Tax Center feed)."""
     return [
         TaxDocumentResponse.model_validate(row)
         for row in documents_service.list_tax_documents(db)

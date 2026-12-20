@@ -16,6 +16,7 @@ export const MAX_DOCUMENT_TEXT_CHARS = 400_000;
 
 const KIND_LABELS: Record<DocumentKind, string> = {
   w2: "W-2",
+  tax_1099: "1099-INT/DIV",
   mortgage: "Mortgage statement",
   bank_statement: "Bank statement",
 };
@@ -125,6 +126,44 @@ export function w2FieldRows(fields: Record<string, unknown>): FieldRow[] {
     },
   ];
   if (stateTaxRow !== null) rows.push(stateTaxRow);
+  return rows;
+}
+
+/**
+ * 1099-INT / 1099-DIV display rows: Form, Payer, TIN, Tax year, plus only
+ * the money boxes relevant to the form (INT: interest income + federal
+ * withheld; DIV: ordinary dividends, qualified dividends + federal
+ * withheld). Null boxes show an em-dash when their row is rendered.
+ */
+export function tax1099FieldRows(fields: Record<string, unknown>): FieldRow[] {
+  const form = textValue(fields, "form");
+  const isInt = form === "1099-INT";
+  const year = intValue(fields, "tax_year");
+  const rows: FieldRow[] = [
+    { label: "Form", value: form || "—" },
+    { label: "Payer", value: textValue(fields, "payer") || "—" },
+    { label: "TIN", value: textValue(fields, "tin") || "—" },
+    { label: "Tax year", value: year ?? "—" },
+  ];
+  if (isInt) {
+    rows.push({
+      label: "Interest income",
+      value: formatMoney(moneyValue(fields, "interest_income")),
+    });
+  } else {
+    rows.push({
+      label: "Ordinary dividends",
+      value: formatMoney(moneyValue(fields, "ordinary_dividends")),
+    });
+    rows.push({
+      label: "Qualified dividends",
+      value: formatMoney(moneyValue(fields, "qualified_dividends")),
+    });
+  }
+  rows.push({
+    label: "Federal tax withheld",
+    value: formatMoney(moneyValue(fields, "federal_withheld")),
+  });
   return rows;
 }
 

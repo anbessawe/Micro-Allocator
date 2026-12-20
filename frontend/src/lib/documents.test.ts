@@ -8,6 +8,7 @@ import {
   mortgageFieldRows,
   mortgageScheduleSeed,
   mortgageSummaryRows,
+  tax1099FieldRows,
   totalWithholding,
   w2FieldRows,
 } from "./documents";
@@ -44,6 +45,7 @@ const MORTGAGE_FIELDS: Record<string, unknown> = {
 describe("kindLabel", () => {
   it.each([
     ["w2", "W-2"],
+    ["tax_1099", "1099-INT/DIV"],
     ["mortgage", "Mortgage statement"],
     ["bank_statement", "Bank statement"],
   ] as const)("maps %s to %s", (kind, expected) => {
@@ -94,6 +96,50 @@ describe("w2FieldRows", () => {
     expect(rows).toContainEqual({ label: "Employer", value: "—" });
     expect(rows).toContainEqual({ label: "Tax year", value: "—" });
     expect(rows).toContainEqual({ label: "Box 1 Wages", value: "—" });
+  });
+});
+
+describe("tax1099FieldRows", () => {
+  it("renders the interest + withheld rows for a 1099-INT payload", () => {
+    const rows = tax1099FieldRows({
+      form: "1099-INT",
+      payer: "PIEDMONT BROKERAGE",
+      tin: "98-7654321",
+      tax_year: 2025,
+      interest_income: "412.50",
+      federal_withheld: "62.00",
+      ordinary_dividends: null,
+      qualified_dividends: null,
+    });
+    expect(rows).toContainEqual({ label: "Form", value: "1099-INT" });
+    expect(rows).toContainEqual({ label: "Payer", value: "PIEDMONT BROKERAGE" });
+    expect(rows).toContainEqual({ label: "TIN", value: "98-7654321" });
+    expect(rows).toContainEqual({ label: "Tax year", value: "2025" });
+    expect(rows).toContainEqual({ label: "Interest income", value: "$412.50" });
+    expect(rows).toContainEqual({ label: "Federal tax withheld", value: "$62.00" });
+    // DIV-only boxes are not rendered on an INT form.
+    expect(rows.some((row) => row.label === "Ordinary dividends")).toBe(false);
+    expect(rows.some((row) => row.label === "Qualified dividends")).toBe(false);
+  });
+
+  it("renders the ordinary + qualified + withheld rows for a 1099-DIV payload", () => {
+    const rows = tax1099FieldRows({
+      form: "1099-DIV",
+      payer: "PIEDMONT BROKERAGE",
+      tin: "",
+      tax_year: 2025,
+      interest_income: null,
+      federal_withheld: "15.00",
+      ordinary_dividends: "1234.56",
+      qualified_dividends: "900.00",
+    });
+    expect(rows).toContainEqual({ label: "Form", value: "1099-DIV" });
+    expect(rows).toContainEqual({ label: "TIN", value: "—" });
+    expect(rows).toContainEqual({ label: "Ordinary dividends", value: "$1,234.56" });
+    expect(rows).toContainEqual({ label: "Qualified dividends", value: "$900.00" });
+    expect(rows).toContainEqual({ label: "Federal tax withheld", value: "$15.00" });
+    // The INT-only box is not rendered on a DIV form.
+    expect(rows.some((row) => row.label === "Interest income")).toBe(false);
   });
 });
 
@@ -222,8 +268,9 @@ describe("describeCommit", () => {
     );
   });
 
-  it("reports the persisted record for w2 and mortgage kinds", () => {
+  it("reports the persisted record for the tax-document and mortgage kinds", () => {
     expect(describeCommit("w2", base)).toBe("Saved to tax documents.");
+    expect(describeCommit("tax_1099", base)).toBe("Saved to tax documents.");
     expect(describeCommit("mortgage", base)).toBe("Saved mortgage statement.");
   });
 });

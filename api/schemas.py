@@ -1641,7 +1641,7 @@ class DocumentPreviewRequest(BaseModel):
     # a PDF text layer is supplied via raw_base64. Kept in the request so
     # preview and commit are both pure-JSON like the CSV importer.
     text: Optional[str] = Field(default=None, max_length=MAX_DOCUMENT_TEXT_CHARS)
-    kind: Optional[Literal["w2", "mortgage", "bank_statement"]] = None
+    kind: Optional[Literal["w2", "tax_1099", "mortgage", "bank_statement"]] = None
     # Optional raw PDF bytes as a base64 string (PDF uploads only), so the
     # whole pipeline stays pure-JSON (no python-multipart in this slice).
     raw_base64: Optional[str] = Field(default=None, max_length=14_000_000)
@@ -1653,7 +1653,7 @@ class DocumentPreviewRequest(BaseModel):
 
 
 class DocumentPreview(BaseModel):
-    kind: Literal["w2", "mortgage", "bank_statement"]
+    kind: Literal["w2", "tax_1099", "mortgage", "bank_statement"]
     filename: str
     source: Literal["pdf-text-layer", "pdf-ocr", "pdf-no-text-layer", "upload-text"]
     page_count: int
@@ -1671,7 +1671,7 @@ class DocumentCommitRequest(BaseModel):
     content_type: str = Field(default="text/plain", max_length=80)
     text: Optional[str] = Field(default=None, max_length=MAX_DOCUMENT_TEXT_CHARS)
     raw_base64: Optional[str] = Field(default=None, max_length=14_000_000)
-    kind: Literal["w2", "mortgage", "bank_statement"]
+    kind: Literal["w2", "tax_1099", "mortgage", "bank_statement"]
 
     @field_validator("filename")
     @classmethod
@@ -1690,7 +1690,7 @@ class DocumentCommitResult(BaseModel):
 
 
 class TaxDocumentResponse(BaseModel):
-    """Read-only W-2 tax record; money travels as decimal strings."""
+    """Read-only W-2/1099 tax record; money travels as decimal strings."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -1699,6 +1699,8 @@ class TaxDocumentResponse(BaseModel):
     issuer: str
     ein: str
     state: str
+    #: ``"W-2"``, ``"1099-INT"`` or ``"1099-DIV"``.
+    form_type: str
     box1_wages: Optional[Decimal] = None
     box2_federal_withheld: Optional[Decimal] = None
     box3_ss_wages: Optional[Decimal] = None

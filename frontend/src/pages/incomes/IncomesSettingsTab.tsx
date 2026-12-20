@@ -277,6 +277,13 @@ export function IncomesSettingsTab() {
         onCommitted={() => setDocumentsNonce((value) => value + 1)}
       />
 
+      <DocumentUploadCard
+        kind="tax_1099"
+        title="Import 1099-INT / 1099-DIV (PDF or text)"
+        description="Upload a Form 1099-INT or 1099-DIV with a text layer (or paste the statement text) to extract the payer, TIN, tax year and the interest/dividend money boxes, review the preview, then commit it to the tax documents."
+        onCommitted={() => setDocumentsNonce((value) => value + 1)}
+      />
+
       <TaxDocumentsHistoryCard key={documentsNonce} />
 
       <RecurringSchedulesCard

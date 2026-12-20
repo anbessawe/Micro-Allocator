@@ -16,16 +16,16 @@ import hashlib
 import io
 import os
 import tempfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
-from api.models import DocumentImport, MortgageStatement, TaxDocument
+from api.models import DocumentImport, LedgerEntry, MortgageStatement, TaxDocument
 from api.schemas import (
     DocumentCommitRequest,
     DocumentCommitResult,
@@ -36,7 +36,7 @@ from api.schemas import (
 )
 from api.services import imports as imports_service
 
-DOCUMENT_KINDS = ("w2", "mortgage", "bank_statement")
+DOCUMENT_KINDS = ("w2", "tax_1099", "mortgage", "bank_statement")
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_TEXT_CHARS = 400_000  # ~pages cap guard
 MAX_BANK_ROWS = 2000
@@ -54,6 +54,27 @@ _W2_MONEY_FIELDS = (
     "box16_state_wages",
     "box17_state_tax",
 )
+#: Money fields on :class:`Tax1099Fields`, quantized to cents like W-2 boxes.
+_TAX1099_MONEY_FIELDS = (
+    "interest_income",
+    "federal_withheld",
+    "ordinary_dividends",
+    "qualified_dividends",
+)
+#: Per-form mapping from Tax1099Fields money fields to the reused W-2 box
+#: columns: INT maps interest_income/withheld to Box 1/Box 2; DIV maps
+#: ordinary/qualified dividends to Box 1/Box 3 and withheld to Box 2.
+_TAX1099_BOX_MAP: Dict[str, Dict[str, str]] = {
+    "1099-INT": {
+        "interest_income": "box1_wages",
+        "federal_withheld": "box2_federal_withheld",
+    },
+    "1099-DIV": {
+        "ordinary_dividends": "box1_wages",
+        "qualified_dividends": "box3_ss_wages",
+        "federal_withheld": "box2_federal_withheld",
+    },
+}
 _MORTGAGE_MONEY_FIELDS = (
     "total_payment",
     "principal",
@@ -77,6 +98,8 @@ def sniff_pdf(page_texts: List[str]) -> str:
     text = "\n".join(page_texts).lower()
     if "form w-2" in text or "wage and earnings statement" in text:
         return "w2"
+    if any(hint in text for hint in ("form 1099-int", "form 1099-div", "1099-int", "1099-div")):
+        return "tax_1099"
     mortgage_hints = ("escrow", "principal and interest", "loan number", "loan #", "lender")
     if any(hint in text for hint in mortgage_hints):
         return "mortgage"
@@ -224,6 +247,27 @@ class W2Fields(BaseModel):
     state: str = ""
 
 
+class Tax1099Fields(BaseModel):
+    """One Form 1099-INT or 1099-DIV extraction (money as decimals)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    form: Literal["1099-INT", "1099-DIV"]
+    #: Issuer (broker/bank name); stored in ``tax_documents.issuer``.
+    payer: str
+    #: Payer TIN; stored in ``tax_documents.ein``.
+    tin: str = ""
+    tax_year: int
+    #: 1099-INT box 1 (interest income).
+    interest_income: Optional[Decimal] = None
+    #: 1099-INT box 4 / 1099-DIV box 7 (federal tax withheld).
+    federal_withheld: Optional[Decimal] = None
+    #: 1099-DIV box 1a (ordinary dividends).
+    ordinary_dividends: Optional[Decimal] = None
+    #: 1099-DIV box 2a (qualified dividends).
+    qualified_dividends: Optional[Decimal] = None
+
+
 class MortgageFields(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -269,6 +313,19 @@ def w2_prompt() -> str:
         "box5_medicare_wages, box6_medicare_tax, box16_state_wages and "
         "box17_state_tax. Boxes may be null when absent. Send money as "
         "decimal strings without currency symbols."
+    )
+
+
+def tax1099_prompt() -> str:
+    """Extraction prompt for a Form 1099-INT / 1099-DIV."""
+    return (
+        "Extract the 1099 fields as JSON. Return the form (exactly "
+        "\"1099-INT\" or \"1099-DIV\"), the payer name, the payer TIN, and "
+        "the tax year. Money boxes, null when absent: interest_income (1099-INT "
+        "box 1), federal_withheld (1099-INT box 4 / 1099-DIV box 7), "
+        "ordinary_dividends (1099-DIV box 1a) and qualified_dividends "
+        "(1099-DIV box 2a). Send money as decimal strings without currency "
+        "symbols."
     )
 
 
@@ -340,6 +397,40 @@ def w2_warnings(fields: W2Fields) -> List[str]:
     return warnings
 
 
+def tax1099_warnings(fields: Tax1099Fields) -> List[str]:
+    """Reconciliation warnings for one extracted 1099-INT/1099-DIV."""
+    warnings: List[str] = []
+    if not 1999 <= fields.tax_year <= 2100:
+        warnings.append(
+            f"Tax year {fields.tax_year} looks out of range (expected 1999-2100)."
+        )
+    if not fields.payer.strip():
+        warnings.append("Payer name is empty; verify the 1099 issuer.")
+    if fields.form == "1099-INT" and (
+        fields.interest_income is None and fields.federal_withheld is None
+    ):
+        warnings.append(
+            "The 1099-INT carried neither interest income nor federal "
+            "withheld — verify the extraction."
+        )
+    if fields.form == "1099-DIV" and (
+        fields.ordinary_dividends is None
+        and fields.qualified_dividends is None
+        and fields.federal_withheld is None
+    ):
+        warnings.append(
+            "The 1099-DIV carried no dividend or withholding money — "
+            "verify the extraction."
+        )
+    if fields.qualified_dividends is not None and fields.ordinary_dividends is not None:
+        if fields.qualified_dividends > fields.ordinary_dividends:
+            warnings.append(
+                "Qualified dividends exceed ordinary dividends — unusual; "
+                "worth a quick review."
+            )
+    return warnings
+
+
 def mortgage_warnings(fields: MortgageFields) -> List[str]:
     """Reconciliation warnings for one extracted mortgage statement."""
     warnings: List[str] = []
@@ -407,6 +498,17 @@ def _coerce_w2(fields: W2Fields) -> W2Fields:
     return fields.model_copy(update=updates)
 
 
+def _coerce_tax1099(fields: Tax1099Fields) -> Tax1099Fields:
+    updates: Dict[str, Any] = {}
+    for name in _TAX1099_MONEY_FIELDS:
+        value = getattr(fields, name)
+        if value is not None:
+            updates[name] = money(value, field=name)
+    updates["payer"] = fields.payer.strip()
+    updates["tin"] = fields.tin.strip()
+    return fields.model_copy(update=updates)
+
+
 def _coerce_mortgage(fields: MortgageFields) -> MortgageFields:
     updates: Dict[str, Any] = {}
     for name in _MORTGAGE_MONEY_FIELDS:
@@ -461,6 +563,7 @@ def _extract_fields(
 
     prompts: Dict[str, Any] = {
         "w2": (w2_prompt(), W2Fields),
+        "tax_1099": (tax1099_prompt(), Tax1099Fields),
         "mortgage": (mortgage_prompt(), MortgageFields),
         "bank_statement": (bank_prompt(), BankStatementFields),
     }
@@ -475,6 +578,10 @@ def _extract_fields(
         assert isinstance(model, W2Fields)
         coerced = _coerce_w2(model)
         return coerced, w2_warnings(coerced)
+    if kind == "tax_1099":
+        assert isinstance(model, Tax1099Fields)
+        coerced = _coerce_tax1099(model)
+        return coerced, tax1099_warnings(coerced)
     if kind == "mortgage":
         assert isinstance(model, MortgageFields)
         coerced = _coerce_mortgage(model)
@@ -584,14 +691,116 @@ def decode_raw_base64(value: Optional[str]) -> bytes:
         raise ValueError("raw_base64 is not valid base64") from exc
 
 
+def _entry_year(ts: str) -> Optional[int]:
+    """Parse a ledger timestamp into its calendar year, or None when invalid."""
+    if not ts:
+        return None
+    try:
+        return datetime.fromisoformat(ts).date().year
+    except ValueError:
+        try:
+            return date.fromisoformat(ts[:10]).year
+        except ValueError:
+            return None
+
+
+def _ledger_dividend_total(db: Session, tax_year: int) -> Optional[Decimal]:
+    """
+    Total ledger dividends for one tax year (the ``DIVIDEND``-kind sum that
+    :func:`api.services.tax.investments_tax` aggregates), or ``None`` when the
+    query fails — the commit-time cross-check is fail-safe: an unanswerable
+    query means no warning, never a crash. A year with no ``DIVIDEND`` entries
+    sums to zero (the same total the tax service reports for it).
+    """
+    try:
+        entries = db.scalars(
+            select(LedgerEntry).where(LedgerEntry.kind == "DIVIDEND")
+        ).all()
+    except Exception:
+        return None
+    try:
+        total = Decimal("0")
+        for entry in entries:
+            if _entry_year(entry.ts) != tax_year:
+                continue
+            total += parse_decimal(entry.usd, field="ledger.usd")
+        return money(total, field="ledger.usd")
+    except Exception:
+        return None
+
+
+def _tax1099_commit_warnings(
+    db: Session, fields: Tax1099Fields
+) -> List[str]:
+    """Commit-time reconciliation for a 1099-DIV: ledger dividend cross-check.
+
+    Warns when a committed 1099-DIV's ordinary dividends differ from the
+    ledger's ``DIVIDEND`` total for that tax year by more than a cent. Any
+    ledger-query failure degrades to no warning.
+    """
+    if fields.form != "1099-DIV" or fields.ordinary_dividends is None:
+        return []
+    ledger_total = _ledger_dividend_total(db, fields.tax_year)
+    if ledger_total is None:
+        return []
+    reported = money(fields.ordinary_dividends, field="ordinary_dividends")
+    if abs(reported - ledger_total) <= Decimal("0.01"):
+        return []
+    return [
+        f"Committed 1099-DIV ordinary dividends ({_money_text(reported)}) "
+        f"differ from the ledger's {fields.tax_year} dividend total "
+        f"({_money_text(ledger_total)})."
+    ]
+
+
 def _upsert_tax_document(
+    db: Session, fields: Tax1099Fields, fingerprint: str
+) -> int:
+    """Insert or update a 1099 row keyed by (tax_year, issuer, form_type)."""
+    issuer = fields.payer.strip()
+    box_map = _TAX1099_BOX_MAP[fields.form]
+    existing = db.scalars(
+        select(TaxDocument).where(
+            TaxDocument.tax_year == fields.tax_year,
+            TaxDocument.issuer == issuer,
+            TaxDocument.form_type == fields.form,
+        )
+    ).first()
+    if existing is None:
+        row = TaxDocument(
+            tax_year=fields.tax_year,
+            issuer=issuer,
+            ein=fields.tin.strip(),
+            state="",
+            form_type=fields.form,
+            source_sha256=fingerprint,
+        )
+        for source_name, column in box_map.items():
+            setattr(row, column, getattr(fields, source_name))
+        db.add(row)
+        db.flush()
+        return row.id
+    for source_name, column in box_map.items():
+        value = getattr(fields, source_name)
+        if value is not None:
+            setattr(existing, column, value)
+    if fields.tin.strip():
+        existing.ein = fields.tin.strip()
+    existing.source_sha256 = fingerprint
+    db.flush()
+    return existing.id
+
+
+def _upsert_w2_tax_document(
     db: Session, fields: W2Fields, fingerprint: str
 ) -> int:
-    """Insert or update the TaxDocument keyed by (tax_year, issuer)."""
+    """Insert or update the W-2 TaxDocument keyed by (tax_year, issuer)."""
     issuer = fields.employer.strip()
     existing = db.scalars(
         select(TaxDocument).where(
-            TaxDocument.tax_year == fields.tax_year, TaxDocument.issuer == issuer
+            TaxDocument.tax_year == fields.tax_year,
+            TaxDocument.issuer == issuer,
+            TaxDocument.form_type == "W-2",
         )
     ).first()
     if existing is None:
@@ -719,7 +928,11 @@ def commit_document(
 
     if preview.kind == "w2":
         fields = W2Fields.model_validate(preview.fields)
+        document_id = _upsert_w2_tax_document(db, fields, fingerprint)
+    elif preview.kind == "tax_1099":
+        fields = Tax1099Fields.model_validate(preview.fields)
         document_id = _upsert_tax_document(db, fields, fingerprint)
+        warnings.extend(_tax1099_commit_warnings(db, fields))
     elif preview.kind == "mortgage":
         fields = MortgageFields.model_validate(preview.fields)
         document_id = _commit_mortgage(db, fields, fingerprint)
@@ -764,7 +977,7 @@ def list_documents(db: Session) -> List[DocumentImport]:
 
 
 def list_tax_documents(db: Session) -> List[TaxDocument]:
-    """W-2 tax records, newest tax year first (read-only Tax Center feed)."""
+    """W-2 and 1099 tax records, newest tax year first (Tax Center feed)."""
     stmt = select(TaxDocument).order_by(
         TaxDocument.tax_year.desc(),
         TaxDocument.updated_at.desc(),

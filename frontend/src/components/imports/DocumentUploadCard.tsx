@@ -41,6 +41,7 @@ import {
   mortgageFieldRows,
   mortgageScheduleSeed,
   mortgageSummaryRows,
+  tax1099FieldRows,
   w2FieldRows,
 } from "@/lib/documents";
 import type { BankRow } from "@/lib/documents";
@@ -240,7 +241,9 @@ export function DocumentUploadCard({
     preview !== null && kind !== "bank_statement"
       ? kind === "w2"
         ? w2FieldRows(preview.fields)
-        : mortgageFieldRows(preview.fields)
+        : kind === "tax_1099"
+          ? tax1099FieldRows(preview.fields)
+          : mortgageFieldRows(preview.fields)
       : [];
   const bankRowsList =
     preview !== null && kind === "bank_statement" ? bankRows(preview.fields) : [];
@@ -398,9 +401,9 @@ export function DocumentUploadCard({
 }
 
 /**
- * W-2 upload history (audit rows filtered client-side to kind "w2") with
- * per-row delete. Reload after commits via the returned refresh function —
- * see the parent's `onCommitted` wiring.
+ * Tax-document upload history (audit rows filtered client-side to the
+ * tax kinds "w2" and "tax_1099") with per-row delete. Reload after commits
+ * via the returned refresh function — see the parent's `onCommitted` wiring.
  */
 export function TaxDocumentsHistoryCard() {
   const history = useAsyncData(
@@ -415,7 +418,7 @@ export function TaxDocumentsHistoryCard() {
     setDeleteError(null);
     try {
       await api.delete<{ deleted: boolean }>(`/api/documents/${id}`);
-      toast.success("W-2 import deleted from history");
+      toast.success("Tax document import deleted from history");
       history.reload();
     } catch (err) {
       setDeleteError(safeErrorMessage(err));
@@ -424,7 +427,10 @@ export function TaxDocumentsHistoryCard() {
     }
   }
 
-  const w2Rows = (history.data ?? []).filter((row) => row.kind === "w2");
+  const taxKinds = new Set<DocumentKind>(["w2", "tax_1099"]);
+  const taxRows = (history.data ?? []).filter((row) =>
+    taxKinds.has(row.kind as DocumentKind),
+  );
 
   return (
     <Card>
@@ -432,11 +438,12 @@ export function TaxDocumentsHistoryCard() {
         <div className="space-y-1">
           <CardTitle className="flex items-center gap-2">
             <FileText className="size-4" />
-            W-2 import history
+            Tax document import history
           </CardTitle>
           <CardDescription>
-            Every committed W-2 upload, newest first. Deleting a row removes
-            the audit entry only; the tax record stays in the Tax Center.
+            Every committed W-2 and 1099 upload, newest first. Deleting a row
+            removes the audit entry only; the tax record stays in the Tax
+            Center.
           </CardDescription>
         </div>
         <Button
@@ -452,22 +459,22 @@ export function TaxDocumentsHistoryCard() {
       </CardHeader>
       <CardContent className="space-y-3">
         {history.loading && !history.data && (
-          <LoadingState label="Loading W-2 history…" />
+          <LoadingState label="Loading tax document history…" />
         )}
         {history.error && !history.data && (
           <ErrorState message={history.error} onRetry={history.reload} />
         )}
 
-        {!history.loading && history.data && w2Rows.length === 0 && (
+        {!history.loading && history.data && taxRows.length === 0 && (
           <EmptyState
-            title="No W-2s yet"
-            description="Commit a W-2 above and its audit row will appear here."
+            title="No tax documents yet"
+            description="Commit a W-2 or 1099 above and its audit row will appear here."
           />
         )}
 
-        {w2Rows.length > 0 && (
+        {taxRows.length > 0 && (
           <ul className="space-y-2">
-            {w2Rows.map((row) => (
+            {taxRows.map((row) => (
               <li
                 key={row.id}
                 className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 p-2"

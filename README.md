@@ -47,7 +47,7 @@ report/forecast/settings; Tax is a read-only report section):
 | Investments | `/investments/report`, `/investments/forecast`, `/investments/settings` | Current portfolio, what-if forecast, persisted strategy settings |
 | Incomes | `/incomes/report`, `/incomes/forecast`, `/incomes/settings` | Income summary and transactions, income projection, assumptions |
 | Payments | `/payments/report`, `/payments/forecast`, `/payments/settings` | Outflow summary and transactions, payment projection, assumptions |
-| Tax | `/tax/report` | Tax center: realized gains, estimated tax, wash-sale locks, W-2 withholding records, CSV export |
+| Tax | `/tax/report` | Tax center: realized gains, estimated tax, wash-sale locks, W-2/1099 withholding records, CSV export |
 
 Notes:
 
@@ -71,7 +71,8 @@ Notes:
   description), comparing occurrences so genuinely identical same-day rows are
   preserved.
 - **§8.2 document extraction** lives in Incomes → Settings (bank-statement PDF
-  upload card, then W-2 upload card + W-2 import-history card) and Payments →
+  upload card, then W-2 and 1099-INT/DIV upload cards + the tax-document
+  import-history card) and Payments →
   Settings (bank-statement PDF upload card above the latest-mortgage-statement
   summary card and the mortgage-statement upload card). The bank-statement PDF
   card feeds the same preview→commit flow as the CSV importer (LLM rows →
@@ -87,8 +88,9 @@ Notes:
   step fails safe to `[]`, so the endpoint never 500s when the OCR binaries are
   absent. When `LLM_HOST` points at a non-local endpoint, previews additionally
   carry a warning that document text was sent remotely (warn, never block).
-  Committed W-2s feed `GET /api/documents/tax-documents` into the Tax section's
-  read-only "Employment income & withholding" grid; committed mortgage
+  Committed W-2s and 1099-INT/DIVs feed `GET /api/documents/tax-documents` into
+  the Tax section's read-only "Employment income & withholding" grid (with a
+  Form column; 1099 money reuses the W-2 box columns); committed mortgage
   statements feed the Payments summary card, which can auto-fill a monthly
   "Mortgage" recurring schedule from the latest statement.
 - Forecast what-ifs are temporary scenario overrides in the Forecast tab. Saving
@@ -300,9 +302,16 @@ verdict alert and a Capture now button.
   `CSV Import`); card/statement rows do not bypass the income/payment sign
   rules of their chosen category.
 - **W-2 uploads** (Incomes Settings) extract employer, EIN, tax year, state
-  and the money boxes into `tax_documents` (upserted per tax year + issuer);
-  they are listed read-only in the Tax section under "Employment income &
-  withholding" with a Box 2 + Box 17 total-withholding column.
+  and the money boxes into `tax_documents` (upserted per tax year + issuer +
+  form type); they are listed read-only in the Tax section under "Employment
+  income & withholding" with a Box 2 + Box 17 total-withholding column.
+- **1099-INT / 1099-DIV uploads** (Incomes Settings) extract the payer, TIN,
+  tax year and interest/dividend/withheld money into the same `tax_documents`
+  store (flagged by `form_type`; INT interest maps to the Box 1 column, DIV
+  ordinary/qualified dividends to the Box 1/Box 3 columns, withheld tax to
+  Box 2). A committed 1099-DIV whose ordinary dividends differ from the
+  ledger's `DIVIDEND` total for that tax year by more than a cent appends a
+  warning at commit time (warn, never block).
 
 ### Payments
 
@@ -416,7 +425,7 @@ Health check: `GET /api/health`
 PostgreSQL schemas are managed by Alembic (`alembic/`). `init_db()` runs
 `alembic upgrade head` on startup, serialized by a PostgreSQL advisory lock, and
 stamps databases created before Alembic at the baseline revision
-(`0001_baseline`) before upgrading to head (currently `0006_document_extraction`).
+(`0001_baseline`) before upgrading to head (currently `0007_tax_documents_form_type`).
 SQLite test/local databases keep using `create_all`, and
 `tests/test_migrations.py` proves the revision matches the ORM models.
 
@@ -493,15 +502,16 @@ cd frontend && npm test && npm run build
 - `GET|POST /api/imports/rules`, `PUT|DELETE /api/imports/rules/{id}` —
   merchant pattern → category rules (case-insensitive, priority-ordered).
 - `POST /api/documents/preview`, `POST /api/documents/commit` — §8.2 document
-  extraction: W-2 / mortgage / bank-statement uploads (pure-JSON bodies; PDFs
+  extraction: W-2 / 1099-INT-DIV / mortgage / bank-statement uploads
+  (pure-JSON bodies; PDFs
   arrive as base64, text uploads via `file.text()`), LLM structured extraction
   with deterministic re-validation, reconciliation warnings and duplicate
   flags, then an explicit commit (preview-only until confirmed).
 - `GET /api/documents`, `DELETE /api/documents/{id}` — document-upload audit
   history (newest first) and per-row delete.
-- `GET /api/documents/tax-documents` — read-only committed W-2 records, newest
-  tax year first, money boxes as decimal strings (feeds the Tax section's
-  "Employment income & withholding" grid).
+- `GET /api/documents/tax-documents` — read-only committed W-2/1099 records,
+  newest tax year first, money boxes as decimal strings plus `form_type`
+  (feeds the Tax section's "Employment income & withholding" grid).
 - `GET /api/documents/mortgage-statements` — committed mortgage statements,
   newest first (feeds the Payments Settings mortgage summary card).
 - `GET /api/documents/mortgage-statements/{id}/schedule-suggestion` —

@@ -39,6 +39,7 @@ from api.services.documents import (  # noqa: E402
     BankRow,
     BankStatementFields,
     MortgageFields,
+    Tax1099Fields,
     W2Fields,
 )
 
@@ -135,7 +136,28 @@ def test_documents_require_auth(client: TestClient) -> None:
     assert client.get("/api/documents").status_code == 401
     assert client.get("/api/documents/tax-documents").status_code == 401
     assert client.get("/api/documents/mortgage-statements").status_code == 401
-    assert client.delete("/api/documents/1").status_code == 401
+    assert (
+        client.delete("/api/documents/1").status_code == 401
+    )
+    # The new 1099 kind is auth-gated on the same endpoints.
+    assert (
+        client.post(
+            "/api/documents/preview",
+            json={"filename": "x.txt", "text": "anything", "kind": "tax_1099"},
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/api/documents/commit",
+            json={
+                "filename": "x.txt",
+                "text": "anything",
+                "kind": "tax_1099",
+            },
+        ).status_code
+        == 401
+    )
 
 
 def test_preview_w2_extracts_and_quantizes(client: TestClient, monkeypatch) -> None:
@@ -521,6 +543,349 @@ def test_tax_documents_list_newest_first_with_decimal_strings(
     # Absent boxes stay null rather than zero.
     assert rows[1]["box2_federal_withheld"] is None
     assert rows[1]["box1_wages"] == "85000.00"
+
+
+TAX_1099_INT_TEXT = (
+    "Form 1099-INT\n"
+    "Payer: PIEDMONT BROKERAGE\n"
+    "Box 1 interest income: 412.50\n"
+    "Box 4 federal tax withheld: 62.00\n"
+)
+
+TAX_1099_DIV_TEXT = (
+    "Form 1099-DIV\n"
+    "Payer: PIEDMONT BROKERAGE\n"
+    "Box 1a ordinary dividends: 1234.56\n"
+    "Box 2a qualified dividends: 900.00\n"
+    "Box 7 federal tax withheld: 15.00\n"
+)
+
+
+def _good_1099_int() -> Tax1099Fields:
+    return Tax1099Fields(
+        form="1099-INT",
+        payer="PIEDMONT BROKERAGE",
+        tin="98-7654321",
+        tax_year=2025,
+        interest_income="412.50",
+        federal_withheld="62.00",
+    )
+
+
+def _good_1099_div() -> Tax1099Fields:
+    return Tax1099Fields(
+        form="1099-DIV",
+        payer="PIEDMONT BROKERAGE",
+        tin="98-7654321",
+        tax_year=2025,
+        ordinary_dividends="1234.56",
+        qualified_dividends="900.00",
+        federal_withheld="15.00",
+    )
+
+
+def _commit_1099(
+    client: TestClient,
+    monkeypatch,
+    value: Tax1099Fields,
+    *,
+    text: str,
+    filename: str,
+) -> dict:
+    """Commit one 1099 extraction and return the commit result JSON."""
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(value))
+    response = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": filename,
+            "content_type": "text/plain",
+            "text": text,
+            "kind": "tax_1099",
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_sniff_pdf_detects_1099_kinds() -> None:
+    assert documents_service.sniff_pdf([TAX_1099_INT_TEXT]) == "tax_1099"
+    assert documents_service.sniff_pdf([TAX_1099_DIV_TEXT]) == "tax_1099"
+
+
+def test_preview_tax_1099_extracts_and_quantizes(
+    client: TestClient, monkeypatch
+) -> None:
+    _login(client)
+    preview = _preview(
+        client, TAX_1099_INT_TEXT, monkeypatch, _good_1099_int(), kind="tax_1099"
+    )
+    assert preview["kind"] == "tax_1099"
+    assert preview["fields"]["form"] == "1099-INT"
+    assert preview["fields"]["payer"] == "PIEDMONT BROKERAGE"
+    assert preview["fields"]["tin"] == "98-7654321"
+    assert preview["fields"]["tax_year"] == 2025
+    # Money is re-validated and quantized to cents, as decimal strings.
+    assert preview["fields"]["interest_income"] == "412.50"
+    assert preview["fields"]["federal_withheld"] == "62.00"
+    assert preview["warnings"] == []
+    # Preview writes nothing.
+    assert client.get("/api/documents").json() == []
+
+
+def test_commit_tax_1099_int_maps_boxes_and_lists_form_type(
+    client: TestClient, monkeypatch
+) -> None:
+    _login(client)
+    result = _commit_1099(
+        client,
+        monkeypatch,
+        _good_1099_int(),
+        text=TAX_1099_INT_TEXT,
+        filename="1099-int.txt",
+    )
+    assert result["status"] == "committed"
+    assert result["document_id"] is not None
+
+    listed = client.get("/api/documents/tax-documents")
+    assert listed.status_code == 200
+    rows = listed.json()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["form_type"] == "1099-INT"
+    assert row["issuer"] == "PIEDMONT BROKERAGE"
+    assert row["ein"] == "98-7654321"
+    # The INT boxes reuse the W-2 columns: interest -> box1_wages,
+    # withheld -> box2_federal_withheld, as decimal strings.
+    assert row["box1_wages"] == "412.50"
+    assert row["box2_federal_withheld"] == "62.00"
+    # Unused boxes stay null rather than zero.
+    assert row["box3_ss_wages"] is None
+    assert row["box17_state_tax"] is None
+
+
+def test_commit_tax_1099_div_maps_boxes_and_lists_form_type(
+    client: TestClient, monkeypatch
+) -> None:
+    _login(client)
+    result = _commit_1099(
+        client,
+        monkeypatch,
+        _good_1099_div(),
+        text=TAX_1099_DIV_TEXT,
+        filename="1099-div.txt",
+    )
+    assert result["document_id"] is not None
+
+    listed = client.get("/api/documents/tax-documents")
+    rows = listed.json()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["form_type"] == "1099-DIV"
+    # DIV boxes reuse the W-2 columns: ordinary -> box1_wages,
+    # qualified -> box3_ss_wages, withheld -> box2_federal_withheld.
+    assert row["box1_wages"] == "1234.56"
+    assert row["box3_ss_wages"] == "900.00"
+    assert row["box2_federal_withheld"] == "15.00"
+
+
+def _add_ledger_dividend(db, usd: str, ts: str) -> None:
+    db.add(
+        models.LedgerEntry(
+            ts=ts,
+            kind="DIVIDEND",
+            ticker="VTI",
+            engine="manual",
+            usd=usd,
+            shares="10",
+            pnl="0.00",
+            ref_id="",
+        )
+    )
+    # Committed so the request session (get_db's own SessionLocal) sees it.
+    db.commit()
+
+
+def test_commit_1099_div_cross_checks_ledger_dividends(
+    client: TestClient, monkeypatch
+) -> None:
+    """The DIV cross-check fires only on a mismatch greater than a cent."""
+    from api.database import SessionLocal
+
+    _login(client)
+
+    # Ledger: 1234.56 of 2025 dividends (plus a 2024 entry that must not
+    # count for the 2025 cross-check).
+    with SessionLocal() as db:
+        _add_ledger_dividend(db, "1234.56", "2025-06-15T00:00:00+00:00")
+        _add_ledger_dividend(db, "50.00", "2024-06-15T00:00:00+00:00")
+
+    # Matching ordinary dividends: no cross-check warning.
+    matching = _commit_1099(
+        client,
+        monkeypatch,
+        _good_1099_div(),
+        text=TAX_1099_DIV_TEXT,
+        filename="1099-div-ok.txt",
+    )
+    cross_checks = [
+        warning
+        for warning in matching["warnings"]
+        if "differ from the ledger" in warning
+    ]
+    assert cross_checks == []
+
+    # Sub-cent difference (0.005 quantizes the reported figure to 1234.56):
+    # still no warning.
+    sub_cent = _good_1099_div().model_copy(update={"ordinary_dividends": "1234.555"})
+    sub_cent_result = _commit_1099(
+        client,
+        monkeypatch,
+        sub_cent,
+        text=TAX_1099_DIV_TEXT,
+        filename="1099-div-subcent.txt",
+    )
+    assert (
+        [
+            warning
+            for warning in sub_cent_result["warnings"]
+            if "differ from the ledger" in warning
+        ]
+        == []
+    )
+
+    # Mismatch greater than a cent: the warning mentions both amounts.
+    mismatched = _good_1099_div().model_copy(update={"ordinary_dividends": "1300.00"})
+    mismatch_result = _commit_1099(
+        client,
+        monkeypatch,
+        mismatched,
+        text=TAX_1099_DIV_TEXT,
+        filename="1099-div-bad.txt",
+    )
+    cross_check = [
+        warning
+        for warning in mismatch_result["warnings"]
+        if "differ from the ledger" in warning
+    ]
+    assert len(cross_check) == 1
+    assert "$1,300.00" in cross_check[0]
+    assert "$1,234.56" in cross_check[0]
+    assert "2025" in cross_check[0]
+
+
+def test_commit_1099_div_missing_ledger_year_warns_zero(
+    client: TestClient, monkeypatch
+) -> None:
+    """A year with no DIVIDEND entries sums to zero: any dividends warn."""
+    _login(client)
+    result = _commit_1099(
+        client,
+        monkeypatch,
+        _good_1099_div(),
+        text=TAX_1099_DIV_TEXT,
+        filename="1099-div-noledger.txt",
+    )
+    cross_check = [
+        warning
+        for warning in result["warnings"]
+        if "differ from the ledger" in warning
+    ]
+    assert len(cross_check) == 1
+    assert "$0.00" in cross_check[0]
+
+
+def test_commit_w2_and_1099_same_year_issuer_coexist(
+    client: TestClient, monkeypatch
+) -> None:
+    """Same year + issuer, W-2 then 1099-DIV: two distinct rows."""
+    from api.database import SessionLocal
+
+    _login(client)
+
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(_good_w2()))
+    w2_commit = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "w2.txt",
+            "content_type": "text/plain",
+            "text": W2_TEXT,
+            "kind": "w2",
+        },
+    )
+    assert w2_commit.status_code == 201, w2_commit.text
+
+    # Same issuer as the W-2 above: without the (tax_year, issuer,
+    # form_type) constraint the second commit would collide.
+    same_issuer_div = _good_1099_div().model_copy(update={"payer": "ACME ROBOTICS INC"})
+    div_commit = _commit_1099(
+        client,
+        monkeypatch,
+        same_issuer_div,
+        text=TAX_1099_DIV_TEXT,
+        filename="1099-div.txt",
+    )
+    assert div_commit["document_id"] is not None
+    assert div_commit["document_id"] != w2_commit.json()["document_id"]
+
+    listed = client.get("/api/documents/tax-documents")
+    rows = listed.json()
+    assert len(rows) == 2
+    forms = {row["form_type"] for row in rows}
+    assert forms == {"W-2", "1099-DIV"}
+
+    # Re-committing the W-2 updates the W-2 row only — the 1099 row is never
+    # touched by a W-2 commit and vice versa.
+    updated_w2 = _good_w2().model_copy(update={"box2_federal_withheld": "13000.00"})
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(updated_w2))
+    again = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "w2-v2.txt",
+            "content_type": "text/plain",
+            "text": W2_TEXT,
+            "kind": "w2",
+        },
+    )
+    assert again.status_code == 201, again.text
+    assert again.json()["document_id"] == w2_commit.json()["document_id"]
+
+    with SessionLocal() as db:
+        tax_rows = db.query(models.TaxDocument).all()
+        assert len(tax_rows) == 2
+        by_form = {row.form_type: row for row in tax_rows}
+        assert by_form["W-2"].box2_federal_withheld == Decimal("13000.00")
+        assert by_form["1099-DIV"].box1_wages == Decimal("1234.56")
+
+
+def test_commit_1099_twice_upserts_same_form(
+    client: TestClient, monkeypatch
+) -> None:
+    """A re-committed 1099 updates the same (year, issuer, form_type) row."""
+    from api.database import SessionLocal
+
+    _login(client)
+    first = _commit_1099(
+        client,
+        monkeypatch,
+        _good_1099_int(),
+        text=TAX_1099_INT_TEXT,
+        filename="1099-int.txt",
+    )
+    updated = _good_1099_int().model_copy(update={"interest_income": "500.00"})
+    second = _commit_1099(
+        client,
+        monkeypatch,
+        updated,
+        text=TAX_1099_INT_TEXT,
+        filename="1099-int-v2.txt",
+    )
+    assert second["document_id"] == first["document_id"]
+
+    with SessionLocal() as db:
+        rows = db.query(models.TaxDocument).all()
+        assert len(rows) == 1
+        assert rows[0].form_type == "1099-INT"
+        assert rows[0].box1_wages == Decimal("500.00")
 
 
 def test_mortgage_statements_list_newest_first(
