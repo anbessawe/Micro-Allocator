@@ -1,0 +1,342 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { DocumentImportItem } from "@/components/imports/DocumentImportItem";
+import type { DocumentQueueItem } from "@/lib/importQueue";
+import type { DocumentKind, DocumentPreview } from "@/types";
+
+vi.mock("@/lib/api", () => ({
+  api: {
+    get: vi.fn(),
+    post: vi.fn(),
+    put: vi.fn(),
+    delete: vi.fn(),
+    download: vi.fn(),
+  },
+  login: vi.fn(),
+  logout: vi.fn(),
+}));
+
+const W2_FIELDS: Record<string, unknown> = {
+  employer: "ACME ROBOTICS INC",
+  ein: "12-3456789",
+  tax_year: 2025,
+  state: "GA",
+  box1_wages: "85000.00",
+  box2_federal_withheld: "12000.00",
+  box3_ss_wages: "85000.00",
+  box4_ss_tax: "5270.00",
+  box5_medicare_wages: "85000.00",
+  box6_medicare_tax: "1232.50",
+  box16_state_wages: "85000.00",
+  box17_state_tax: "3400.00",
+};
+
+function preview(overrides: Partial<DocumentPreview> = {}): DocumentPreview {
+  return {
+    kind: "w2",
+    filename: "w2.pdf",
+    source: "pdf-ocr",
+    page_count: 1,
+    duplicate: false,
+    duplicate_of: null,
+    warnings: [],
+    fields: {},
+    ocr_confidence: 91.5,
+    ...overrides,
+  };
+}
+
+function documentItem(
+  overrides: Partial<DocumentQueueItem> = {},
+): DocumentQueueItem {
+  return {
+    key: "w2.pdf|100|1000",
+    path: "documents/w2.pdf",
+    size: 100,
+    lastModified: 1000,
+    status: "review",
+    error: null,
+    pipeline: "document",
+    kind: "w2",
+    preview: null,
+    editedFields: {},
+    tinRevealed: false,
+    commitResult: null,
+    ...overrides,
+  };
+}
+
+interface ItemHandlers {
+  onChangeKind: (kind: DocumentKind) => void;
+  onRetry: () => void;
+  onRemove: () => void;
+  onEditedFieldChange: (key: string, value: string) => void;
+  onToggleTin: () => void;
+  onCommit: () => void;
+}
+
+function renderReviewed(
+  previewOverrides: Partial<DocumentPreview> = {},
+  extra: Partial<DocumentQueueItem> = {},
+) {
+  const handlers: ItemHandlers = {
+    onChangeKind: vi.fn(),
+    onRetry: vi.fn(),
+    onRemove: vi.fn(),
+    onEditedFieldChange: vi.fn(),
+    onToggleTin: vi.fn(),
+    onCommit: vi.fn(),
+  };
+  const base = documentItem({
+    preview: preview({ fields: W2_FIELDS, ...previewOverrides }),
+    editedFields: {
+      employer: "ACME ROBOTICS INC",
+      ein: "12-3456789",
+      tax_year: "2025",
+      state: "GA",
+      box1_wages: "85000.00",
+      box2_federal_withheld: "12000.00",
+      box3_ss_wages: "85000.00",
+      box4_ss_tax: "5270.00",
+      box5_medicare_wages: "85000.00",
+      box6_medicare_tax: "1232.50",
+      box16_state_wages: "85000.00",
+      box17_state_tax: "3400.00",
+    },
+    ...extra,
+  });
+  render(
+    <DocumentImportItem
+      item={base}
+      {...handlers}
+    />,
+  );
+  return { handlers, item: base };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("DocumentImportItem — editable fields (§11.5a/§11.5b port)", () => {
+  it("renders the preview fields as an editable form", () => {
+    renderReviewed();
+    expect(screen.getByLabelText("Employer")).toHaveValue("ACME ROBOTICS INC");
+    expect(screen.getByLabelText("Box 1 Wages")).toHaveValue("85000.00");
+    expect(screen.getByLabelText("Tax year")).toHaveValue("2025");
+  });
+
+  it("routes field edits through onEditedFieldChange", () => {
+    const { handlers } = renderReviewed();
+    fireEvent.change(screen.getByLabelText("Employer"), {
+      target: { value: "ACME CORP" },
+    });
+    expect(handlers.onEditedFieldChange).toHaveBeenCalledWith(
+      "employer",
+      "ACME CORP",
+    );
+  });
+
+  it("posts the commit through the parent when the fields are valid", () => {
+    const { handlers } = renderReviewed();
+    fireEvent.click(screen.getByRole("button", { name: /^Commit$/i }));
+    expect(handlers.onCommit).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks commit and shows an inline error when a whole-number field is invalid", () => {
+    const { handlers } = renderReviewed({}, {
+      editedFields: {
+        employer: "ACME ROBOTICS INC",
+        ein: "12-3456789",
+        tax_year: "20x25",
+        state: "GA",
+        box1_wages: "85000.00",
+        box2_federal_withheld: "12000.00",
+        box3_ss_wages: "85000.00",
+        box4_ss_tax: "5270.00",
+        box5_medicare_wages: "85000.00",
+        box6_medicare_tax: "1232.50",
+        box16_state_wages: "85000.00",
+        box17_state_tax: "3400.00",
+      },
+    });
+    const commit = screen.getByRole("button", { name: /^Commit$/i });
+    expect(commit).toBeDisabled();
+    expect(
+      screen.getByText(/One or more values are not valid/),
+    ).toBeInTheDocument();
+    fireEvent.click(commit);
+    expect(handlers.onCommit).not.toHaveBeenCalled();
+  });
+
+  it("masks the EIN and reveals it on toggle", () => {
+    renderReviewed();
+    const tinInput = screen.queryByLabelText("EIN");
+    expect(tinInput).toBeNull(); // the EIN renders masked, not as an input
+    expect(screen.getByText("••••••6789")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Reveal EIN" }),
+    ).toBeInTheDocument();
+  });
+
+  it("routes the TIN toggle through onToggleTin", () => {
+    const { handlers } = renderReviewed();
+    fireEvent.click(screen.getByRole("button", { name: "Reveal EIN" }));
+    expect(handlers.onToggleTin).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the raw EIN when the item is revealed", () => {
+    renderReviewed({}, { tinRevealed: true });
+    expect(screen.getByText("12-3456789")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Hide EIN" })).toBeInTheDocument();
+  });
+});
+
+describe("DocumentImportItem — warnings and review badges", () => {
+  it("renders every preview warning with unique keys", () => {
+    renderReviewed({
+      warnings: ["Low confidence OCR page.", "Low confidence OCR page."],
+    });
+    expect(screen.getByText("Preview warnings")).toBeInTheDocument();
+    expect(screen.getAllByText("Low confidence OCR page.")).toHaveLength(2);
+  });
+
+  it("hides the warnings alert when the preview has none", () => {
+    renderReviewed({ warnings: [] });
+    expect(screen.queryByText("Preview warnings")).not.toBeInTheDocument();
+  });
+
+  it("shows the duplicate badge with the duplicate_of hint", () => {
+    renderReviewed({ duplicate: true, duplicate_of: "w2-2024.pdf" });
+    expect(
+      screen.getByText('Matches previously imported "w2-2024.pdf"'),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the OCR confidence line and badge", () => {
+    renderReviewed({ source: "pdf-ocr", ocr_confidence: 72.5 });
+    expect(
+      screen.getByText("OCR confidence: 72.5%"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("OCR confidence 72.5%")).toBeInTheDocument();
+  });
+
+  it("offers the kind selector with the four document kinds", () => {
+    renderReviewed();
+    const trigger = screen.getByRole("combobox", { name: /document type/i });
+    fireEvent.click(trigger);
+    for (const label of [
+      "W-2",
+      "1099-INT/DIV",
+      "Mortgage statement",
+      "Bank statement",
+    ]) {
+      // The trigger renders the current kind ("W-2") beside the option list,
+      // so match the option nodes specifically.
+      expect(
+        screen.getAllByText(label).length,
+      ).toBeGreaterThanOrEqual(1);
+    }
+    expect(screen.getAllByText("1099-INT/DIV").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("routes a kind change through onChangeKind", () => {
+    const { handlers } = renderReviewed();
+    fireEvent.click(screen.getByRole("combobox", { name: /document type/i }));
+    fireEvent.click(screen.getByText("Mortgage statement"));
+    expect(handlers.onChangeKind).toHaveBeenCalledWith("mortgage");
+  });
+});
+
+describe("DocumentImportItem — bank statement rows", () => {
+  const BANK_PREVIEW = preview({
+    kind: "bank_statement",
+    fields: {
+      account: "Checking ····1234",
+      rows: [
+        { date: "2026-01-05", description: "COFFEE SHOP", amount: "-4.50" },
+        { date: "2026-01-06", description: "PAYROLL", amount: "3200.00" },
+      ],
+      rows_status: [{ duplicate: false, errors: [] }, { duplicate: true, errors: [] }],
+    },
+  });
+
+  it("renders the rows grid with the account field", async () => {
+    renderReviewed(BANK_PREVIEW, {
+      kind: "bank_statement",
+      editedFields: { account: "Checking ····1234" },
+    });
+    expect(screen.getByLabelText("Account")).toHaveValue("Checking ····1234");
+    // AG Grid rows render asynchronously.
+    expect(await screen.findByText("COFFEE SHOP")).toBeInTheDocument();
+    expect(await screen.findByText("Duplicate")).toBeInTheDocument();
+  });
+});
+
+describe("DocumentImportItem — lifecycle states", () => {
+  function renderWithItem(item: DocumentQueueItem) {
+    const handlers: ItemHandlers = {
+      onChangeKind: vi.fn(),
+      onRetry: vi.fn(),
+      onRemove: vi.fn(),
+      onEditedFieldChange: vi.fn(),
+      onToggleTin: vi.fn(),
+      onCommit: vi.fn(),
+    };
+    render(<DocumentImportItem item={item} {...handlers} />);
+    return handlers;
+  }
+
+  it("shows the extracting state while previewing", () => {
+    renderWithItem(documentItem({ status: "previewing" }));
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.getByText("Extracting…")).toBeInTheDocument();
+  });
+
+  it("shows the error alert with Retry on a failed preview", () => {
+    const handlers = renderWithItem(
+      documentItem({ status: "error", error: "Extraction failed: LLM down." }),
+    );
+    expect(screen.getByText("Preview failed")).toBeInTheDocument();
+    expect(
+      screen.getByText("Extraction failed: LLM down."),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Retry$/i }));
+    expect(handlers.onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the committed summary with document and batch ids", () => {
+    renderReviewed({}, {
+      status: "committed",
+      commitResult: {
+        status: "committed",
+        document_id: 7,
+        imported: 2,
+        skipped_duplicates: 1,
+        batch_id: 3,
+        warnings: [],
+      },
+    });
+    expect(
+      screen.getByText((content) =>
+        content.startsWith("Saved to tax documents."),
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        (content) => content.includes("(document #7 · batch #3)"),
+      ),
+    ).toBeInTheDocument();
+    // The commit button is gone once committed.
+    expect(
+      screen.queryByRole("button", { name: /^Commit$/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("removes the item via onRemove", () => {
+    const { handlers } = renderReviewed();
+    fireEvent.click(screen.getByRole("button", { name: /Remove/i }));
+    expect(handlers.onRemove).toHaveBeenCalledTimes(1);
+  });
+});

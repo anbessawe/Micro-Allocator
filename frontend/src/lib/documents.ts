@@ -21,6 +21,17 @@ const KIND_LABELS: Record<DocumentKind, string> = {
   bank_statement: "Bank statement",
 };
 
+/**
+ * Every document kind in UI order — the hub's kind selector offers these
+ * (the backend sniffs the kind when it is omitted).
+ */
+export const DOCUMENT_KINDS: DocumentKind[] = [
+  "w2",
+  "tax_1099",
+  "mortgage",
+  "bank_statement",
+];
+
 /** Human label for a document kind. */
 export function kindLabel(kind: DocumentKind): string {
   return KIND_LABELS[kind];
@@ -381,6 +392,49 @@ const EDITABLE_FIELD_KEYS: Record<Exclude<DocumentKind, "bank_statement">, strin
 export function editableKeysFor(kind: DocumentKind): string[] {
   if (kind === "bank_statement") return ["account"];
   return EDITABLE_FIELD_KEYS[kind];
+}
+
+/**
+ * Display labels for every editable field key, reusing the display-row
+ * labels where they exist so the edit form and the read-only field lists
+ * never drift. Unknown keys fall back to the raw key.
+ */
+export const EDITABLE_FIELD_LABELS: Record<string, string> = {
+  employer: "Employer",
+  ein: "EIN",
+  tax_year: "Tax year",
+  state: "State",
+  box1_wages: "Box 1 Wages",
+  box2_federal_withheld: "Box 2 Federal withheld",
+  box3_ss_wages: "Box 3 SS wages",
+  box4_ss_tax: "Box 4 SS tax",
+  box5_medicare_wages: "Box 5 Medicare wages",
+  box6_medicare_tax: "Box 6 Medicare tax",
+  box16_state_wages: "Box 16 State wages",
+  box17_state_tax: "State tax (Box 17)",
+  form: "Form",
+  payer: "Payer",
+  tin: "TIN",
+  interest_income: "Interest income",
+  federal_withheld: "Federal tax withheld",
+  ordinary_dividends: "Ordinary dividends",
+  qualified_dividends: "Qualified dividends",
+  lender: "Lender",
+  loan_number: "Loan number",
+  statement_date: "Statement date",
+  due_day: "Due day",
+  total_payment: "Total payment",
+  principal: "Principal",
+  interest: "Interest",
+  escrow: "Escrow",
+  remaining_balance: "Remaining balance",
+  interest_rate_percent: "Interest rate",
+  account: "Account",
+};
+
+/** Label for one editable key (falls back to the raw key). */
+export function editableFieldLabel(key: string): string {
+  return EDITABLE_FIELD_LABELS[key] ?? key;
 }
 
 /**

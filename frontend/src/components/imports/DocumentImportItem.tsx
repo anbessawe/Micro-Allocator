@@ -1,0 +1,469 @@
+import { Eye, EyeOff, RefreshCw, Trash2, TriangleAlert, Upload } from "lucide-react";
+import type { ColDef, ICellRendererParams } from "ag-grid-community";
+
+import { EmptyState, LoadingState } from "@/components/common/States";
+import { DataGrid } from "@/components/grid/DataGrid";
+import {
+  dateFormatter,
+  signedMoneyFormatter,
+  textFormatter,
+} from "@/components/grid/renderers";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  DOCUMENT_KINDS,
+  bankRows,
+  commitFieldsFor,
+  describeCommit,
+  editableFieldLabel,
+  editableKeysFor,
+  kindLabel,
+  maskTin,
+} from "@/lib/documents";
+import type { BankRow } from "@/lib/documents";
+import { formatPercent } from "@/lib/format";
+import type { DocumentQueueItem } from "@/lib/importQueue";
+import { queueStatusLabel } from "@/lib/importQueue";
+import type { DocumentKind } from "@/types";
+
+/**
+ * §11.5b: mask a TIN/EIN with a reveal toggle. Display-only — the stored
+ * value is untouched; the toggle state lives on the queue item.
+ */
+function MaskedTin({
+  label,
+  value,
+  revealed,
+  onToggle,
+}: {
+  label: string;
+  value: string;
+  revealed: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <div className="flex items-center justify-end gap-1">
+      <span className="font-medium">{revealed ? value : maskTin(value)}</span>
+      <Button
+        type="button"
+        size="icon"
+        variant="ghost"
+        className="size-6"
+        aria-pressed={revealed}
+        aria-label={revealed ? `Hide ${label}` : `Reveal ${label}`}
+        onClick={onToggle}
+      >
+        {revealed ? (
+          <EyeOff className="size-3.5" />
+        ) : (
+          <Eye className="size-3.5" />
+        )}
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * Bank-statement preview columns: date/description/amount plus a Status
+ * column rendering the preview's per-row duplicate/error flags (the same
+ * imports-bridge status the CSV importer's grid shows). Errors win over
+ * duplicates; a clean row renders an outline "Ready" badge.
+ */
+function bankRowStatus(row: BankRow): "ready" | "duplicate" | "error" {
+  if (row.errors.length > 0) return "error";
+  if (row.duplicate) return "duplicate";
+  return "ready";
+}
+
+function makeBankPreviewColumnDefs(): ColDef<BankRow>[] {
+  return [
+    { field: "date", headerName: "Date", maxWidth: 130, valueFormatter: dateFormatter },
+    { field: "description", headerName: "Description", minWidth: 180, valueFormatter: textFormatter },
+    {
+      field: "amount",
+      headerName: "Amount",
+      maxWidth: 140,
+      valueFormatter: signedMoneyFormatter,
+    },
+    {
+      colId: "status",
+      headerName: "Status",
+      maxWidth: 150,
+      sortable: false,
+      filter: false,
+      cellRenderer: (params: ICellRendererParams<BankRow>) => {
+        if (!params.data) return null;
+        const status = bankRowStatus(params.data);
+        if (status === "error") {
+          const errors = params.data.errors;
+          const truncated =
+            errors.length > 1
+              ? `${errors[0]} (+${errors.length - 1} more)`
+              : errors[0];
+          return (
+            <span className="inline-flex items-center gap-1 text-destructive" title={errors.join("\n")}>
+              <TriangleAlert className="size-3.5 shrink-0" />
+              <span className="truncate text-xs">{truncated}</span>
+            </span>
+          );
+        }
+        if (status === "duplicate") {
+          return <Badge variant="warning">Duplicate</Badge>;
+        }
+        return <Badge variant="outline">Ready</Badge>;
+      },
+    },
+  ];
+}
+
+export interface DocumentImportItemProps {
+  /** The queued document (preview, edited fields and busy state live here). */
+  item: DocumentQueueItem;
+  /** True while this item's preview or commit request is in flight. */
+  busy?: boolean;
+  /** Re-previews with an explicit kind (the parent resets the item state). */
+  onChangeKind: (kind: DocumentKind) => void;
+  /** Re-runs the failed preview/commit. */
+  onRetry: () => void;
+  /** Removes the item from the queue (pre-commit only). */
+  onRemove: () => void;
+  /** Editable-field form state update (keyed by the field key). */
+  onEditedFieldChange: (key: string, value: string) => void;
+  /** §11.5b TIN/EIN reveal toggle. */
+  onToggleTin: () => void;
+  /** Commits the item's edited fields via the parent's runner. */
+  onCommit: () => void;
+}
+
+/**
+ * §12.2 hub: the review UI of one queued document — the review half of the
+ * deleted `DocumentUploadCard`, fully controlled by the parent queue. Kind
+ * override, duplicate/warning review, the editable field form (with the
+ * masked TIN/EIN row), the bank-statement rows grid, Commit/Retry/Remove and
+ * the commit result summary all route through the parent's callbacks.
+ */
+export function DocumentImportItem({
+  item,
+  busy = false,
+  onChangeKind,
+  onRetry,
+  onRemove,
+  onEditedFieldChange,
+  onToggleTin,
+  onCommit,
+}: DocumentImportItemProps) {
+  const preview = item.preview;
+  const kind = item.kind ?? preview?.kind ?? null;
+  const bankRowsList =
+    preview !== null && kind === "bank_statement"
+      ? bankRows(preview.fields)
+      : [];
+  // Every editable value must be a valid whole number/decimal/empty before
+  // the commit fires; `commitFieldsFor` returns null otherwise. Derived
+  // inline (not stored state) so re-previews with a new kind re-validate.
+  const commitBlocked =
+    preview === null ||
+    kind === null ||
+    commitFieldsFor(kind, item.editedFields) === null;
+
+  function attemptCommit() {
+    if (kind === null) return;
+    onCommit();
+  }
+
+  const body = () => {
+    if (item.status === "previewing") {
+      return <LoadingState label="Extracting…" />;
+    }
+    if (item.status === "error" && preview === null) {
+      return (
+        <div className="space-y-3">
+          <Alert variant="destructive">
+            <TriangleAlert className="size-4" />
+            <AlertTitle>Preview failed</AlertTitle>
+            <AlertDescription>{item.error ?? "Unknown error."}</AlertDescription>
+          </Alert>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" onClick={onRetry} disabled={busy}>
+              <RefreshCw className="size-3.5" />
+              Retry
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={onRemove}
+              disabled={busy}
+            >
+              <Trash2 className="size-3.5" />
+              Remove
+            </Button>
+          </div>
+        </div>
+      );
+    }
+    if (preview === null) {
+      return (
+        <EmptyState
+          title="No preview yet"
+          description="This document has not been extracted. Retry the preview to continue."
+        />
+      );
+    }
+
+    const editInvalid =
+      kind !== null && commitFieldsFor(kind, item.editedFields) === null;
+
+    return (
+      <div className="space-y-5">
+        <div className="grid gap-4 sm:grid-cols-2">
+          {kind !== null && (
+            <div className="space-y-1.5">
+              <Label htmlFor={`document-kind-${item.key}`}>Document type</Label>
+              <Select
+                value={kind}
+                onValueChange={(value) => onChangeKind(value as DocumentKind)}
+                disabled={busy}
+              >
+                <SelectTrigger id={`document-kind-${item.key}`}>
+                  <SelectValue placeholder="Document type" />
+                </SelectTrigger>
+                <SelectContent>
+                  {DOCUMENT_KINDS.map((value) => (
+                    <SelectItem key={value} value={value}>
+                      {kindLabel(value)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+          <div className="space-y-1.5">
+            <span className="text-sm text-muted-foreground">Status</span>
+            <p className="text-sm font-medium">{queueStatusLabel(item.status)}</p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {kind !== null && (
+            <Badge variant="outline">
+              {kindLabel(kind)} · {preview.filename}
+            </Badge>
+          )}
+          <Badge variant="secondary">
+            {preview.page_count} page{preview.page_count === 1 ? "" : "s"}
+          </Badge>
+          {preview.duplicate && (
+            <Badge variant="warning">
+              Matches previously imported "{preview.duplicate_of ?? "file"}"
+            </Badge>
+          )}
+          {preview.source === "pdf-ocr" && preview.ocr_confidence !== null && (
+            <Badge variant="outline">
+              OCR confidence {formatPercent(preview.ocr_confidence)}
+            </Badge>
+          )}
+        </div>
+
+        {preview.ocr_confidence !== null && (
+          <p className="text-xs text-muted-foreground">
+            OCR confidence: {formatPercent(preview.ocr_confidence)}
+          </p>
+        )}
+
+        {preview.warnings.length > 0 && (
+          <Alert variant="warning">
+            <TriangleAlert className="size-4" />
+            <AlertTitle>Preview warnings</AlertTitle>
+            <AlertDescription>
+              <ul className="list-disc space-y-1 pl-4">
+                {preview.warnings.map((warning, index) => (
+                  <li key={`${index}-${warning}`}>{warning}</li>
+                ))}
+              </ul>
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {item.status === "error" && (
+          <Alert variant="destructive">
+            <TriangleAlert className="size-4" />
+            <AlertTitle>Commit failed</AlertTitle>
+            <AlertDescription>{item.error ?? "Unknown error."}</AlertDescription>
+          </Alert>
+        )}
+
+        {kind === "bank_statement" ? (
+          <div className="space-y-3">
+            <div className="grid gap-x-6 gap-y-1.5 rounded-lg border bg-muted/30 p-3 text-sm sm:grid-cols-2">
+              {editableKeysFor(kind).map((key) => (
+                <div
+                  key={key}
+                  className="flex items-center justify-between gap-3"
+                >
+                  <Label
+                    htmlFor={`document-field-${item.key}-${key}`}
+                    className="text-muted-foreground"
+                  >
+                    {editableFieldLabel(key)}
+                  </Label>
+                  <Input
+                    id={`document-field-${item.key}-${key}`}
+                    className="h-8 w-56 text-right"
+                    value={item.editedFields[key] ?? ""}
+                    onChange={(event) =>
+                      onEditedFieldChange(key, event.target.value)
+                    }
+                    disabled={busy}
+                  />
+                </div>
+              ))}
+            </div>
+            <DataGrid<BankRow>
+              rowData={bankRowsList}
+              columnDefs={makeBankPreviewColumnDefs()}
+              height={320}
+              emptyMessage="No transaction rows were found in this statement."
+              getRowId={({ data: _row }, rowIndex) => String(rowIndex ?? 0)}
+            />
+          </div>
+        ) : (
+          <form
+            className="grid gap-x-6 gap-y-2 rounded-lg border bg-muted/30 p-3 text-sm sm:grid-cols-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              attemptCommit();
+            }}
+          >
+            {kind !== null &&
+              editableKeysFor(kind).map((key) => {
+                const label = editableFieldLabel(key);
+                const inputId = `document-field-${item.key}-${key}`;
+                const isTin = key === "ein" || key === "tin";
+                const value = item.editedFields[key] ?? "";
+                return (
+                  <div
+                    key={key}
+                    className="flex items-center justify-between gap-3"
+                  >
+                    <Label htmlFor={inputId} className="text-muted-foreground">
+                      {label}
+                    </Label>
+                    {isTin ? (
+                      <MaskedTin
+                        label={label}
+                        value={value}
+                        revealed={item.tinRevealed}
+                        onToggle={onToggleTin}
+                      />
+                    ) : (
+                      <Input
+                        id={inputId}
+                        className="h-8 w-56 text-right"
+                        inputMode={
+                          key === "statement_date" ? "numeric" : undefined
+                        }
+                        value={value}
+                        onChange={(event) =>
+                          onEditedFieldChange(key, event.target.value)
+                        }
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            {editInvalid && (
+              <p className="sm:col-span-2 text-xs text-destructive">
+                One or more values are not valid — numbers and decimals only
+                (e.g. 85000.00); empty clears the field.
+              </p>
+            )}
+          </form>
+        )}
+
+        {item.commitResult !== null && (
+          <p className="text-sm text-muted-foreground">
+            {describeCommit(preview.kind, item.commitResult)}
+            {item.commitResult.document_id !== null &&
+              ` (document #${item.commitResult.document_id}` +
+              `${item.commitResult.batch_id !== null
+                ? ` · batch #${item.commitResult.batch_id}`
+                : ""})`}
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          {item.status !== "committed" && (
+            <Button
+              type="button"
+              onClick={attemptCommit}
+              disabled={busy || commitBlocked}
+            >
+              {item.status === "committing" ? (
+                <RefreshCw className="size-3.5 animate-spin" />
+              ) : (
+                <Upload className="size-3.5" />
+              )}
+              {item.status === "committing" ? "Saving…" : "Commit"}
+            </Button>
+          )}
+          {item.status === "error" && (
+            <Button type="button" onClick={onRetry} disabled={busy}>
+              <RefreshCw className="size-3.5" />
+              Retry
+            </Button>
+          )}
+          {item.status !== "committed" && (
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={onRemove}
+              disabled={busy}
+            >
+              <Trash2 className="size-3.5" />
+              Remove
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <Card>
+      <CardHeader className="flex-row items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <CardTitle className="flex items-center gap-2">
+            <Upload className="size-4 shrink-0" />
+            <span className="truncate font-mono text-sm" title={item.path}>
+              {item.path}
+            </span>
+          </CardTitle>
+          <CardDescription>
+            {kind !== null ? kindLabel(kind) : "Document"} ·{" "}
+            {queueStatusLabel(item.status)}
+          </CardDescription>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {body()}
+      </CardContent>
+    </Card>
+  );
+}

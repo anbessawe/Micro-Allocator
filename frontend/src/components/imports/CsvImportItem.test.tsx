@@ -1,0 +1,410 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { CsvImportItem } from "@/components/imports/CsvImportItem";
+import { api } from "@/lib/api";
+import type { CsvQueueItem } from "@/lib/importQueue";
+import type { Category, ImportPreview, ImportPreviewRow } from "@/types";
+
+vi.mock("@/lib/api", () => ({
+  api: {
+    get: vi.fn(),
+    post: vi.fn(),
+    put: vi.fn(),
+    delete: vi.fn(),
+    download: vi.fn(),
+  },
+  login: vi.fn(),
+  logout: vi.fn(),
+}));
+
+const CATEGORIES: Category[] = [
+  {
+    id: 1,
+    name: "Food & Dining",
+    description: "Groceries, restaurants",
+    is_income: false,
+    parent_category: null,
+  },
+  {
+    id: 2,
+    name: "Debt Payments",
+    description: "Credit cards, loans",
+    is_income: false,
+    parent_category: null,
+  },
+  {
+    id: 3,
+    name: "Other Income",
+    description: "Other sources of income",
+    is_income: true,
+    parent_category: null,
+  },
+];
+
+function row(overrides: Partial<ImportPreviewRow> = {}): ImportPreviewRow {
+  return {
+    line: 1,
+    date: "2026-03-29",
+    description: "COFFEE SHOP",
+    amount: "-4.50",
+    category: "Food & Dining",
+    category_source: "bank",
+    bank_category: "Coffee",
+    duplicate: false,
+    errors: [],
+    ...overrides,
+  };
+}
+
+function preview(
+  rows: ImportPreviewRow[],
+  warnings: string[] = [],
+): ImportPreview {
+  return {
+    columns: ["Date", "Description", "Amount", "Category"],
+    mapping: {
+      date: "Date",
+      description: "Description",
+      amount: "Amount",
+      debit: null,
+      credit: null,
+      category: "Category",
+    },
+    rows,
+    warnings,
+    total_rows: rows.length,
+    valid_rows: rows.filter(
+      (item) => item.errors.length === 0 && !item.duplicate,
+    ).length,
+    duplicate_rows: rows.filter((item) => item.duplicate).length,
+    invalid_rows: rows.filter((item) => item.errors.length > 0).length,
+    new_category_rows: rows.filter(
+      (item) =>
+        item.errors.length === 0 &&
+        !item.duplicate &&
+        item.category_source === "new",
+    ).length,
+  };
+}
+
+function csvItem(overrides: Partial<CsvQueueItem> = {}): CsvQueueItem {
+  return {
+    key: "exports/capital-one.csv|100|1000",
+    path: "exports/capital-one.csv",
+    size: 100,
+    lastModified: 1000,
+    status: "queued",
+    error: null,
+    pipeline: "csv",
+    account: "capital-one-2026",
+    preview: null,
+    overrides: {},
+    commitResult: null,
+    ...overrides,
+  };
+}
+
+interface ItemHandlers {
+  onAccountChange: (account: string) => void;
+  onPreview: () => void;
+  onOverride: (line: number, category: string) => void;
+  onCommit: () => void;
+  onRemove: () => void;
+  onRetry: () => void;
+}
+
+function renderItem(
+  item: CsvQueueItem,
+  overrides: Partial<ItemHandlers> = {},
+) {
+  const handlers: ItemHandlers = {
+    onAccountChange: vi.fn(),
+    onPreview: vi.fn(),
+    onOverride: vi.fn(),
+    onCommit: vi.fn(),
+    onRemove: vi.fn(),
+    onRetry: vi.fn(),
+    ...overrides,
+  };
+  render(
+    <CsvImportItem item={item} categories={CATEGORIES} {...handlers} />,
+  );
+  return handlers;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("CsvImportItem — pre-preview account choice", () => {
+  it("shows the account input pre-filled with the default and the hint", () => {
+    renderItem(csvItem());
+    const input = screen.getByLabelText("Account");
+    expect(input).toHaveValue("capital-one-2026");
+    expect(
+      screen.getByText(
+        /Used to fingerprint rows for duplicate detection/,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("routes account edits to the parent before the preview", () => {
+    const handlers = renderItem(csvItem());
+    fireEvent.change(screen.getByLabelText("Account"), {
+      target: { value: "Capital One" },
+    });
+    expect(handlers.onAccountChange).toHaveBeenCalledWith("Capital One");
+  });
+
+  it("waits for the explicit Preview click", () => {
+    const handlers = renderItem(csvItem());
+    expect(api.post).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /^Preview$/i }));
+    expect(handlers.onPreview).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("CsvImportItem — preview body", () => {
+  function renderItemWithPreview(
+    rows: ImportPreviewRow[],
+    warnings: string[] = [],
+    extra: Partial<CsvQueueItem> = {},
+  ) {
+    const handlers = renderItem(
+      csvItem({
+        status: "review",
+        preview: preview(rows, warnings),
+        ...extra,
+      }),
+    );
+    return handlers;
+  }
+
+  it("renders the summary badges from importSummary", () => {
+    renderItemWithPreview([
+      row(),
+      row({ line: 2, duplicate: true }),
+      row({ line: 3, errors: ["Missing date"], amount: "" }),
+      row({
+        line: 4,
+        category: "Other Expenses",
+        category_source: "fallback",
+        bank_category: null,
+      }),
+    ]);
+    expect(screen.getByText("Total: 4")).toBeInTheDocument();
+    // Badge text splits across nodes ("Ready: " + count) — match loosely.
+    expect(screen.getByText(/^Ready: \d+$/)).toBeInTheDocument();
+    expect(screen.getByText(/^Duplicates: \d+$/)).toBeInTheDocument();
+    expect(screen.getByText(/^Invalid: \d+$/)).toBeInTheDocument();
+    expect(screen.getByText(/^Needs review: \d+$/)).toBeInTheDocument();
+  });
+
+  it("renders the preview warnings alert", () => {
+    renderItemWithPreview([row()], ["3 row(s) exceeded the 5,000-row cap."]);
+    expect(screen.getByText("Preview warnings")).toBeInTheDocument();
+    expect(
+      screen.getByText("3 row(s) exceeded the 5,000-row cap."),
+    ).toBeInTheDocument();
+  });
+
+  it("renders the rows grid (async AG Grid)", async () => {
+    renderItemWithPreview([row()]);
+    expect(await screen.findByText("COFFEE SHOP")).toBeInTheDocument();
+    expect(await screen.findByText("Bank")).toBeInTheDocument();
+  });
+
+  it("renders the invalid-rows block with the line errors", () => {
+    renderItemWithPreview([
+      row(),
+      row({ line: 2, errors: ["Missing date"], amount: "" }),
+    ]);
+    expect(screen.getByText(/Invalid rows \(1\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Line 2:/)).toBeInTheDocument();
+    expect(screen.getByText(/Missing date/)).toBeInTheDocument();
+  });
+
+  it("commits the buildCommitRows payload through the parent", () => {
+    const handlers = renderItemWithPreview([row(), row({ line: 2, duplicate: true })]);
+    const commit = screen.getByRole("button", { name: /^Import 1 transaction/ });
+    expect(commit).toBeEnabled();
+    fireEvent.click(commit);
+    expect(handlers.onCommit).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables the commit when no rows are committable", () => {
+    renderItemWithPreview([
+      row({
+        category: "Merchandise",
+        category_source: "new",
+        bank_category: "Merchandise",
+      }),
+    ]);
+    expect(
+      screen.getByRole("button", { name: /^Import 0 transaction/ }),
+    ).toBeDisabled();
+    expect(
+      screen.getByText(/need a category decision/),
+    ).toBeInTheDocument();
+  });
+
+  it("routes per-line overrides through onOverride", () => {
+    const handlers = renderItemWithPreview([
+      row({
+        category: "Other Expenses",
+        category_source: "fallback",
+        bank_category: null,
+      }),
+    ]);
+    fireEvent.click(
+      screen.getByRole("combobox", { name: "Category for line 1" }),
+    );
+    fireEvent.click(screen.getByText("Debt Payments"));
+    expect(handlers.onOverride).toHaveBeenCalledWith(1, "Debt Payments");
+  });
+
+  it("creates a category and re-previews via the mapping panel", async () => {
+    const handlers = renderItemWithPreview([
+      row({
+        category: "Merchandise",
+        category_source: "new",
+        bank_category: "Merchandise",
+      }),
+    ]);
+    vi.mocked(api.post).mockResolvedValue({ id: 9, name: "Merchandise" });
+    fireEvent.click(screen.getByRole("button", { name: "Create category" }));
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith("/api/tracker/categories", {
+        name: "Merchandise",
+        description: "",
+        is_income: false,
+      });
+    });
+    await waitFor(() => {
+      expect(handlers.onPreview).toHaveBeenCalled();
+    });
+  });
+
+  it("maps an alias and re-previews via the mapping panel", async () => {
+    const handlers = renderItemWithPreview([
+      row({
+        category: "Merchandise",
+        category_source: "new",
+        bank_category: "Merchandise",
+      }),
+    ]);
+    vi.mocked(api.post).mockResolvedValue({
+      aliases: [{ key: "merchandise", bank_category: "Merchandise", category: "Debt Payments" }],
+    });
+    fireEvent.click(
+      screen.getByRole("combobox", {
+        name: 'Map "Merchandise" to an existing category',
+      }),
+    );
+    fireEvent.click(screen.getByText("Debt Payments"));
+    fireEvent.click(screen.getByRole("button", { name: "Map" }));
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith("/api/imports/aliases", {
+        bank_category: "Merchandise",
+        category: "Debt Payments",
+      });
+    });
+    await waitFor(() => {
+      expect(handlers.onPreview).toHaveBeenCalled();
+    });
+  });
+});
+
+describe("CsvImportItem — account change after preview", () => {
+  it("does not route the edit until Preview again is clicked", () => {
+    const handlers = renderItem(
+      csvItem({ status: "review", preview: preview([row()]) }),
+    );
+    fireEvent.change(screen.getByLabelText("Account"), {
+      target: { value: "Capital One" },
+    });
+    expect(handlers.onAccountChange).not.toHaveBeenCalled();
+    const again = screen.getByRole("button", { name: /Preview again/i });
+    fireEvent.click(again);
+    expect(handlers.onAccountChange).toHaveBeenCalledWith("Capital One");
+    expect(handlers.onPreview).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides Preview again while the account matches the previewed one", () => {
+    renderItem(csvItem({ status: "review", preview: preview([row()]) }));
+    expect(
+      screen.queryByRole("button", { name: /Preview again/i }),
+    ).not.toBeInTheDocument();
+  });
+});
+
+describe("CsvImportItem — lifecycle states", () => {
+  it("shows the parsing state while previewing without a preview", () => {
+    renderItem(csvItem({ status: "previewing" }));
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.getByText("Parsing the CSV…")).toBeInTheDocument();
+  });
+
+  it("shows the error alert with Retry on a failed preview", () => {
+    const handlers = renderItem(
+      csvItem({ status: "error", error: "Could not parse the CSV." }),
+    );
+    expect(screen.getByText("Preview failed")).toBeInTheDocument();
+    expect(screen.getByText("Could not parse the CSV.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Retry$/i }));
+    expect(handlers.onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the commit result summary with the batch id", () => {
+    renderItem(
+      csvItem({
+        status: "committed",
+        preview: preview([row()]),
+        commitResult: {
+          imported: 1,
+          skipped_duplicates: 0,
+          transaction_ids: [4],
+          skipped_lines: [],
+          batch_id: 12,
+        },
+      }),
+    );
+    expect(
+      screen.getByText((content) =>
+        content.startsWith("Imported 1 transaction(s)."),
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/\(batch #12\)/)).toBeInTheDocument();
+  });
+
+  it("removes the item via onRemove", () => {
+    const handlers = renderItem(csvItem());
+    fireEvent.click(screen.getByRole("button", { name: /Remove/i }));
+    expect(handlers.onRemove).toHaveBeenCalledTimes(1);
+  });
+
+  it("surfaces a failed commit in the error alert with Retry", () => {
+    const handlers = renderItem(
+      csvItem({
+        status: "error",
+        error: "Commit rejected: category not found.",
+        preview: preview([row()]),
+      }),
+    );
+    expect(
+      screen.getByText("Commit rejected: category not found."),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Retry$/i }));
+    expect(handlers.onRetry).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("CsvImportItem — empty rows", () => {
+  it("shows the grid's empty message when no rows parsed", async () => {
+    renderItem(csvItem({ status: "review", preview: preview([]) }));
+    expect(
+      await screen.findByText("No rows parsed from this file."),
+    ).toBeInTheDocument();
+  });
+});

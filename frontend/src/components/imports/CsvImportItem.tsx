@@ -1,0 +1,415 @@
+import { useState } from "react";
+import type { ColDef, ICellRendererParams } from "ag-grid-community";
+import { RefreshCw, Trash2, TriangleAlert, Upload } from "lucide-react";
+import { toast } from "sonner";
+
+import { LoadingState } from "@/components/common/States";
+import { DataGrid } from "@/components/grid/DataGrid";
+import {
+  dateFormatter,
+  signedMoneyFormatter,
+  textFormatter,
+} from "@/components/grid/renderers";
+import { Field } from "@/components/forms/Field";
+import { CategoryMappingPanel } from "@/components/imports/CategoryMappingPanel";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { api } from "@/lib/api";
+import {
+  buildCommitRows,
+  categorySourceBadgeVariant,
+  categorySourceLabel,
+  importSummary,
+  invalidRows,
+  newCategoryRows,
+  rowStatus,
+  rowStatusLabel,
+  rowStatusBadgeVariant,
+} from "@/lib/imports";
+import type { CsvQueueItem } from "@/lib/importQueue";
+import { queueStatusLabel } from "@/lib/importQueue";
+import type { Category, ImportAliasesResponse, ImportPreviewRow } from "@/types";
+
+function makePreviewColumnDefs(
+  overrides: Record<number, string>,
+): ColDef<ImportPreviewRow>[] {
+  return [
+    {
+      field: "line",
+      headerName: "Line",
+      maxWidth: 90,
+      valueFormatter: (params) =>
+        typeof params.value === "number" ? String(params.value) : "—",
+    },
+    { field: "date", headerName: "Date", maxWidth: 130, valueFormatter: dateFormatter },
+    { field: "description", headerName: "Description", minWidth: 180 },
+    { field: "amount", headerName: "Amount", maxWidth: 140, valueFormatter: signedMoneyFormatter },
+    {
+      field: "category",
+      headerName: "Category",
+      valueFormatter: textFormatter,
+    },
+    {
+      colId: "category_source",
+      headerName: "Source",
+      maxWidth: 120,
+      sortable: false,
+      filter: false,
+      cellRenderer: (params: ICellRendererParams<ImportPreviewRow>) =>
+        params.data ? (
+          <Badge variant={categorySourceBadgeVariant(params.data.category_source)}>
+            {categorySourceLabel(params.data.category_source)}
+          </Badge>
+        ) : null,
+    },
+    {
+      colId: "status",
+      headerName: "Status",
+      maxWidth: 140,
+      sortable: false,
+      filter: false,
+      cellRenderer: (params: ICellRendererParams<ImportPreviewRow>) => {
+        if (!params.data) return null;
+        const overridden = overrides[params.data.line] !== undefined;
+        const status = rowStatus(params.data, overridden);
+        return <Badge variant={rowStatusBadgeVariant(status)}>{rowStatusLabel(status)}</Badge>;
+      },
+    },
+  ];
+}
+
+export interface CsvImportItemProps {
+  /** The queued CSV (account, preview, overrides and busy state live here). */
+  item: CsvQueueItem;
+  /** Existing categories for the mapping panel's create/map/override selects. */
+  categories: Category[];
+  /** True while this item's preview, commit or decision is in flight. */
+  busy?: boolean;
+  /** Account-label edit (the dedupe fingerprint; pre-preview only). */
+  onAccountChange: (account: string) => void;
+  /** Runs (or re-runs) the preview; a re-preview resets the overrides. */
+  onPreview: () => void;
+  /** Per-line category override from the mapping panel / needs-review selects. */
+  onOverride: (line: number, category: string) => void;
+  /** Commits the resolved rows via the parent's runner. */
+  onCommit: () => void;
+  /** Removes the item from the queue (pre-commit only). */
+  onRemove: () => void;
+  /** Re-runs the failed preview/commit. */
+  onRetry: () => void;
+}
+
+/**
+ * §12.2 hub: the preview/commit UI of one queued CSV — the body of the
+ * deleted `BankImportCard` minus its file input and minus the merchant
+ * rules card, fully controlled by the parent queue. The account feeds
+ * `import_hash`, so it is editable until the first preview; after that an
+ * account change routes through "Preview again" (the re-preview resets the
+ * per-line overrides).
+ */
+export function CsvImportItem({
+  item,
+  categories,
+  busy = false,
+  onAccountChange,
+  onPreview,
+  onOverride,
+  onCommit,
+  onRemove,
+  onRetry,
+}: CsvImportItemProps) {
+  // Local copy of the account for the typed Input; the parent owns the
+  // canonical value. Before the first preview every keystroke routes to the
+  // parent (it pre-fills the filename stem); once a preview exists the new
+  // value only lands via "Preview again" (which resets the overrides).
+  const [accountDraft, setAccountDraft] = useState(item.account);
+  const preview = item.preview;
+  const summary = preview ? importSummary(preview) : null;
+  const pendingNewRows = preview ? newCategoryRows(preview) : [];
+  const badRows = preview ? invalidRows(preview) : [];
+  const commitRows = preview ? buildCommitRows(preview, item.overrides) : [];
+  const previewAgain =
+    preview !== null && accountDraft.trim() !== item.account.trim();
+
+  /**
+   * The account Input's change handler: pre-preview the parent adopts the
+   * draft immediately; post-preview the draft waits for "Preview again".
+   */
+  function handleAccountChange(value: string) {
+    setAccountDraft(value);
+    if (preview === null) onAccountChange(value);
+  }
+
+  /**
+   * Create the proposed category, then re-preview so the row resolves at the
+   * exact-name "bank" step instead of proposing a new category.
+   */
+  async function createCategory(name: string, isIncome: boolean) {
+    await api.post<Category>("/api/tracker/categories", {
+      name,
+      description: "",
+      is_income: isIncome,
+    });
+    toast.success(`Category "${name}" created`);
+    onPreview();
+  }
+
+  /**
+   * Persist a bank-label → category alias, then re-preview (which resets the
+   * per-row overrides): every future import of that label maps automatically.
+   */
+  async function mapAlias(bankCategory: string, category: string) {
+    await api.post<ImportAliasesResponse>("/api/imports/aliases", {
+      bank_category: bankCategory,
+      category,
+    });
+    toast.success(`"${bankCategory}" now maps to ${category}`);
+    onPreview();
+  }
+
+  function attemptCommit() {
+    onCommit();
+  }
+
+  const body = () => {
+    if (item.status === "previewing" && preview === null) {
+      return <LoadingState label="Parsing the CSV…" />;
+    }
+    if (item.status === "error" && preview === null) {
+      return (
+        <div className="space-y-3">
+          <Alert variant="destructive">
+            <TriangleAlert className="size-4" />
+            <AlertTitle>Preview failed</AlertTitle>
+            <AlertDescription>{item.error ?? "Unknown error."}</AlertDescription>
+          </Alert>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" onClick={onRetry} disabled={busy}>
+              <RefreshCw className="size-3.5" />
+              Retry
+            </Button>
+            <Button type="button" variant="ghost" onClick={onRemove} disabled={busy}>
+              <Trash2 className="size-3.5" />
+              Remove
+            </Button>
+          </div>
+        </div>
+      );
+    }
+    if (preview === null) {
+      return (
+        <div className="space-y-3">
+          <Field
+            label="Account"
+            htmlFor={`csv-account-${item.key}`}
+            hint="Used to fingerprint rows for duplicate detection — use the same label for every export of the same account"
+          >
+            <Input
+              id={`csv-account-${item.key}`}
+              placeholder="Checking ····1234"
+              value={accountDraft}
+              onChange={(event) => handleAccountChange(event.target.value)}
+              disabled={busy}
+            />
+          </Field>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" onClick={onPreview} disabled={busy}>
+              <Upload className="size-3.5" />
+              Preview
+            </Button>
+            <Button type="button" variant="ghost" onClick={onRemove} disabled={busy}>
+              <Trash2 className="size-3.5" />
+              Remove
+            </Button>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-5">
+        <Field
+          label="Account"
+          htmlFor={`csv-account-${item.key}`}
+          hint="Used to fingerprint rows for duplicate detection — use the same label for every export of the same account"
+        >
+          <Input
+            id={`csv-account-${item.key}`}
+            placeholder="Checking ····1234"
+            value={accountDraft}
+            onChange={(event) => handleAccountChange(event.target.value)}
+            disabled={busy}
+          />
+        </Field>
+
+        <div className="flex flex-wrap gap-2">
+          <Badge variant="secondary">Total: {preview.total_rows}</Badge>
+          {summary && (
+            <>
+              <Badge variant="outline">Ready: {summary.ready}</Badge>
+              <Badge variant="outline">Duplicates: {summary.duplicates}</Badge>
+              <Badge
+                variant={summary.invalid > 0 ? "destructive" : "outline"}
+              >
+                Invalid: {summary.invalid}
+              </Badge>
+              {summary.newCategories > 0 && (
+                <Badge variant="warning">New category: {summary.newCategories}</Badge>
+              )}
+              {summary.fallback > 0 && (
+                <Badge variant="warning">Needs review: {summary.fallback}</Badge>
+              )}
+            </>
+          )}
+        </div>
+
+        {preview.warnings.length > 0 && (
+          <Alert variant="warning">
+            <TriangleAlert className="size-4" />
+            <AlertTitle>Preview warnings</AlertTitle>
+            <AlertDescription>
+              <ul className="list-disc space-y-1 pl-4">
+                {preview.warnings.map((warning, index) => (
+                  <li key={`${index}-${warning}`}>{warning}</li>
+                ))}
+              </ul>
+            </AlertDescription>
+          </Alert>
+        )}
+
+        <DataGrid<ImportPreviewRow>
+          rowData={preview.rows}
+          columnDefs={makePreviewColumnDefs(item.overrides)}
+          height={320}
+          emptyMessage="No rows parsed from this file."
+          getRowId={({ data: row }) => String(row.line)}
+        />
+
+        <CategoryMappingPanel
+          preview={preview}
+          categories={categories}
+          overrides={item.overrides}
+          onOverride={onOverride}
+          onCreateCategory={createCategory}
+          onMapAlias={mapAlias}
+          busy={busy}
+        />
+
+        {pendingNewRows.length > 0 && commitRows.length === 0 && (
+          <p className="text-sm text-muted-foreground">
+            {pendingNewRows.length} row(s) need a category decision (create the
+            category, map the bank label, or override each row) before they can
+            be imported.
+          </p>
+        )}
+
+        {badRows.length > 0 && (
+          <div className="space-y-2 rounded-lg border border-dashed p-3">
+            <div className="flex items-center gap-2 text-sm font-medium">
+              <TriangleAlert className="size-4" />
+              Invalid rows ({badRows.length})
+            </div>
+            <ul className="space-y-1 text-sm text-muted-foreground">
+              {badRows.map((row) => (
+                <li key={row.line}>
+                  Line {row.line}: {row.description || "(no description)"} —{" "}
+                  {row.errors.join("; ")}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {item.status === "error" && (
+          <Alert variant="destructive">
+            <TriangleAlert className="size-4" />
+            <AlertTitle>Import failed</AlertTitle>
+            <AlertDescription>{item.error ?? "Unknown error."}</AlertDescription>
+          </Alert>
+        )}
+
+        {item.commitResult !== null && (
+          <p className="text-sm text-muted-foreground">
+            Imported {item.commitResult.imported} transaction(s).
+            {item.commitResult.skipped_duplicates > 0 &&
+              ` Skipped ${item.commitResult.skipped_duplicates} duplicate(s).`}
+            {item.commitResult.batch_id !== null &&
+              ` (batch #${item.commitResult.batch_id})`}
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            onClick={attemptCommit}
+            disabled={busy || commitRows.length === 0 || item.status === "committed"}
+          >
+            {item.status === "committing" ? (
+              <RefreshCw className="size-3.5 animate-spin" />
+            ) : (
+              <Upload className="size-3.5" />
+            )}
+            {item.status === "committing"
+              ? "Saving…"
+              : `Import ${commitRows.length} transaction(s)`}
+          </Button>
+          {previewAgain && (
+            <Button
+              type="button"
+              onClick={() => {
+                onAccountChange(accountDraft.trim());
+                onPreview();
+              }}
+              disabled={busy}
+            >
+              <RefreshCw className="size-3.5" />
+              Preview again
+            </Button>
+          )}
+          {item.status === "error" && (
+            <Button type="button" onClick={onRetry} disabled={busy}>
+              <RefreshCw className="size-3.5" />
+              Retry
+            </Button>
+          )}
+          {item.status !== "committed" && (
+            <Button type="button" variant="ghost" onClick={onRemove} disabled={busy}>
+              <Trash2 className="size-3.5" />
+              Remove
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <Card>
+      <CardHeader className="flex-row items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <CardTitle className="flex items-center gap-2">
+            <Upload className="size-4 shrink-0" />
+            <span className="truncate font-mono text-sm" title={item.path}>
+              {item.path}
+            </span>
+          </CardTitle>
+          <CardDescription>
+            CSV · {queueStatusLabel(item.status)}
+          </CardDescription>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {body()}
+      </CardContent>
+    </Card>
+  );
+}
