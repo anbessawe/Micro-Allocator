@@ -1,4 +1,5 @@
 import { useRef, useState, type ChangeEvent } from "react";
+import type { ColDef } from "ag-grid-community";
 import {
   CalendarDays,
   FileText,
@@ -11,6 +12,12 @@ import {
 import { toast } from "sonner";
 
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
+import { DataGrid } from "@/components/grid/DataGrid";
+import {
+  dateFormatter,
+  signedMoneyFormatter,
+  textFormatter,
+} from "@/components/grid/renderers";
 import { Field } from "@/components/forms/Field";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -36,7 +43,8 @@ import {
   mortgageSummaryRows,
   w2FieldRows,
 } from "@/lib/documents";
-import { formatDateTime, formatMoney, safeErrorMessage } from "@/lib/format";
+import type { BankRow } from "@/lib/documents";
+import { formatDateTime, safeErrorMessage } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import type {
@@ -63,6 +71,25 @@ function isPdf(file: File): boolean {
   return (
     file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")
   );
+}
+
+/**
+ * Bank-statement preview columns: date/description/amount only. The backend
+ * preview rows carry no per-row duplicate/error flags, so the commit toast
+ * (imported + skipped duplicates) and the warnings list are the status
+ * surface for this slice.
+ */
+function makeBankPreviewColumnDefs(): ColDef<BankRow>[] {
+  return [
+    { field: "date", headerName: "Date", maxWidth: 130, valueFormatter: dateFormatter },
+    { field: "description", headerName: "Description", minWidth: 180, valueFormatter: textFormatter },
+    {
+      field: "amount",
+      headerName: "Amount",
+      maxWidth: 140,
+      valueFormatter: signedMoneyFormatter,
+    },
+  ];
 }
 
 /**
@@ -312,28 +339,13 @@ export function DocumentUploadCard({
             )}
 
             {kind === "bank_statement" ? (
-              bankRowsList.length > 0 ? (
-                <ul className="divide-y rounded-lg border">
-                  {bankRowsList.map((row, index) => (
-                    <li
-                      key={`${row.date}-${index}`}
-                      className="flex items-center justify-between gap-3 px-3 py-1.5 text-sm"
-                    >
-                      <span className="font-mono text-xs text-muted-foreground">
-                        {row.date}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate">
-                        {row.description}
-                      </span>
-                      <span className="font-mono">{formatMoney(row.amount)}</span>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-sm text-muted-foreground">
-                  No transaction rows were found in this statement.
-                </p>
-              )
+              <DataGrid<BankRow>
+                rowData={bankRowsList}
+                columnDefs={makeBankPreviewColumnDefs()}
+                height={320}
+                emptyMessage="No transaction rows were found in this statement."
+                getRowId={({ data: _row }, rowIndex) => String(rowIndex ?? 0)}
+              />
             ) : (
               <dl className="grid gap-x-6 gap-y-1.5 rounded-lg border bg-muted/30 p-3 text-sm sm:grid-cols-2">
                 {fieldRows.map((row) => (

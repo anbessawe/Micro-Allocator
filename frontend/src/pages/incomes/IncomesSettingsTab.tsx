@@ -264,6 +264,13 @@ export function IncomesSettingsTab() {
       <BankImportCard categories={categories.data ?? []} />
 
       <DocumentUploadCard
+        kind="bank_statement"
+        title="Import bank statement (PDF or text)"
+        description="Upload a bank statement PDF (or paste its text) to extract transactions, review the preview with suggested categories and duplicate flags, then commit them to the ledger."
+        onCommitted={() => setDocumentsNonce((value) => value + 1)}
+      />
+
+      <DocumentUploadCard
         kind="w2"
         title="Import W-2 (PDF or text)"
         description="Upload a W-2 with a text layer (or paste the statement text) to extract employer, EIN, tax year and the money boxes, review the preview, then commit it to the tax documents."

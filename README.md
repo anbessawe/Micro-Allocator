@@ -70,9 +70,13 @@ Notes:
   skipped using `transactions.import_hash` (account + date + amount +
   description), comparing occurrences so genuinely identical same-day rows are
   preserved.
-- **§8.2 document extraction** lives in Incomes → Settings (W-2 upload card +
-  W-2 import-history card) and Payments → Settings (latest-mortgage-statement
-  summary card above a mortgage-statement upload card). Both upload cards
+- **§8.2 document extraction** lives in Incomes → Settings (bank-statement PDF
+  upload card, then W-2 upload card + W-2 import-history card) and Payments →
+  Settings (bank-statement PDF upload card above the latest-mortgage-statement
+  summary card and the mortgage-statement upload card). The bank-statement PDF
+  card feeds the same preview→commit flow as the CSV importer (LLM rows →
+  bridge CSV → dedupe by import hash) and previews its extracted transactions
+  in an AG Grid (date/description/amount). Both upload cards
   follow the CSV importer's preview → warnings/duplicate badge → commit flow;
   PDFs are read client-side as base64 (caps: 10 MB raw, 400,000 characters of
   text). The preview reports its origin in `source` (`pdf-text-layer`,

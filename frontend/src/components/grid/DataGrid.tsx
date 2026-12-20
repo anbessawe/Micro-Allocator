@@ -30,7 +30,7 @@ export interface DataGridProps<T extends object> {
   emptyMessage?: string;
   className?: string;
   context?: unknown;
-  getRowId?: (params: { data: T }) => string;
+  getRowId?: (params: { data: T }, rowIndex?: number) => string;
 }
 
 export function DataGrid<T extends object>({

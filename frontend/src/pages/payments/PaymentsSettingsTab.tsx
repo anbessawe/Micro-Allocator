@@ -274,6 +274,13 @@ export function PaymentsSettingsTab() {
 
       <BankImportCard categories={categories.data ?? []} />
 
+      <DocumentUploadCard
+        kind="bank_statement"
+        title="Import bank statement (PDF or text)"
+        description="Upload a bank statement PDF (or paste its text) to extract transactions, review the preview with suggested categories and duplicate flags, then commit them to the ledger."
+        onCommitted={() => setDocumentsNonce((value) => value + 1)}
+      />
+
       <MortgageSummaryCard
         key={documentsNonce}
         onScheduleSeeded={() => setDocumentsNonce((value) => value + 1)}
