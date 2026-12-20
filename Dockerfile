@@ -16,7 +16,6 @@ RUN apt-get update && apt-get install -y \
     build-essential \
     cron \
     ghostscript \
-    qpdf \
     tesseract-ocr \
     tesseract-ocr-eng \
     tzdata \

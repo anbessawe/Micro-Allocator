@@ -1667,8 +1667,8 @@ class DocumentPreview(BaseModel):
     #: Validated per-kind extraction; money travels as decimal strings.
     fields: Dict[str, Any]
     #: Minimum per-page mean OCR confidence (0-100) across OCR'd pages;
-    #: null when the document was not OCR'd or the TSV sidecar was
-    #: missing/unparseable (fail-safe — never blocks the preview).
+    #: null when the document was not OCR'd or OCR returned no confidence
+    #: (fail-safe — never blocks the preview).
     ocr_confidence: Optional[float] = None
 
 

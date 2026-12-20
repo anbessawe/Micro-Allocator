@@ -118,11 +118,35 @@ def test_payload_uses_temperature_zero_and_json_schema(monkeypatch):
     assert result.ok
     payload = captured["payload"]
     assert payload["temperature"] == 0.0
+    assert payload["num_ctx"] == extract.NUM_CTX
     assert payload["format"] == _TinyDoc.model_json_schema()
     assert payload["messages"] == [
         {"role": "system", "content": "Extract."},
         {"role": "user", "content": "ACME W-2 2024"},
     ]
+
+
+def test_truncates_context_to_budget(monkeypatch):
+    """Long contexts are truncated to MAX_CONTEXT_CHARS before sending."""
+    monkeypatch.setenv("LLM_HOST", "http://fake:11434")
+    captured = {}
+
+    def _capture(req, timeout=None):
+        captured["payload"] = json.loads(req.data.decode("utf-8"))
+        return _FakeResponse(_chat_response('{"employer": "ACME", "tax_year": 2024}'))
+
+    monkeypatch.setattr(extract.urllib.request, "urlopen", _capture)
+    result = extract.extract_structured(
+        "Extract.",
+        _TinyDoc,
+        context="x" * (extract.MAX_CONTEXT_CHARS + 500),
+        timeout=1.0,
+    )
+    assert result.ok
+    assert (
+        captured["payload"]["messages"][1]["content"]
+        == "x" * extract.MAX_CONTEXT_CHARS
+    )
 
 
 def test_strips_markdown_fences(monkeypatch):

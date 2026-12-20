@@ -16,7 +16,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Dict, Generic, Optional, TypeVar
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 #: Env var providing the OpenAI-compatible base URL, e.g.
 #: ``http://100.92.57.68:11434``. Extraction fails safe when it is empty.
@@ -24,6 +24,14 @@ HOST_ENV_VAR = "LLM_HOST"
 
 #: Env var for the bearer token sent to the endpoint, when required.
 API_KEY_ENV_VAR = "LLM_API_KEY"
+
+#: Context window requested from the OpenAI-compatible endpoint.
+NUM_CTX = 8192
+#: Character budget for document context (~4 chars/token), leaving room for
+#: the system prompt and JSON schema inside NUM_CTX. Longer context is
+#: truncated deterministically before sending (the endpoint would otherwise
+#: silently drop the tail).
+MAX_CONTEXT_CHARS = 24_000
 
 T = TypeVar("T")
 
@@ -106,7 +114,8 @@ def extract_structured(
         prompt: System prompt describing the extraction contract.
         schema_model: Pydantic model whose ``model_json_schema()`` constrains
             the output.
-        context: Document text sent as the user message.
+        context: Document text sent as the user message; truncated to
+            MAX_CONTEXT_CHARS.
         model: Model name served by the endpoint.
         timeout: HTTP timeout in seconds.
 
@@ -122,10 +131,10 @@ def extract_structured(
             "model": model,
             "messages": [
                 {"role": "system", "content": prompt},
-                {"role": "user", "content": context},
+                {"role": "user", "content": context[:MAX_CONTEXT_CHARS]},
             ],
             "temperature": 0.0,
-            "num_ctx": 8192,
+            "num_ctx": NUM_CTX,
             "format": schema_model.model_json_schema(),
         }
         response = _post_chat(payload, timeout)

@@ -10,6 +10,7 @@ audit-row lifecycle. Runs against an in-memory SQLite database.
 from __future__ import annotations
 
 import os
+import subprocess
 from decimal import Decimal
 from pathlib import Path
 
@@ -216,17 +217,24 @@ def test_preview_scanned_pdf_falls_back_to_ocr(client: TestClient, monkeypatch) 
     assert any("OCR'd from a scanned PDF" in warning for warning in body["warnings"])
 
 
-def test_ocr_pdf_pages_degrades_when_import_fails(monkeypatch) -> None:
-    """A missing ocrmypdf (lazy import failure) degrades to ([], []) — never raise."""
+def _w2_tsv(words) -> str:
+    """Build a realistic Tesseract TSV: header, layout rows, then word rows.
 
-    class _Boom:
-        def __getattr__(self, name: str):
-            raise ModuleNotFoundError("No module named 'ocrmypdf'")
-
-    import sys
-
-    monkeypatch.setitem(sys.modules, "ocrmypdf", _Boom())
-    assert documents_service.ocr_pdf_pages(b"junk bytes, not a pdf") == ([], [])
+    ``words`` is a sequence of ``(word, conf)`` pairs; every word also gets a
+    level-4 line row (conf -1) like real Tesseract output.
+    """
+    header = (
+        "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num"
+        "\tleft\ttop\twidth\theight\tconf\ttext"
+    )
+    rows = [header]
+    for index, (word, conf) in enumerate(words):
+        rows.append(
+            f"1\t1\t1\t1\t1\t{index + 1}\t10\t10\t50\t20\t-1\t"
+        )
+        rows.append(f"4\t1\t1\t1\t1\t{index + 1}\t10\t10\t50\t20\t-1\t")
+        rows.append(f"5\t1\t1\t1\t1\t{index + 1}\t10\t10\t50\t20\t{conf}\t{word}")
+    return "\n".join(rows) + "\n"
 
 
 def test_ocr_pdf_pages_handles_junk_bytes() -> None:
@@ -234,57 +242,154 @@ def test_ocr_pdf_pages_handles_junk_bytes() -> None:
     assert documents_service.ocr_pdf_pages(b"junk bytes, not a pdf") == ([], [])
 
 
-def test_ocr_pdf_pages_extracts_sidecar_confidences(monkeypatch) -> None:
-    """A successful OCR run parses the TSV sidecar into per-page means.
-
-    The fake ``ocrmypdf`` module writes a synthetic sidecar TSV (ocrmypdf's
-    own format: a ``page_num``/``confidence``/``text`` header, one row per
-    recognized symbol) and a one-page output PDF. Page 1's per-symbol
-    confidences average 85.0; a page with no sidecar rows would degrade to
-    ``None`` (fail-safe, never a wrong guess — covered below).
-    """
-    import sys
-    import types
-
-    def _fake_ocr(src_path, dst_path, **kwargs):
-        tsv_path = kwargs["sidecar"]
-        with open(tsv_path, "w", encoding="utf-8") as tsv_file:
-            tsv_file.write("page_num\tconfidence\ttext\n")
-            tsv_file.write("1\t90.0\tHELLO\n")
-            tsv_file.write("1\t80.0\tWORLD\n")
-        with open(dst_path, "wb") as pdf_file:
-            pdf_file.write(b"%PDF-1.4 fake one-page pdf")
-
-    monkeypatch.setitem(sys.modules, "ocrmypdf", types.SimpleNamespace(ocr=_fake_ocr))
-    texts, confidences = documents_service.ocr_pdf_pages(b"fake scanned pdf")
-    assert all(isinstance(text, str) for text in texts)
-    assert len(confidences) == len(texts)
-    assert all(
-        confidence is None or confidence == pytest.approx(85.0)
-        for confidence in confidences
-    )
-
-
-def test_parse_ocr_tsv_confidences_missing_file_degrades(tmp_path) -> None:
-    """A missing sidecar file degrades every page to None (fail-safe)."""
-    assert documents_service._parse_ocr_tsv_confidences(
-        str(tmp_path / "absent.tsv"), 3
-    ) == [None, None, None]
-
-
-def test_parse_ocr_tsv_confidences_per_page_means(tmp_path) -> None:
-    """The sidecar TSV parses into per-page mean word confidences."""
-    tsv_path = tmp_path / "sidecar.tsv"
+def test_parse_tesseract_tsv_confidence_means_word_rows(tmp_path) -> None:
+    """Only level-5 word rows count; layout rows (-1 conf) and empty text are skipped."""
+    tsv_path = tmp_path / "page.tsv"
     tsv_path.write_text(
-        "page_num\tconfidence\ttext\n"
-        "1\t90.0\tHELLO\n"
-        "1\t80.0\tWORLD\n"
-        "2\t50.0\tSCANNED\n",
+        "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num"
+        "\tleft\ttop\twidth\theight\tconf\ttext\n"
+        "1\t1\t1\t1\t1\t0\t10\t10\t50\t20\t-1\t\n"
+        "2\t1\t1\t1\t2\t0\t10\t10\t50\t20\t-1\t\n"
+        "3\t1\t1\t2\t0\t10\t10\t50\t20\t-1\t\n"
+        "4\t1\t1\t1\t1\t1\t10\t10\t50\t20\t-1\t\n"
+        "4\t1\t1\t1\t1\t2\t60\t10\t50\t20\t-1\t\n"
+        "5\t1\t1\t1\t1\t1\t10\t10\t50\t20\t90\tHELLO\n"
+        "5\t1\t1\t1\t1\t2\t60\t10\t50\t20\t80\tWORLD\n"
+        "5\t1\t1\t1\t1\t3\t110\t10\t50\t20\t-1\t\n",
         encoding="utf-8",
     )
-    confidences = documents_service._parse_ocr_tsv_confidences(str(tsv_path), 2)
+    assert documents_service._parse_tesseract_tsv_confidence(
+        str(tsv_path)
+    ) == pytest.approx(85.0)
+    # A missing file and a layout-only page both degrade to None.
+    assert documents_service._parse_tesseract_tsv_confidence(
+        str(tmp_path / "absent.tsv")
+    ) is None
+    layout_only = tmp_path / "layout-only.tsv"
+    layout_only.write_text(
+        "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num"
+        "\tleft\ttop\twidth\theight\tconf\ttext\n"
+        "1\t1\t1\t1\t1\t0\t10\t10\t50\t20\t-1\t\n"
+        "4\t1\t1\t1\t1\t1\t10\t10\t50\t20\t-1\t\n",
+        encoding="utf-8",
+    )
+    assert documents_service._parse_tesseract_tsv_confidence(str(layout_only)) is None
+
+
+def _fake_gs_tesseract(monkeypatch, page_count: int, page_means: dict) -> None:
+    """Patch ``subprocess.run`` so gs writes dummy PNGs and tesseract writes
+    a real Tesseract TSV per page. ``page_means`` maps a 1-based page number
+    to its mean word confidence (two words per page whose confidences average
+    to that value)."""
+    means = page_means
+
+    def _fake_run(args, **kwargs):
+        if args[0] == "gs":
+            output_arg = next(a for a in args if a.startswith("-sOutputFile="))
+            directory = os.path.dirname(output_arg.split("=", 1)[1])
+            for page in range(1, page_count + 1):
+                png_path = os.path.join(directory, f"page-{page:04d}.png")
+                with open(png_path, "wb") as png_file:
+                    png_file.write(b"\x89PNG fake")
+        elif args[0] == "tesseract":
+            image_path = args[1]
+            output_base = args[2]
+            page_number = int(os.path.basename(image_path).split("-")[1].split(".")[0])
+            mean = means.get(page_number, 85.0)
+            text_path = output_base + ".txt"
+            with open(text_path, "w", encoding="utf-8") as txt_file:
+                txt_file.write(f"scanned text from page {page_number}\n\n")
+            # Two word rows whose confidences average to ``mean``.
+            tsv_path = output_base + ".tsv"
+            with open(tsv_path, "w", encoding="utf-8") as tsv_file:
+                tsv_file.write(_w2_tsv([("WORD", mean), ("OTHER", mean)]))
+        return subprocess.CompletedProcess(args=args, returncode=0)
+
+    monkeypatch.setattr(documents_service.subprocess, "run", _fake_run)
+
+
+def test_ocr_pdf_pages_rasterizes_and_parses_tesseract(monkeypatch) -> None:
+    """The gs+tesseract pipeline returns page-aligned texts and mean confidences."""
+    _fake_gs_tesseract(monkeypatch, 2, page_means={1: 85.0, 2: 50.0})
+    texts, confidences = documents_service.ocr_pdf_pages(b"fake pdf")
+    assert len(texts) == 2
+    assert texts[0] == "scanned text from page 1"
+    assert texts[1] == "scanned text from page 2"
+    assert len(confidences) == 2
     assert confidences[0] == pytest.approx(85.0)
     assert confidences[1] == pytest.approx(50.0)
+
+
+def test_ocr_pdf_pages_degrades_when_binaries_fail(monkeypatch) -> None:
+    """A missing binary or a gs failure degrades to ([], []) — never raise."""
+
+    def _missing(args, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory", args[0])
+
+    monkeypatch.setattr(documents_service.subprocess, "run", _missing)
+    assert documents_service.ocr_pdf_pages(b"fake pdf") == ([], [])
+
+    def _gs_fails(args, **kwargs):
+        raise subprocess.CalledProcessError(1, "gs")
+
+    monkeypatch.setattr(documents_service.subprocess, "run", _gs_fails)
+    assert documents_service.ocr_pdf_pages(b"fake pdf") == ([], [])
+
+
+def test_ocr_pdf_pages_enforces_page_cap(monkeypatch) -> None:
+    """More rendered pages than MAX_PDF_PAGES degrades to ([], []) before OCR."""
+    calls: list[str] = []
+
+    def _fake_run(args, **kwargs):
+        calls.append(args[0])
+        if args[0] == "gs":
+            output_arg = next(a for a in args if a.startswith("-sOutputFile="))
+            directory = os.path.dirname(output_arg.split("=", 1)[1])
+            for page in range(1, documents_service.MAX_PDF_PAGES + 2):
+                png_path = os.path.join(directory, f"page-{page:04d}.png")
+                with open(png_path, "wb") as png_file:
+                    png_file.write(b"\x89PNG fake")
+        return subprocess.CompletedProcess(args=args, returncode=0)
+
+    monkeypatch.setattr(documents_service.subprocess, "run", _fake_run)
+    assert documents_service.ocr_pdf_pages(b"fake pdf") == ([], [])
+    # The cap fires after rasterizing; tesseract must never be invoked.
+    assert calls == ["gs"]
+
+
+def test_prepare_document_text_rejects_pdf_over_page_cap(monkeypatch) -> None:
+    """pypdf reports one entry per page, so oversized PDFs are capped too."""
+    monkeypatch.setattr(
+        documents_service,
+        "extract_pdf_text",
+        lambda raw: [""] * (documents_service.MAX_PDF_PAGES + 1),
+    )
+    with pytest.raises(ValueError, match="page limit"):
+        documents_service.prepare_document_text(
+            filename="big.pdf",
+            content_type="application/pdf",
+            raw=b"%PDF-1.4",
+            provided_text=None,
+        )
+
+
+def test_extract_fields_passes_configured_model_and_timeout(monkeypatch) -> None:
+    """_extract_fields forwards settings.llm_model / settings.llm_timeout."""
+    monkeypatch.setenv("LLM_MODEL", "custom-model")
+    monkeypatch.setenv("LLM_TIMEOUT", "12.5")
+    captured: dict = {}
+
+    def _capture(prompt, schema_model, *, context="", model=None, timeout=None):
+        captured["schema_model"] = schema_model
+        captured["model"] = model
+        captured["timeout"] = timeout
+        return ai_extract.ExtractResult(_good_w2(), None)
+
+    monkeypatch.setattr(ai_extract, "extract_structured", _capture)
+    documents_service._extract_fields("w2", W2_TEXT)
+    assert captured["model"] == "custom-model"
+    assert captured["timeout"] == 12.5
+    assert captured["schema_model"] is documents_service.W2Fields
 
 
 def test_preview_ocr_low_confidence_warns_and_exposes_minimum(
@@ -317,7 +422,7 @@ def test_preview_ocr_low_confidence_warns_and_exposes_minimum(
 def test_preview_ocr_missing_tsv_confidence_is_null(
     client: TestClient, monkeypatch
 ) -> None:
-    """A missing/unparseable TSV sidecar → ocr_confidence null, no low warning."""
+    """OCR returned no confidence for the page → ocr_confidence null, no low warning."""
     _login(client)
     monkeypatch.setattr(
         documents_service, "ocr_pdf_pages", lambda raw: (["scanned page"], [None])

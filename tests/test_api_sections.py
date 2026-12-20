@@ -32,6 +32,7 @@ os.environ["CONFIG_PATH"] = str(
 from api import models  # noqa: E402,F401  (register ORM models)
 from api.database import Base, engine, init_db  # noqa: E402
 from api.main import app  # noqa: E402
+from api.services.sections import _monthly_rate_from_annual  # noqa: E402
 
 
 @pytest.fixture()
@@ -1569,3 +1570,30 @@ def test_calibration_snapshots_and_report(client: TestClient) -> None:
     pay_first = pay_entries[0]
     assert Decimal(pay_first["actual"]) == Decimal("1500.00")
     assert Decimal(pay_first["delta"]) == Decimal("1500.00")
+
+
+def test_monthly_rate_nominal_is_apr_divided_by_twelve() -> None:
+    assert _monthly_rate_from_annual(Decimal("0.12"), "nominal") == Decimal("0.01")
+
+
+def test_monthly_rate_effective_matches_decimal_compounding() -> None:
+    assert (
+        _monthly_rate_from_annual(Decimal("0.12"), "effective")
+        == Decimal("0.009488792935")
+    )
+    # Zero annual return compounds to exactly zero (equal to Decimal("0")).
+    assert _monthly_rate_from_annual(Decimal("0"), "effective") == Decimal("0")
+    assert (
+        _monthly_rate_from_annual(Decimal("-0.5"), "effective")
+        == Decimal("-0.056125687318")
+    )
+    # For a positive rate, effective monthly compounding is below APR/12.
+    assert (
+        _monthly_rate_from_annual(Decimal("0.12"), "effective")
+        < _monthly_rate_from_annual(Decimal("0.12"), "nominal")
+    )
+
+
+def test_monthly_rate_effective_rejects_base_below_negative_one() -> None:
+    with pytest.raises(ValueError):
+        _monthly_rate_from_annual(Decimal("-1.5"), "effective")

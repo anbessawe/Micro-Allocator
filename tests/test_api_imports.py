@@ -32,6 +32,7 @@ os.environ["CONFIG_PATH"] = str(
 from api import models  # noqa: E402,F401  (register ORM models)
 from api.database import Base, engine, init_db  # noqa: E402
 from api.main import app  # noqa: E402
+from sqlalchemy import event  # noqa: E402
 
 SAMPLE_CSV = (
     "Date,Description,Amount,Balance\n"
@@ -568,3 +569,33 @@ def test_merchant_rules_crud_and_precedence(client: TestClient) -> None:
     missing = client.put("/api/imports/rules/999999", json={"priority": 1})
     assert missing.status_code == 404, missing.text
     assert client.delete("/api/imports/rules/999999").status_code == 404
+
+
+def test_preview_queries_merchant_rules_once(client: TestClient) -> None:
+    """The preview loads merchant_rules exactly once, not per CSV row (N+1)."""
+    _login(client)
+
+    csv_lines = ["Date,Description,Amount"]
+    for day in range(1, 31):
+        csv_lines.append(f"2026-01-{day:02d},SHOP {day},-{10 + day}.00")
+    csv_text = "\n".join(csv_lines) + "\n"
+
+    merchant_rule_queries = 0
+
+    def listener(conn: object, cursor: object, statement: str, *rest: object) -> None:
+        nonlocal merchant_rule_queries
+        if "merchant_rules" in statement.lower():
+            merchant_rule_queries += 1
+
+    event.listen(engine, "before_cursor_execute", listener)
+    try:
+        merchant_rule_queries = 0
+        response = client.post("/api/imports/preview", json={"csv_text": csv_text})
+    finally:
+        event.remove(engine, "before_cursor_execute", listener)
+
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert preview["total_rows"] == 30
+    assert preview["invalid_rows"] == 0
+    assert merchant_rule_queries == 1

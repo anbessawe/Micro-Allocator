@@ -16,6 +16,7 @@ import csv
 import hashlib
 import io
 import os
+import subprocess
 import tempfile
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -25,6 +26,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from api.config import get_settings
 from api.database import money, parse_decimal
 from api.models import DocumentImport, LedgerEntry, MortgageStatement, TaxDocument
 from api.schemas import (
@@ -41,9 +43,13 @@ DOCUMENT_KINDS = ("w2", "tax_1099", "mortgage", "bank_statement")
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_TEXT_CHARS = 400_000  # ~pages cap guard
 MAX_BANK_ROWS = 2000
+#: Page-count cap for PDF uploads; anything longer is rejected (maps to 400).
+MAX_PDF_PAGES = 25
 ALLOWED_PDF_CONTENT_TYPES = {"application/pdf"}
 ALLOWED_TEXT_SUFFIXES = {".txt", ".text", ".md"}
 
+_OCR_RENDER_DPI = 300
+_OCR_TIMEOUT_SECONDS = 300.0
 _RATE_SCALE = Decimal("0.0001")
 #: Tesseract word-confidence (0-100) below which an OCR'd page is flagged for
 #: manual review; pages at or above it are considered confidently recognized.
@@ -123,94 +129,115 @@ def extract_pdf_text(raw: bytes) -> List[str]:
         return []
 
 
-def _parse_ocr_tsv_confidences(tsv_path: str, page_count: int) -> List[Optional[float]]:
-    """Parse ocrmypdf's TSV sidecar into per-page mean word confidences.
+def _parse_tesseract_tsv_confidence(tsv_path: str) -> Optional[float]:
+    """Return the mean Tesseract word confidence (0-100) for one OCR'd page.
 
-    The sidecar is ocrmypdf's own TSV (not Tesseract's): a ``page_num`` /
-    ``confidence`` / ``text`` header followed by one row per recognized
-    symbol, with pages separated by form feeds. Confidence is tesseract's
-    0-100 scale. The parse is fail-safe: a missing file, unreadable rows or
-    an all-zero layout degrades that page to ``None`` (no confidence), so
-    the caller never crashes on a malformed sidecar.
+    Tesseract's TSV has the fixed header ``level, page_num, block_num,
+    par_num, line_num, word_num, left, top, width, height, conf, text`` and
+    one row per layout element. Only level-5 (word) rows with non-empty
+    ``text`` and a non-negative numeric ``conf`` count toward the mean
+    (layout rows carry ``conf = -1``). The parse is fail-safe: a missing or
+    unreadable file, malformed rows, or a page with no words all return
+    ``None`` (no confidence available), so callers never crash on a bad TSV.
     """
-    confidences: List[Optional[float]] = [None] * max(page_count, 0)
-    sums = [Decimal("0")] * max(page_count, 0)
-    counts = [0] * max(page_count, 0)
+    total = Decimal("0")
+    count = 0
     try:
         with open(tsv_path, encoding="utf-8") as tsv_file:
             reader = csv.DictReader(tsv_file, delimiter="\t")
             for record in reader:
-                raw_page = (record.get("page_num") or "").strip()
-                raw_conf = (record.get("confidence") or "").strip()
-                if not raw_page.isdigit() or not raw_conf:
+                level = (record.get("level") or "").strip()
+                if level != "5":
                     continue
-                page_index = int(raw_page) - 1
-                if not 0 <= page_index < page_count:
+                text = (record.get("text") or "").strip()
+                if not text:
                     continue
+                raw_conf = (record.get("conf") or "").strip()
                 try:
                     confidence = Decimal(raw_conf)
                 except InvalidOperation:
                     continue
-                if not confidence.is_finite():
+                if not confidence.is_finite() or confidence < 0:
                     continue
-                sums[page_index] += confidence
-                counts[page_index] += 1
+                total += confidence
+                count += 1
     except (OSError, csv.Error, UnicodeDecodeError):
-        return [None] * max(page_count, 0)
-    for index in range(page_count):
-        if counts[index] > 0:
-            confidences[index] = float(sums[index] / counts[index])
-    return confidences
+        return None
+    if count > 0:
+        return float(total / Decimal(count))
+    return None
 
 
 def ocr_pdf_pages(raw: bytes) -> Tuple[List[str], List[Optional[float]]]:
     """
-    Run OCRmyPDF over a scanned PDF and return per-page text + confidence.
+    OCR a scanned PDF via Ghostscript + Tesseract; return per-page text + confidence.
 
-    The ``ocrmypdf`` import is lazy so the module stays importable without the
-    dependency (the local dev venv may lack it, and the prod image installs it
-    via pip). The PDF is written to a temporary file and OCR'd with
-    ``skip_text=True`` — pages that already carry a text layer are left
-    untouched, only image-only pages get OCR'd — plus a ``sidecar`` TSV whose
-    per-symbol confidences feed :func:`_parse_ocr_tsv_confidences` for a
-    per-page mean confidence (``None`` when the sidecar is missing or
-    unparseable). The searchable PDF is then read back with
-    :func:`extract_pdf_text`. Any failure (missing ocrmypdf, missing tesseract
-    binary, parse error) degrades to ``([], [])`` — OCR never crashes the
-    upload endpoint.
+    Ghostscript rasterizes each page to a 300 DPI grayscale PNG and the
+    Tesseract CLI recognizes every page in ``txt`` + ``tsv`` mode, yielding
+    both the page text and per-word confidences (0-100) that
+    :func:`_parse_tesseract_tsv_confidence` averages per page (``None`` when
+    the page's TSV is missing/malformed or has no words). Both binaries come
+    from the prod Dockerfile (``ghostscript``, ``tesseract-ocr``); no
+    ocrmypdf is involved. Work happens inside a temporary directory that is
+    cleaned up automatically, and the PDF page count is capped at
+    :data:`MAX_PDF_PAGES`. Any failure (missing binaries, junk bytes,
+    subprocess error/timeout, malformed output) degrades to ``([], [])`` —
+    OCR never crashes the upload endpoint.
     """
-    src_path = ""
-    dst_path = ""
     try:
-        import ocrmypdf
-
-        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as src:
-            src.write(raw)
-            src_path = src.name
-        dst_path = src_path + ".ocr.pdf"
-        tsv_path = dst_path + ".tsv"
-        ocrmypdf.ocr(
-            src_path,
-            dst_path,
-            skip_text=True,
-            language="eng",
-            output_type="pdf",
-            jobs=1,
-            sidecar=tsv_path,
-        )
-        with open(dst_path, "rb") as ocr_file:
-            page_texts = extract_pdf_text(ocr_file.read())
-        confidences = _parse_ocr_tsv_confidences(tsv_path, len(page_texts))
-        return page_texts, confidences
+        with tempfile.TemporaryDirectory(prefix="micro-allocator-ocr-") as workdir:
+            src_path = os.path.join(workdir, "input.pdf")
+            with open(src_path, "wb") as src_file:
+                src_file.write(raw)
+            subprocess.run(
+                [
+                    "gs",
+                    "-q",
+                    "-dSAFER",
+                    "-dBATCH",
+                    "-dNOPAUSE",
+                    "-sDEVICE=pnggray",
+                    f"-r{_OCR_RENDER_DPI}",
+                    # Bound rasterization work on huge PDFs; one extra page
+                    # lets the cap check below reject anything over the limit.
+                    f"-dLastPage={MAX_PDF_PAGES + 1}",
+                    f"-sOutputFile={os.path.join(workdir, 'page-%04d.png')}",
+                    src_path,
+                ],
+                check=True,
+                timeout=_OCR_TIMEOUT_SECONDS,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            pages = sorted(
+                name
+                for name in os.listdir(workdir)
+                if name.startswith("page-") and name.endswith(".png")
+            )
+            if not pages or len(pages) > MAX_PDF_PAGES:
+                return [], []
+            texts: List[str] = []
+            confidences: List[Optional[float]] = []
+            for page_name in pages:
+                image_path = os.path.join(workdir, page_name)
+                output_base = os.path.join(workdir, page_name + ".ocr")
+                subprocess.run(
+                    ["tesseract", image_path, output_base, "-l", "eng", "txt", "tsv"],
+                    check=True,
+                    timeout=_OCR_TIMEOUT_SECONDS,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                with open(
+                    output_base + ".txt", encoding="utf-8", errors="replace"
+                ) as txt_file:
+                    texts.append(txt_file.read().strip())
+                confidences.append(
+                    _parse_tesseract_tsv_confidence(output_base + ".tsv")
+                )
+            return texts, confidences
     except Exception:
         return [], []
-    finally:
-        for path in (src_path, dst_path, dst_path + ".tsv"):
-            if path:
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
 
 
 LOCAL_HOST_MARKERS = (
@@ -240,13 +267,15 @@ def prepare_document_text(
     Return ``(page_texts, source, ocr_confidences)`` for an upload.
 
     ``source`` is one of ``"pdf-text-layer"``, ``"pdf-ocr"`` (scanned PDFs
-    recognized by OCRmyPDF/Tesseract), ``"pdf-no-text-layer"`` or
-    ``"upload-text"``. PDFs are parsed with pypdf; image-only PDFs fall back
-    to OCR (:func:`ocr_pdf_pages`, which degrades to ``([], [])`` on any
-    failure) and carry a per-page mean OCR confidence (``None`` entries when
-    the TSV sidecar is missing/unparseable; ``[]`` for non-OCR sources);
-    text uploads must supply ``provided_text`` (the browser reads files with
-    ``file.text()``, exactly like the CSV importer).
+    recognized by Ghostscript/Tesseract), ``"pdf-no-text-layer"`` or
+    ``"upload-text"``. PDFs are parsed with pypdf and capped at
+    :data:`MAX_PDF_PAGES` pages; image-only PDFs fall back to OCR
+    (:func:`ocr_pdf_pages`, which degrades to ``([], [])`` on any failure)
+    and carry a per-page mean OCR confidence (``None`` entries when OCR
+    returned no confidence for a page — missing/malformed Tesseract TSV;
+    ``[]`` for non-OCR sources); text uploads must supply ``provided_text``
+    (the browser reads files with ``file.text()``, exactly like the CSV
+    importer).
     """
     if len(raw) > MAX_UPLOAD_BYTES:
         raise ValueError(
@@ -258,6 +287,8 @@ def prepare_document_text(
         suffix = filename[dot:].lower()
     if content_type in ALLOWED_PDF_CONTENT_TYPES or suffix == ".pdf":
         page_texts = extract_pdf_text(raw)
+        if len(page_texts) > MAX_PDF_PAGES:
+            raise ValueError(f"PDF exceeds the {MAX_PDF_PAGES}-page limit")
         if not any(page.strip() for page in page_texts):
             # Scanned/image-only PDF: try OCR (fail-safe degrades to []).
             ocr_texts, ocr_confidences = ocr_pdf_pages(raw)
@@ -662,8 +693,13 @@ def _extract_fields(
         "bank_statement": (bank_prompt(), BankStatementFields),
     }
     prompt, schema_model = prompts[kind]
+    settings = get_settings()
     result = ai_extract.extract_structured(
-        prompt, schema_model, context=text[:MAX_TEXT_CHARS]
+        prompt,
+        schema_model,
+        context=text[:MAX_TEXT_CHARS],
+        model=settings.llm_model,
+        timeout=settings.llm_timeout,
     )
     if result.error is not None or result.value is None:
         raise DocumentPreviewError(f"Extraction failed: {result.error}")

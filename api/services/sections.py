@@ -943,14 +943,24 @@ def _monthly_rate_from_annual(annual: Decimal, convention: str) -> Decimal:
     """
     Convert an annual return to its monthly compounding rate.
 
-    ``nominal`` keeps the historic convention (APR / 12, matching the ledger
-    scorecard). ``effective`` converts an effective annual rate to the
-    equivalent monthly rate: ``(1 + r) ** (1/12) − 1``, computed with a
-    fixed-precision decimal pow (quantized back to cents precision like
-    ``money``).
+    ``nominal`` keeps the historic convention: APR / 12, matching the ledger
+    scorecard. ``effective`` converts an effective annual rate to the
+    equivalent monthly rate: ``(1 + r) ** (1/12) - 1``, computed with Decimal
+    power at the active context precision (28 significant digits) and then
+    quantized to 12 decimal places (``Decimal("1.000000000001")``) with
+    ROUND_HALF_UP so compounding stays deterministic.
+
+    ``annual`` must be at least -1 for the effective convention; a smaller
+    value would make ``Decimal.__pow__`` raise ``InvalidOperation`` on a
+    negative base, so it is rejected with a clear ``ValueError`` instead.
     """
     if convention == "effective":
-        root = (Decimal("1") + annual) ** (Decimal("1") / Decimal("12"))
+        base = Decimal("1") + annual
+        if base < ZERO:
+            raise ValueError(
+                "Annual return must be at least -1 for an effective monthly rate"
+            )
+        root = base ** (Decimal("1") / Decimal("12"))
         return (root - Decimal("1")).quantize(
             Decimal("1.000000000001"), rounding=ROUND_HALF_UP
         )

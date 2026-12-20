@@ -86,15 +86,15 @@ Notes:
   PDFs are read client-side as base64 (caps: 10 MB raw, 400,000 characters of
   text). The preview reports its origin in `source` (`pdf-text-layer`,
   `pdf-ocr`, `pdf-no-text-layer` or `upload-text`): scanned PDFs without a text
-  layer are recognized with OCRmyPDF/Tesseract (`--skip-text` keeps existing
-  text pages untouched) and flagged for manual review; if OCR finds nothing,
-  the upload is rejected with a 400. OCR runs additionally write an ocrmypdf
-  TSV sidecar: the preview exposes `ocr_confidence` (the minimum per-page mean
-  word confidence, 0-100, or `null` when the sidecar is missing/unparseable),
-  shows an "OCR confidence {n}%" badge for OCR'd documents, and appends one
-  "Low OCR confidence (page N: X%)" warning per page below 60% (capped at the
-  first 3). The `ocrmypdf` import is lazy and the OCR
-  step fails safe to `([], [])`, so the endpoint never 500s when the OCR binaries are
+  layer are rasterized with Ghostscript at 300 DPI grayscale and OCR'd per page
+  with the Tesseract CLI (`txt` + `tsv` mode) and flagged for manual review; if
+  OCR finds nothing, the upload is rejected with a 400. Tesseract's per-page
+  word confidences feed `ocr_confidence` (the minimum per-page mean, 0-100, or
+  `null` when the document was not OCR'd or OCR returned no confidence), the
+  preview shows an "OCR confidence {n}%" badge for OCR'd documents, and appends
+  one "Low OCR confidence (page N: X%)" warning per page below 60% (capped at
+  the first 3). PDFs over 25 pages are rejected with a 400. The OCR step fails
+  safe to `([], [])`, so the endpoint never 500s when the OCR binaries are
   absent. Bank-statement rows commit with source `"Statement Import"` (the CSV
   importer keeps `"CSV Import"`; `ImportCommitRequest.source` carries the
   label, max 40 chars), and the Incomes/Payments report transaction grids show
@@ -399,10 +399,11 @@ host. The compose services take `IMAGE_NAME` / `IMAGE_TAG`, defaulting to
 `micro-allocator:latest`.
 
 The prod image (`python:3.12-slim`, Debian bookworm) installs
-`tesseract-ocr`, `tesseract-ocr-eng`, `ghostscript` and `qpdf` via apt
-alongside `build-essential`, `cron` and `tzdata`; bookworm ships Tesseract 5,
-and the `ocrmypdf` pip dependency drives those binaries for scanned-PDF OCR
-(Ghostscript is AGPL but is only invoked as an external subprocess).
+`tesseract-ocr`, `tesseract-ocr-eng` and `ghostscript` via apt alongside
+`build-essential`, `cron` and `tzdata`; bookworm ships Tesseract 5, and
+scanned-PDF OCR drives those binaries directly (Ghostscript rasterizes at
+300 DPI grayscale; the Tesseract CLI recognizes each page — Ghostscript is
+AGPL but is only invoked as an external subprocess).
 
 In production the app is exposed through the existing Cloudflare Tunnel at
 `https://money.cascadeplanner.com`, routed to `http://localhost:8000`.

@@ -296,13 +296,23 @@ def _suggest_category(
     description: str,
     bank_category: str,
     amount: Decimal,
+    rules: Optional[Sequence[MerchantRule]] = None,
 ) -> Tuple[Optional[str], Literal["bank", "rule", "fallback"]]:
+    """Suggest a category for a row: bank category, merchant rule, fallback.
+
+    ``rules`` may be a pre-loaded sequence of merchant rules (callers looping
+    over many rows pass one shared list to avoid a per-row query). When
+    ``None``, the rules are loaded from the database here.
+    """
     if bank_category and bank_category in categories:
         return bank_category, "bank"
     lowered = description.lower()
-    rules = [rule for rule in db.scalars(select(MerchantRule)).all() if rule.pattern in lowered]
-    rules.sort(key=lambda rule: (-rule.priority, -len(rule.pattern), rule.id))
-    for rule in rules:
+    loaded_rules: Sequence[MerchantRule] = (
+        list(db.scalars(select(MerchantRule)).all()) if rules is None else rules
+    )
+    matched = [rule for rule in loaded_rules if rule.pattern in lowered]
+    matched.sort(key=lambda rule: (-rule.priority, -len(rule.pattern), rule.id))
+    for rule in matched:
         if rule.category in categories:
             return rule.category, "rule"
     fallback_name = "Other Income" if amount > ZERO else "Other Expenses"
@@ -406,6 +416,9 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
     warnings: List[str] = []
     drafts: List[_PreviewDraft] = []
     hashes: List[str] = []
+    # Load merchant rules once so the per-row suggestion does not re-query
+    # them for every CSV row.
+    rules = list(db.scalars(select(MerchantRule)).all())
 
     for line_number, values in raw_rows:
         errors: List[str] = []
@@ -426,7 +439,7 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
                 else ""
             )
             category, category_source = _suggest_category(
-                db, categories, description, bank_category, amount
+                db, categories, description, bank_category, amount, rules=rules
             )
             row_hash = import_hash(payload.account, day, amount, description)
             hashes.append(row_hash)
