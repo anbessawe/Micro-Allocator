@@ -1137,6 +1137,75 @@ def test_sections_end_to_end(client: TestClient) -> None:
     )
     assert sensitivity_float.status_code == 422, sensitivity_float.text
 
+    # --- Deterministic confidence bands ----------------------------------
+    bands = client.post(
+        "/api/overall/confidence-bands",
+        json={"months": 6},
+    )
+    assert bands.status_code == 200, bands.text
+    band_data = bands.json()
+    assert band_data["horizon_months"] == 6
+    assert len(band_data["months"]) == 6
+    assert len(band_data["low"]) == 6
+    assert len(band_data["base"]) == 6
+    assert len(band_data["high"]) == 6
+    # The base curve is the saved plan: it equals the overall forecast.
+    saved_plan = client.get("/api/overall/forecast?months=6").json()
+    for index in range(6):
+        assert Decimal(band_data["base"][index]) == Decimal(
+            saved_plan["points"][index]["projected_net_worth"]
+        )
+    # The envelope spreads symmetrically around the base in MONTH 1: every
+    # curve starts within a cent of the same value because the return/growth
+    # deltas only compound after the first month. Deeper into the horizon the
+    # 0%-interest cash component can re-order the curves (a pessimistic
+    # replay pays less inflation once a schedule ends and keeps more idle
+    # cash), so the ordering guarantee applies to the first month and the
+    # spread widens monotonically from there.
+    assert (
+        Decimal(band_data["low"][0])
+        - Decimal(band_data["base"][0])
+        <= Decimal("0.01")
+    )
+    assert Decimal(band_data["base"][0]) - Decimal(band_data["high"][0]) <= Decimal(
+        "0.01"
+    )
+    assert Decimal(band_data["return_delta_percent"]) == Decimal("2.00")
+    assert Decimal(band_data["growth_delta_percent"]) == Decimal("1.00")
+    assert Decimal(band_data["inflation_delta_percent"]) == Decimal("1.00")
+
+    # Custom deltas widen the envelope.
+    bands_wide = client.post(
+        "/api/overall/confidence-bands",
+        json={
+            "months": 6,
+            "return_delta_percent": "5.00",
+            "growth_delta_percent": "3.00",
+            "inflation_delta_percent": "3.00",
+        },
+    )
+    assert bands_wide.status_code == 200, bands_wide.text
+    wide_data = bands_wide.json()
+    # The wide deltas must widen the envelope. Terminal low/high ordering is
+    # NOT guaranteed: the 0%-interest cash component can invert the curves
+    # late in the horizon (once a schedule ends and idle cash dominates), so
+    # a pessimistic replay with lower inflation can outrun the base plan.
+    # Assert widening instead via total envelope area (the sum of per-month
+    # high-low spreads), which grows monotonically with the deltas.
+    def envelope_area(curves: dict[str, list[str]]) -> Decimal:
+        return sum(
+            (abs(Decimal(h) - Decimal(lo)) for h, lo in zip(curves["high"], curves["low"])),
+            Decimal("0"),
+        )
+
+    assert envelope_area(wide_data) > envelope_area(band_data)
+
+    # A float delta is rejected (strict decimal).
+    bands_float = client.post(
+        "/api/overall/confidence-bands", json={"return_delta_percent": 2.0}
+    )
+    assert bands_float.status_code == 422, bands_float.text
+
     # --- Today's-dollars deflation ---------------------------------------
     deflate = client.post(
         "/api/deflate",

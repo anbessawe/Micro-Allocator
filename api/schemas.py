@@ -1258,6 +1258,41 @@ class SensitivityResponse(BaseModel):
     entries: List[SensitivityEntry]
 
 
+class ConfidenceBandsRequest(BaseModel):
+    """Deterministic low/base/high envelope for the combined forecast."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    months: Optional[int] = Field(default=None, ge=1, le=120)
+    # Percentage-point shifts applied to the three rate assumptions.
+    return_delta_percent: Decimal = Field(default=Decimal("2.00"))
+    growth_delta_percent: Decimal = Field(default=Decimal("1.00"))
+    inflation_delta_percent: Decimal = Field(default=Decimal("1.00"))
+
+    @field_validator(
+        "return_delta_percent", "growth_delta_percent",
+        "inflation_delta_percent", mode="before",
+    )
+    @classmethod
+    def _validate_deltas(cls, value: object) -> Decimal:
+        return _strict_decimal(value, "delta")
+
+
+class ConfidenceBandsResponse(BaseModel):
+    assumptions: OverallSettings
+    horizon_months: int
+    # Per-month envelopes: low = pessimistic, base = saved plan, high =
+    # optimistic. All three share the same month labels.
+    months: List[str]
+    low: List[Decimal]
+    base: List[Decimal]
+    high: List[Decimal]
+    # The spread actually applied, so the UI can explain the envelope.
+    return_delta_percent: Decimal
+    growth_delta_percent: Decimal
+    inflation_delta_percent: Decimal
+
+
 class DeflateRequest(BaseModel):
     """Deflate a money curve to today's purchasing power."""
 

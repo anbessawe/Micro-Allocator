@@ -13,6 +13,8 @@ from api.config import get_settings
 from api.database import get_db, parse_decimal
 from api.schemas import (
     CategoryBaselineResponse,
+    ConfidenceBandsRequest,
+    ConfidenceBandsResponse,
     DashboardResponse,
     DeflateRequest,
     DeflateResponse,
@@ -225,6 +227,28 @@ def overall_sensitivity(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
     return SensitivityResponse.model_validate(data)
+
+
+@router.post("/overall/confidence-bands", response_model=ConfidenceBandsResponse)
+def overall_confidence_bands(
+    payload: ConfidenceBandsRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> ConfidenceBandsResponse:
+    """
+    Deterministic low/base/high envelope for the combined forecast: the
+    pessimistic curve nudges return/growth/inflation down and the
+    optimistic curve nudges them up, all through the full net-worth chain.
+    """
+    try:
+        data = sections_service.confidence_bands(
+            db, _runtime_config(db), payload
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return ConfidenceBandsResponse.model_validate(data)
 
 
 @router.post("/deflate", response_model=DeflateResponse)

@@ -354,6 +354,22 @@ export interface ScenarioOverlays {
   overlays: ScenarioOverlaySeries[];
 }
 
+/**
+ * Deterministic low/base/high envelope for the combined forecast: each
+ * curve is a full replay of the net-worth chain with the rate assumptions
+ * nudged down (low), saved as-is (base) or up (high).
+ */
+export interface ConfidenceBands {
+  horizon_months: number;
+  months: string[];
+  low: string[];
+  base: string[];
+  high: string[];
+  return_delta_percent: string;
+  growth_delta_percent: string;
+  inflation_delta_percent: string;
+}
+
 export type BaselineMethod = "mean" | "median";
 
 /** Rolling per-category monthly baselines that seed the lever sliders. */

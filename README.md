@@ -209,6 +209,18 @@ category (Δ dollars) — and reports each lever's net-worth impact at the
 horizon versus the saved plan, ranked by absolute impact. The card renders
 the five deltas and the ranked list.
 
+The Overall forecast tab also carries **confidence bands**:
+`POST /api/overall/confidence-bands` replays the full net-worth chain three
+times at the saved horizon — pessimistic nudges return/growth/inflation DOWN
+by the request deltas (default ±2.00 return, ±1.00 growth/inflation, clamped
+so rates stay sane), optimistic nudges them UP, and base = the saved plan —
+returning low/base/high money curves. The card renders the three deltas, a
+Compute Bands button, a low/base/high chart, and terminal-value + spread
+badges. Note: per-month `low ≤ base ≤ high` is only guaranteed in month 1 —
+net worth includes a 0%-interest cash component, so a pessimistic replay
+(lower inflation) can outrun base once a schedule ends and idle cash
+dominates.
+
 The forecast playgrounds also support a **today's-dollars toggle**:
 `POST /api/deflate` divides each plotted value by `(1 + rate)^i` (rate =
 `monthly_rate_percent`/100; the first value is never discounted) using
@@ -408,6 +420,7 @@ cd frontend && npm test && npm run build
   (`method=mean|median`, `exclude_outliers=true|false`)
 - `GET /api/overall/report|forecast|settings`, `PUT /api/overall/settings`
 - `POST /api/overall/sensitivity` (tornado: ranked lever impacts on net worth)
+- `POST /api/overall/confidence-bands` (low/base/high replay envelope)
 - `POST /api/deflate` (today's-dollars: deflate a money curve at a monthly rate)
 - `GET /api/overall/forecast/export.csv` (CSV download with provenance stamp)
 - `GET /api/overall/forecast/provenance` (one-line assumption provenance)

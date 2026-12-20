@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from api.database import money, parse_decimal
 from api.models import AppSetting, LedgerEntry, Transaction
 from api.schemas import (
+    ConfidenceBandsRequest,
     DeflateRequest,
     ForecastScenarioPoint,
     ForecastScenarioSeries,
@@ -2231,4 +2232,132 @@ def scenario_overlays(
         "horizon_months": count,
         "baseline_value": baseline_value,
         "overlays": overlays,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Deterministic confidence bands
+# ---------------------------------------------------------------------------
+
+
+def confidence_bands(
+    db: Session,
+    cfg: Mapping[str, Any],
+    payload: ConfidenceBandsRequest,
+) -> Dict[str, Any]:
+    """
+    Deterministic low/base/high envelope for the combined forecast.
+
+    Not stochastic: the pessimistic curve nudges the expected annual
+    return, income growth and payment inflation DOWN by the request deltas
+    (clamped to their valid ranges) and the optimistic curve nudges them
+    UP; the base curve is the saved plan. All three run through the full
+    net-worth chain, so the envelope includes the surplus sweep when the
+    saved settings enable it.
+    """
+    settings: OverallSettings = get_section_settings(db, "overall")
+    count = payload.months if payload.months is not None else int(settings.forecast_months)
+    if count < 1 or count > 120:
+        raise ValueError("Forecast months must be between 1 and 120")
+
+    investments_settings: InvestmentsSettings = get_section_settings(
+        db, "investments"
+    )
+    incomes_settings: IncomesSettings = get_section_settings(db, "incomes")
+    payments_settings: PaymentsSettings = get_section_settings(db, "payments")
+
+    saved_return = parse_decimal(
+        investments_settings.expected_annual_return,
+        field="expected_annual_return",
+    )
+    saved_growth = parse_decimal(
+        incomes_settings.monthly_growth_percent,
+        field="monthly_growth_percent",
+    )
+    saved_inflation = parse_decimal(
+        payments_settings.monthly_inflation_percent,
+        field="monthly_inflation_percent",
+    )
+
+    def _clamp(value: Decimal, low: Decimal, high: Decimal) -> Decimal:
+        return min(max(value, low), high)
+
+    base = overall_forecast(db, cfg, months=count)
+    low_result = overall_forecast(
+        db,
+        cfg,
+        months=count,
+        overrides={
+            "expected_annual_return": str(
+                _clamp(
+                    saved_return - payload.return_delta_percent / HUNDRED,
+                    ZERO,
+                    Decimal("1"),
+                )
+            ),
+            "monthly_growth_percent": str(
+                _clamp(
+                    saved_growth - payload.growth_delta_percent,
+                    Decimal("-100"),
+                    Decimal("100"),
+                )
+            ),
+            "monthly_inflation_percent": str(
+                _clamp(
+                    saved_inflation - payload.inflation_delta_percent,
+                    Decimal("-100"),
+                    Decimal("100"),
+                )
+            ),
+        },
+    )
+    high_result = overall_forecast(
+        db,
+        cfg,
+        months=count,
+        overrides={
+            "expected_annual_return": str(
+                _clamp(
+                    saved_return + payload.return_delta_percent / HUNDRED,
+                    ZERO,
+                    Decimal("1"),
+                )
+            ),
+            "monthly_growth_percent": str(
+                _clamp(
+                    saved_growth + payload.growth_delta_percent,
+                    Decimal("-100"),
+                    Decimal("100"),
+                )
+            ),
+            "monthly_inflation_percent": str(
+                _clamp(
+                    saved_inflation + payload.inflation_delta_percent,
+                    Decimal("-100"),
+                    Decimal("100"),
+                )
+            ),
+        },
+    )
+
+    points = base["points"]
+    months = [point.month for point in points]
+    return {
+        "assumptions": settings,
+        "horizon_months": count,
+        "months": months,
+        "low": [
+            money(parse_decimal(point.projected_net_worth))
+            for point in low_result["points"]
+        ],
+        "base": [
+            money(parse_decimal(point.projected_net_worth)) for point in points
+        ],
+        "high": [
+            money(parse_decimal(point.projected_net_worth))
+            for point in high_result["points"]
+        ],
+        "return_delta_percent": payload.return_delta_percent,
+        "growth_delta_percent": payload.growth_delta_percent,
+        "inflation_delta_percent": payload.inflation_delta_percent,
     }

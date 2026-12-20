@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ColDef } from "ag-grid-community";
-import { BarChart3, RefreshCw, TrendingUp } from "lucide-react";
+import { BarChart3, RefreshCw, TrendingUp, Waves } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
@@ -11,6 +11,7 @@ import {
 import { StatCard } from "@/components/common/StatCard";
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { Field } from "@/components/forms/Field";
+import { MultiLineChart } from "@/components/charts/MultiLineChart";
 import { DataGrid } from "@/components/grid/DataGrid";
 import { moneyFormatter } from "@/components/grid/renderers";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -26,8 +27,10 @@ import {
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
 import {
+  addMoneyStrings,
   formatMoney,
   formatPercent,
+  formatSignedMoney,
   isDecimalInRange,
   isIntegerInRange,
   isNegativeMoneyString,
@@ -43,6 +46,7 @@ import {
 } from "@/lib/scenarios";
 import { cn } from "@/lib/utils";
 import type {
+  ConfidenceBands,
   ForecastScenarioSeries,
   OverallForecast,
   OverallForecastPoint,
@@ -406,9 +410,155 @@ export function OverallForecastTab() {
           />
 
           <SensitivityCard horizon={data.assumptions.forecast_months} />
+
+          <ConfidenceBandCard horizon={data.assumptions.forecast_months} />
         </>
       )}
     </div>
+  );
+}
+
+/**
+ * Deterministic confidence bands: the saved combined plan (base) plotted
+ * against a pessimistic curve (return/growth/inflation nudged down by the
+ * deltas) and an optimistic curve (nudged up). Explainable envelope — every
+ * point is a full deterministic replay, not a simulation.
+ */
+function ConfidenceBandCard({ horizon }: { horizon: number }) {
+  const [result, setResult] = useState<ConfidenceBands | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const [returnDelta, setReturnDelta] = useState("2.00");
+  const [growthDelta, setGrowthDelta] = useState("1.00");
+  const [inflationDelta, setInflationDelta] = useState("1.00");
+
+  async function run() {
+    setBusy(true);
+    setError(null);
+    try {
+      const bands = await api.post<ConfidenceBands>(
+        "/api/overall/confidence-bands",
+        {
+          months: horizon,
+          return_delta_percent: returnDelta.trim() || "2.00",
+          growth_delta_percent: growthDelta.trim() || "1.00",
+          inflation_delta_percent: inflationDelta.trim() || "1.00",
+        },
+      );
+      setResult(bands);
+    } catch (err) {
+      setError(safeErrorMessage(err));
+      setResult(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const bandSeries = useMemo(() => {
+    if (!result) return [];
+    return [
+      {
+        key: "confidence_low",
+        label: "Pessimistic",
+        values: result.low,
+      },
+      {
+        key: "confidence_base",
+        label: "Saved plan",
+        values: result.base,
+      },
+      {
+        key: "confidence_high",
+        label: "Optimistic",
+        values: result.high,
+      },
+    ];
+  }, [result]);
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Waves className="size-4" />
+          Confidence bands
+        </CardTitle>
+        <CardDescription>
+          Deterministic low/base/high envelope: the pessimistic curve nudges
+          the return, income growth and payment inflation down; the optimistic
+          curve nudges them up. The base curve is the saved plan.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Field label="Return Δ (pt/yr)" htmlFor="bands-return">
+            <Input
+              id="bands-return"
+              inputMode="decimal"
+              value={returnDelta}
+              onChange={(event) => setReturnDelta(event.target.value)}
+              disabled={busy}
+            />
+          </Field>
+          <Field label="Growth Δ (pt/mo)" htmlFor="bands-growth">
+            <Input
+              id="bands-growth"
+              inputMode="decimal"
+              value={growthDelta}
+              onChange={(event) => setGrowthDelta(event.target.value)}
+              disabled={busy}
+            />
+          </Field>
+          <Field label="Inflation Δ (pt/mo)" htmlFor="bands-inflation">
+            <Input
+              id="bands-inflation"
+              inputMode="decimal"
+              value={inflationDelta}
+              onChange={(event) => setInflationDelta(event.target.value)}
+              disabled={busy}
+            />
+          </Field>
+        </div>
+        <Button type="button" onClick={() => void run()} disabled={busy}>
+          {busy ? "Projecting…" : "Compute bands"}
+        </Button>
+        {error ? (
+          <Alert variant="destructive">
+            <AlertTitle>Could not project the envelope</AlertTitle>
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        ) : null}
+        {result ? (
+          <div className="space-y-3">
+            <MultiLineChart
+              series={bandSeries}
+              horizonMonths={result.horizon_months}
+              ariaLabel="Confidence band chart of projected net worth"
+            />
+            <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
+              <Badge variant="outline">
+                Pessimistic {formatMoney(result.low[result.low.length - 1])}
+              </Badge>
+              <Badge variant="outline">
+                Saved plan {formatMoney(result.base[result.base.length - 1])}
+              </Badge>
+              <Badge variant="outline">
+                Optimistic {formatMoney(result.high[result.high.length - 1])}
+              </Badge>
+              <Badge variant="outline">
+                Spread at horizon{" "}
+                {formatSignedMoney(
+                  addMoneyStrings(
+                    result.high[result.high.length - 1],
+                    "-" + result.low[result.low.length - 1],
+                  ),
+                )}
+              </Badge>
+            </div>
+          </div>
+        ) : null}
+      </CardContent>
+    </Card>
   );
 }
 
