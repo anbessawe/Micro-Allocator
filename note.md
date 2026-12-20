@@ -1,6 +1,6 @@
 # Handoff Note — micro-allocator
 
-**Snapshot:** 2026-12-20 · code HEAD = audit fixes `8b9aac0` (audit fixes + cleanup over §8 polish `13ebf9a`); §8 track COMPLETE: CSV importer, W-2/mortgage/bank/1099 extraction, Tax section, bank-PDF placement + preview status column, mortgage schedule seed, OCR + confidence + local-LLM guard, Statement Import source label; prod DB at `0007_tax_documents_form_type`; repo head migration is `0008_import_batches`; **§11 = the qwen4 feature & improvement backlog (§11.1–11.9 SHIPPED and committed as `0eff160` on top of `4db8087`; §11.10 skipped)**
+**Snapshot:** 2026-12-20 · code HEAD = `e79e0d1` (§12.1 frontend; §11 track COMPLETE at `0eff160`, §8 audit at `8b9aac0`); **§12 bank-category mapping (§12.1) SHIPPED in two commits — backend `e4c2aaa`, frontend `e79e0d1` — and the §12.2 Imports hub is in progress (backend prep slice running)**; §11.1–§11.9 shipped as `0eff160`, §11.10 skipped; prod DB at `0007_tax_documents_form_type`; repo head migration is `0008_import_batches` (§12.1 needs no migration — aliases live in `kv_state`); **nothing since `6c98ff8` is pushed**
 **For:** whoever picks up next (another agent or qwen4), especially if the previous model's free quota runs out.
 Read this file top-to-bottom before editing anything, then read `AGENTS.md`, `.opencode/rules/*.md`, and `README.md`.
 
@@ -19,7 +19,17 @@ Read this file top-to-bottom before editing anything, then read `AGENTS.md`, `.o
 - **Just shipped (live in prod):** Forecast Phase A #3 — **surplus sweep**. `OverallSettings.sweep_surplus` (persisted settings JSON, default `false`); `investment_forecast` accepts `sweep_amounts` (per-month non-negative income−payments surplus invested at the expected return; `swept_surplus` per point, `swept_surplus_total` on responses); overall forecast/scenario exclude the swept total from cash and the cash side of net worth (no double count) and honour the switch on the what-if curve; settings `Switch` + swept-total stat card + Investments grid column. Prod #2 verified: CI green, deployed, bundle `index-BEXQmoFC.js`, DB at `0004_schedule_cadence`.
 - **Just coded (committed `f59b99e`…`bc83025`):** Forecast Phase A #4 — **consistent baseline basis** (committed `f59b99e`, CI green), Phase A #5 — **investment return/tax fidelity** (committed `d60a26f`, CI green), Phase B #6 — **goal solver** (committed `c5713c2`, CI green), Phase B #7 — **sensitivity ranking** (committed `3e10090`, CI green), Phase B #8 — **today's-dollars toggle** (committed `0b35e14`, CI green), Phase B #12 — **forecast export/provenance** (committed `f4534e4`, CI green), Phase C #10 — **saved-scenario overlays** (committed `72f26c8`, CI green), Phase C #11 — **confidence bands** (committed `bc83025`, CI green), and Phase C #9 — **forecast-vs-actual calibration**: `forecast_snapshots` table (migration `0005_calibration_snapshots`) + capture on settings save and the daily runner cycle + `GET /api/calibration` / `POST /api/calibration/capture` / `GET /api/calibration/snapshots` + the CalibrationCard in the Overall forecast tab. 90 backend tests, 124 frontend tests green. **The full 12-item forecast roadmap (#1–#12) is now complete.**
 - **Earlier (live in prod):** Forecast Phase A #1 — **schedule cadence & one-offs** (`recurring_entries.cadence`, migration `0004_schedule_cadence`, occurrence math in `api/services/sections.py::_occurrence_offsets`, cadence selects in all four editors, legacy scenarios default to `monthly`). CSV bank importer — `/api/imports` preview/commit + `merchant_rules` CRUD, migration `0003_bank_imports`, multiset dedupe via `transactions.import_hash`, `BankImportCard` + `MerchantRulesCard` in Incomes/Payments Settings (design in `specs/csv_bank_import_design.md`, contract in §5.4). Investments Tax Center, robust category baselines (mean/median + outlier exclusion), named forecast scenarios with URL restore and save-diff confirmation.
-- **Next work:** §11.1–§11.9 are **shipped** — see §11.1a/§11.2a/§11.3a/§11.4a/§11.5a/§11.6a/§11.7a/§11.8a/§11.9a below; §8 is COMPLETE and the audit pass is committed/pushed. **§11.6–§11.9 shipped per the approved specs (`specs/tax_hub_spec.md`, `specs/alerts_spec.md`, `specs/budget_targets_spec.md`, `specs/mortgage_planner_spec.md`) and committed as `0eff160` (§11.1–§11.9, 63 files) — the §11 backlog is COMPLETE except §11.10 (skipped for now).** **Skipped for now per user (2026-12-20): OCR degradation path / vision-LLM fallback, bulk import workflows, multi-user/household, PWA/mobile polish — see §11.10.**
+- **Next work:** §12.1 (bank-category mapping) is **shipped** — see §12.1a below. §12.2 (Imports hub) is **in progress**: the backend prep slice (document account-label fallback, credit-card prompt guidance) is running; the frontend hub slices follow. §11.1–§11.9 are shipped — see §11.1a/…/§11.9a; §8 is COMPLETE and the audit pass is committed/pushed; **skipped for now per user (2026-12-20): OCR degradation path / vision-LLM fallback, bulk import workflows, multi-user/household, PWA/mobile polish — see §11.10.**
+
+### 12.1a §12.1 shipped — implementation record (bank-category mapping)
+
+- **Spec:** `specs/bank_category_mapping_spec.md` (lead-approved 2026-12-20). Why: a CSV's bank-provided category is used only on an **exact** name match, so Capital One's labels (`Dining`, `Merchandise`, `Payment/Credit`, …) fell through to `Other Expenses`/`Other Income` and whole statements landed in one bucket. New policy: take the bank's category, map it to the closest existing app category when one is close, otherwise **propose creating** a category named after the label.
+- **Backend (`e4c2aaa`):** `api/services/imports.py` — pure `normalize_category_label` / `squash_label` / `category_alias_key`; the KVState `bank_category_aliases` store (`ALIASES_KEY`, `list_category_aliases` / `get_category_aliases` / `set_category_alias` / `delete_category_alias`, fail-safe reads on malformed JSON); sign-aware `resolve_bank_category(bank_category, categories, aliases, row_is_income)` (step 1 alias → 1b ignore incompatible/dangling alias → 2 normalized equality `bank` / squashed equality `mapped` → 3 sign-compatible token-subset close match, fewest extra tokens then alphabetical → 5 propose a **new** category, whitespace-collapsed, 80-char cap); `_suggest_category` extended with `aliases` (step 4 merchant rule stays between close-match and the new proposal; an empty bank label keeps the old rule→fallback behaviour); `preview_import` sets `bank_category` per row, loads aliases once per preview, counts `new_category_rows` and appends the warning. `api/services/tracker.py` — `CategoryConflictError` + `create_category` (trim/collapse-whitespace/lowercase duplicate check). Routes: `POST /api/tracker/categories` (201/400/409), `GET`/`POST /api/imports/aliases` + `DELETE /api/imports/aliases/{key}` (404). Schemas: `category_source` gains `mapped`/`new`, `ImportPreviewRow.bank_category`, `ImportPreviewResponse.new_category_rows`, `CategoryCreate`, `BankCategoryAlias(Create)`, `ImportAliasesResponse`. **No migration** (kv_state).
+- **Frontend (`e79e0d1`):** `types.ts` extended; `lib/imports.ts` — `buildCommitRows` skips unresolved `new` rows unless overridden, `newCategoryRows`, `newCategoryGroups` (name asc, income-first), 4-state `rowStatus` + label/variant helpers, shared `categoryNameKey`/`categoryNameExists` mirroring the server's duplicate rule, `importSummary.newCategories`; new `components/imports/CategoryMappingPanel.tsx` (per-group blocks: heading + ≤3 examples, **Create category** disabled with a hint on an existing name, sign-filtered **Map to existing…** Select + separate **Map** button, per-row overrides, plus the moved "Needs review" fallback section) and `components/imports/BankCategoryAliasesCard.tsx` (persisted mappings, per-row Delete, loading/empty/error, `reloadNonce`); `BankImportCard` renders the panel, create/map handlers re-preview, `New category: {n}` badge, decision-needed info line; both Settings tabs render the aliases card under the CSV importer.
+- **Tests:** +14 backend (`tests/test_api_imports.py`, `tests/test_api_tracker.py` — normalization units, exact/close/sign-aware resolution, rule-beats-new, alias round trip + incompatible + dangling alias, `new_category_rows` + warning text, category-create 201/400/409, commit 400-then-create-then-`bank`-then-commit, alias route auth/400/404) and +30 frontend (`lib/imports.test.ts` +6 describes, new `CategoryMappingPanel.test.tsx` 14 tests, new `BankCategoryAliasesCard.test.tsx` 6 tests).
+- **Verification:** **228 backend / 239 frontend (20 files)**, tsc clean, build green (entry 52 kB). No migration; head stays `0008_import_batches`.
+- **Deviations (all accepted):** squashed equality returns `mapped` (the spec's own dry-run table); `create_category` commits like every other mutator (flush-only would vanish); a blank alias side is a 400 (Pydantic strips after `min_length`); the panel needs an explicit **Map** button next to the Select because `onMapAlias(bankCategory, category)` takes the row's raw label; two batch-test fixtures renamed (`Groceries`/`Dining Out` → `Food & Dining`) because those unmapped labels now propose `new` and the batch helper posts the preview category.
+- **Gotchas found while building:** (1) every mapping candidate must be **sign-compatible** — `commit_import` 400s on a payment category with a positive amount, so Capital One's `Other` splits by sign (`Other Expenses` / `Other Income`) and a sign-blind token match would fail the commit; (2) `categorySourceLabel`/badge maps belong in `lib/imports.ts`, not the component, so the hub reuses them; (3) jsdom Radix Select interactions need `fireEvent.click(trigger)` then `fireEvent.click(itemText)`, and `getAllByText` where row text splits across nodes; (4) `vi.mocked(api.x).mockReset()` in `beforeEach` wipes the mock-factory impls — prefer per-test `mockResolvedValue`, and StrictMode double-mounts inflate `api.get` call counts (assert `>=`).
 
 ### 11.1a §11.1 shipped — implementation record
 
@@ -123,13 +133,13 @@ From `AGENTS.md`, `README.md`, `.opencode/rules/*.md`:
 
 ## 2. Verification commands (what "green" means)
 
-As of `946e45e` (updated after the CSV importer slice):
+As of `e79e0d1` (§12.1 shipped):
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Backend tests | `python -m pytest tests/ -q` | **214 passed** |
+| Backend tests | `python -m pytest tests/ -q` | **228 passed** |
 | Frontend typecheck | `cd frontend && npx tsc --noEmit` | clean |
-| Frontend tests | `cd frontend && npx vitest run` | **209 passed**, 18 files |
+| Frontend tests | `cd frontend && npx vitest run` | **239 passed**, 20 files |
 | Frontend prod build | `cd frontend && npm run build` | ok (Vite warns on >500 kB chunk; expected) |
 
 Notes:
@@ -177,7 +187,7 @@ Notes:
 - `api/services/tax.py` — tax aggregation (`investments_tax`) + `tax_summary_csv`.
 - `api/services/scenarios.py` — named-scenario list/get/create/update/delete; `MAX_SCENARIOS_PER_SECTION = 25` (raises `ScenarioLimitError` → 400); duplicate name per section (case-insensitive) raises `ScenarioConflictError` → 409. Payload/name validation lives in `api/schemas.py`: `SCENARIO_NAME_MAX_LENGTH = 80`, `SCENARIO_PAYLOAD_MAX_BYTES = 8192`, `_validate_scenario_name`, `_validate_scenario_payload`, `_reject_json_floats`.
 - `api/services/ledger.py`, `api/services/tracker.py`.
-- `api/services/imports.py` — CSV bank import parser + commit/dedupe (`preview_import`, `commit_import`, `import_hash`) and merchant rule CRUD; router `api/routers/imports.py` mounted at `/api/imports`. Design: `specs/csv_bank_import_design.md`.
+- `api/services/imports.py` — CSV bank import parser + commit/dedupe (`preview_import`, `commit_import`, `import_hash`), merchant rule CRUD, and the §12.1 bank-category resolution (`normalize_category_label` / `squash_label` / `category_alias_key`, `resolve_bank_category`, the kv_state `bank_category_aliases` store `list/get/set/delete_category_alias`); router `api/routers/imports.py` mounted at `/api/imports` (also `GET/POST /api/imports/aliases`, `DELETE /api/imports/aliases/{key}`). Design: `specs/csv_bank_import_design.md`; §12.1: `specs/bank_category_mapping_spec.md`.
 - `api/services/documents.py` — §8.2 document pipeline: preview/commit (`preview_document`, `commit_document`), PDF text triage (`extract_pdf_text`), Ghostscript+Tesseract OCR (`ocr_pdf_pages`, `_parse_tesseract_tsv_confidence`, `MAX_PDF_PAGES = 25`), LLM extraction bridge (`_extract_fields`), deterministic coercion/warnings (`_coerce_*`, `*_warnings`), bank bridge (`_bank_bridge_csv`, `_commit_bank`), tax upserts, mortgage commit + `mortgage_schedule_suggestion`; router `api/routers/documents.py` mounted at `/api/documents`.
 - `ai/extract.py` — OpenAI-compatible LLM structured extraction (`extract_structured(prompt, schema_model, context=..., model=..., timeout=...)`, stdlib `urllib`, `NUM_CTX = 8192`, `MAX_CONTEXT_CHARS = 24_000`, temperature 0.0, fail-safe error result). Never imported by `core/`.
 - `api/migrations.py` — runs Alembic upgrade at startup (stamps legacy DBs at `0001_baseline`).
@@ -187,8 +197,8 @@ Notes:
 ### Frontend (`frontend/src/`)
 - `App.tsx` routes; `pages/InvestmentsPage.tsx` (+ `pages/investments/{InvestmentsReportTab,InvestmentsForecastTab,InvestmentsSettingsTab}.tsx`); same per-tab split for `incomes/`, `payments/`, `overall/`. Tax lives in `pages/TaxPage.tsx` + `pages/tax/TaxTab.tsx` (its own section at `/tax`).
 - `components/charts/ForecastPlaygroundCard.tsx` — the unified playground: category sliders (seeded from baselines with Mean/Median + outlier toggle), `globalLevers`, `extraControls`, `overlays`, `scenarios`, `onSave`/`saveBusy`/`isDirty`/`onResetAll`, one `MultiLineChart` + `TimelineSlider`, collapsed table.
-- `components/imports/{BankImportCard,DocumentUploadCard}.tsx` — CSV importer + merchant rules card; `DocumentUploadCard.tsx` exports `DocumentUploadCard`, `TaxDocumentsHistoryCard`, `MortgageSummaryCard`.
-- `lib/documents.ts` — document display helpers (`fileToBase64`, `kindLabel`, `w2FieldRows`, `tax1099FieldRows`, `mortgageFieldRows`, `mortgageSummaryRows`, `bankRows`, `describeCommit`, `totalWithholding`) + `lib/imports.ts` CSV helpers.
+- `components/imports/BankImportCard.tsx` — CSV importer (preview → grid → `CategoryMappingPanel` → commit; internal `MerchantRulesCard`; optional `onImported` / `onAliasChanged` callbacks). `components/imports/DocumentUploadCard.tsx` exports `DocumentUploadCard`, `TaxDocumentsHistoryCard`, `MortgageSummaryCard`. `components/imports/CategoryMappingPanel.tsx` — the §12.1 new-bank-category + needs-review resolution UI (reusable; the §12.2 hub reuses it). `components/imports/BankCategoryAliasesCard.tsx` — persisted bank-label → category mappings with per-row delete (`reloadNonce` refresh).
+- `lib/documents.ts` — document display helpers (`fileToBase64`, `kindLabel`, `w2FieldRows`, `tax1099FieldRows`, `mortgageFieldRows`, `mortgageSummaryRows`, `bankRows`, `describeCommit`, `totalWithholding`, `editableKeysFor`, `editableFieldsFor`, `commitFieldsFor`, `maskTin`) + `lib/imports.ts` CSV helpers (`buildCommitRows`, `fallbackRows`, `invalidRows`, `newCategoryRows`, `newCategoryGroups`, `rowStatus`, `categorySourceLabel`, `categorySourceBadgeVariant`, `rowStatusBadgeVariant`, `rowStatusLabel`, `categoryNameKey`, `categoryNameExists`, `importSummary`, the batch-revert copy helpers) + `lib/imports.test.ts`.
 - `components/charts/MultiLineChart.tsx` — generic SVG multi-line chart (converts decimal strings to JS Number for geometry/display only, never for money math).
 - `components/scenarios/ScenarioBar.tsx` — Saved scenarios save/apply/delete UI.
 - `components/recurring/{RecurringSchedulesCard,ScenarioScheduleEditor}.tsx` — saved + what-if schedule editors.
@@ -265,13 +275,21 @@ Notes:
   multiset-based: a row is skipped when its occurrence index within the request
   is below the number of already-imported rows with the same hash, so identical
   same-day charges still import once and re-uploading a file skips all of them.
-- Category suggestion order: bank category (if it exists) → matching rule
-  (priority desc, then longest pattern) → `Other Income`/`Other Expenses`
-  fallback by sign (shown for review in the UI).
+- Category suggestion order (§12.1): bank label via alias → normalized/squashed
+  exact match → sign-compatible token-subset close match → merchant rule
+  (priority desc, then longest pattern) → **propose a new category** named after
+  the bank label (`category_source == "new"`, needs a create/map/override
+  decision before commit) → `Other Income`/`Other Expenses` sign fallback
+  (rows with no bank category). Aliases persist in `kv_state` under
+  `bank_category_aliases`; `POST /api/tracker/categories` creates a category
+  (409 on a trimmed/collapsed/lowercased duplicate). See §12.1a.
 - Frontend: `components/imports/BankImportCard.tsx` (upload CSV → preview →
-  summary/warnings → grid → fallback-category review selects → invalid rows →
-  commit; includes merchant-rule management; optional `onImported` callback)
-  wired into Incomes Settings and Payments Settings; pure helpers in
+  summary/warnings → grid → `CategoryMappingPanel` (new bank categories +
+  needs-review selects) → invalid rows → commit; includes merchant-rule
+  management; optional `onImported` / `onAliasChanged` callbacks) wired into
+  Incomes Settings and Payments Settings, with
+  `components/imports/BankCategoryAliasesCard.tsx` (persisted bank-label
+  mappings, per-row delete) under it; pure helpers in
   `lib/imports.ts` + `lib/imports.test.ts`. Import history:
   `components/imports/ImportHistoryCard.tsx` (batch table with two-step-confirm
   Revert, reverted badge, loading/empty/error states) rendered under the import
@@ -514,6 +532,16 @@ cd frontend && npx tsc --noEmit && npx vitest run && npm run build
 | 11.8 | Per-category budget targets | M | no (settings JSON) | ✅ shipped (191 backend / 197 frontend tests green; see §11.8a; spec `specs/budget_targets_spec.md`) |
 | 11.9 | Mortgage / debt payoff planner | M–L | no | ✅ shipped (214 backend / 209 frontend tests green; see §11.9a; spec `specs/mortgage_planner_spec.md`) |
 | 11.10 | Longer-term list (see bottom) | L | — | ☐ not started |
+
+### 12.0a §12 slice index (the bank-category + Imports-hub track)
+
+| # | Slice | Effort | Schema? | Status |
+| --- | --- | --- | --- | --- |
+| 12.1 | Bank-category resolution: map, or suggest creating | M | no (kv_state aliases) | ✅ shipped (228 backend / 239 frontend tests green; backend `e4c2aaa`, frontend `e79e0d1`; see §12.1a; spec `specs/bank_category_mapping_spec.md`) |
+| 12.2 | Imports hub: folder-scan inbox (`/imports/inbox\|history\|rules`) | L | no | ☐ in progress — backend prep slice (document account-label fallback + credit-card prompt guidance) running; frontend hub slices follow. Spec `specs/imports_hub_spec.md` |
+| 12.3 | Server watched folder (`./imports` volume + watcher) | M | no | ☐ deferred — browsers cannot watch a folder, so scans stay explicit |
+| 12.4 | Combined multi-account statement splitting (Navy Federal PDFs) | M | maybe | ☐ deferred (spec "Deferred") |
+| 12.5 | Credit-card sign auto-correction (BOA Visa statements) | S–M | no | ☐ deferred (spec "Deferred") |
 
 ---
 
