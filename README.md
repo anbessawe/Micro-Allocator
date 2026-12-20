@@ -16,6 +16,14 @@ workspace delivered as a React + FastAPI + PostgreSQL web application. The
 deterministic `core/` engine and CLI runner remain available for automated
 ledger operations and tests.
 
+**Imports** (§12.2) is the single upload entry point: select a folder (or
+drop files/folders) and every importable statement inside it is queued,
+previewed and committed explicitly from the **Imports → Inbox**
+review queue. The per-section upload cards (CSV importer, bank statement /
+mortgage / W-2 / 1099 document uploads, import history, merchant rules) were
+removed from Incomes/Payments Settings — the domain cards stay where they
+are.
+
 ## Goals
 
 1. **Make the numbers explainable.** Every summary figure has a clear formula
@@ -37,9 +45,10 @@ ledger operations and tests.
 
 ## Information architecture
 
-Primary navigation order: **Overall → Investments → Incomes → Payments → Tax**.
-Each section has URL-addressable tabs (Investments/Incomes/Payments carry
-report/forecast/settings; Tax is a read-only report section):
+Primary navigation order: **Overall → Investments → Incomes → Payments →
+Tax → Imports**. Each section has URL-addressable tabs (Investments/
+Incomes/Payments carry report/forecast/settings; Tax is a read-only report
+section; Imports carries inbox/history/rules):
 
 | Section | Routes | Tabs |
 | --- | --- | --- |
@@ -48,6 +57,7 @@ report/forecast/settings; Tax is a read-only report section):
 | Incomes | `/incomes/report`, `/incomes/forecast`, `/incomes/settings` | Income summary and transactions, income projection, assumptions |
 | Payments | `/payments/report`, `/payments/forecast`, `/payments/settings` | Outflow summary and transactions, payment projection, assumptions |
 | Tax | `/tax/report` | Tax center: realized gains, estimated tax, wash-sale locks, W-2/1099 withholding records, CSV export |
+| Imports | `/imports/inbox`, `/imports/history`, `/imports/rules` | Folder-scan review queue, import history + undo, merchant rules |
 
 Notes:
 
@@ -59,35 +69,47 @@ Notes:
 - Child support and mortgage are **Payments** categories, not separate sections
   or sub-tabs. Child support retains a structured record (payer, recipient, case
   number) and is listed with payment records.
-- **CSV bank import** lives in Incomes → Settings and Payments → Settings:
-  upload a statement CSV → preview parsed rows with suggested categories,
-  duplicate flags and parse errors → commit the approved rows. Headers are
+- **Imports hub (§12.2)** — the Inbox tab is the only upload entry point:
+  select a folder (browser folder selection or drag-and-drop; up to 40 files
+  per scan, `.pdf`/`.txt` → document pipeline, `.csv` → CSV pipeline, other
+  extensions skipped, hidden/AppleDouble/system files ignored) and every
+  importable file is queued and previewed **sequentially** — the queue is
+  browser state, nothing auto-commits. Documents auto-preview on scan (kind
+  sniffed server-side, overridable per item); CSVs wait for an explicit
+  account label (it feeds the dedupe fingerprint) + Preview. **Commit all
+  clean** commits only unflagged items; flagged items keep their manual
+  Commit after review. Re-scanning the folder merges by
+  `path|size|lastModified` (existing items untouched). The history tab lists
+  every import batch (revert) and every document audit row; the rules tab
+  owns the merchant rules.
+- **CSV bank import** (the hub's CSV pipeline): upload a statement CSV →
+  preview parsed rows with suggested categories, duplicate flags and parse
+  errors → commit the approved rows. Headers are
   auto-detected (`date`, `description`, `amount` or `debit`/`credit`, optional
   `category`; US month-first dates); amounts accept `$`, thousands separators
-  and parentheses for negatives. Suggested categories use the bank's category
-  first, then `merchant_rules` (higher priority, then longest pattern), then the
-  `Other Income` / `Other Expenses` fallback for review. Re-uploaded rows are
+  and parentheses for negatives. Suggested categories resolve through the §12.1
+  bank-category chain — bank label alias, exact/squashed name match,
+  sign-compatible close match, then `merchant_rules` (higher priority, then
+  longest pattern), then a proposed-new category, then the `Other Income` /
+  `Other Expenses` fallback for review. Re-uploaded rows are
   skipped using `transactions.import_hash` (account + date + amount +
   description), comparing occurrences so genuinely identical same-day rows are
   preserved.
-- **Import history + undo** sits under both import cards in Incomes/Payments
-  → Settings: every committed CSV/statement import is one `ImportBatch`
+- **Import history + undo** (Imports → History): every committed CSV/statement
+  import is one `ImportBatch`
   (migration `0008_import_batches`) and can be reverted — the batch's tracker
   transactions are deleted and the file can be re-imported cleanly (the
   dedupe hash multiset no longer blocks it). Reverted batches show a badge
-  and no action.
-- **§8.2 document extraction** lives in Incomes → Settings (bank-statement PDF
-  upload card, then W-2 and 1099-INT/DIV upload cards + the tax-document
-  import-history card) and Payments →
-  Settings (bank-statement PDF upload card above the latest-mortgage-statement
-  summary card and the mortgage-statement upload card). The bank-statement PDF
-  card feeds the same preview→commit flow as the CSV importer (LLM rows →
+  and no action. The same tab lists every committed document (all kinds) with
+  a per-row delete of the audit entry only.
+- **§8.2 document extraction** (the hub's document pipeline) feeds the same
+  preview→commit flow as the CSV importer (LLM rows →
   bridge CSV → dedupe by import hash) and previews its extracted transactions
   in an AG Grid (date/description/amount) with a **Status** column: the
   preview response carries a `rows_status` list (per-row `duplicate` flag +
   `errors`) aligned 1:1 with `fields.rows`, computed by the same imports
   bridge the commit uses (degrades to empty status when the bridge output
-  does not align). Both upload cards
+  does not align). Document queue items
   follow the CSV importer's preview → warnings/duplicate badge → commit flow;
   PDFs are read client-side as base64 (caps: 10 MB raw, 400,000 characters of
   text). The preview reports its origin in `source` (`pdf-text-layer`,
@@ -350,11 +372,11 @@ verdict alert and a Capture now button.
 - Imported bank CSV credits land as ordinary positive transactions (source
   `CSV Import`); card/statement rows do not bypass the income/payment sign
   rules of their chosen category.
-- **W-2 uploads** (Incomes Settings) extract employer, EIN, tax year, state
+- **W-2 uploads** (Imports → Inbox) extract employer, EIN, tax year, state
   and the money boxes into `tax_documents` (upserted per tax year + issuer +
   form type); they are listed read-only in the Tax section under "Employment
   income & withholding" with a Box 2 + Box 17 total-withholding column.
-- **1099-INT / 1099-DIV uploads** (Incomes Settings) extract the payer, TIN,
+- **1099-INT / 1099-DIV uploads** (Imports → Inbox) extract the payer, TIN,
   tax year and interest/dividend/withheld money into the same `tax_documents`
   store (flagged by `form_type`; INT interest maps to the Box 1 column, DIV
   ordinary/qualified dividends to the Box 1/Box 3 columns, withheld tax to
@@ -379,7 +401,8 @@ verdict alert and a Capture now button.
 - Imported bank CSV debits land as ordinary negative transactions (source
   `CSV Import`) and are categorized with the same rules as income imports;
   `Child Support` rows are auto-flagged.
-- **Mortgage statements** (Payments Settings) extract the lender, payment
+- **Mortgage statements** (Imports → Inbox; the summary card stays in
+  Payments → Settings) extract the lender, payment
   split, remaining balance and rate into `mortgage_statements`; the newest
   statement's summary card shows the split and audit row with delete.
 - **Recurring detection** (Payments Settings): the payment half of
@@ -592,8 +615,8 @@ cd frontend && npm test && npm run build
   (never ledger rows), stamps `reverted_at` and returns
   `{batch_id, reverted}`; 404 on an unknown batch, 400 when already reverted.
   After a revert the same file re-imports cleanly because the dedupe hash
-  multiset no longer blocks it. The Incomes/Payments Settings "Import
-  history" card lists batches with a two-step-confirm Revert action.
+  multiset no longer blocks it. The Imports → History tab lists batches
+  with a two-step-confirm Revert action.
 - `GET|POST /api/imports/rules`, `PUT|DELETE /api/imports/rules/{id}` —
   merchant pattern → category rules (case-insensitive, priority-ordered).
 - `POST /api/documents/preview`, `POST /api/documents/commit` — §8.2 document
@@ -605,7 +628,7 @@ cd frontend && npm test && npm run build
   also accepts an optional `fields` object (§11.5a): the user-edited fields
   from the preview — when provided the LLM extraction is skipped and the
   values go through the same coerce/warnings chain (missing keys or bad
-  values → 422). The upload cards render the preview fields as an editable
+  values → 422). The queue items render the preview fields as an editable
   form; TIN/EIN rows are masked with a reveal toggle.
 - `GET /api/documents`, `DELETE /api/documents/{id}` — document-upload audit
   history (newest first) and per-row delete.
