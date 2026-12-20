@@ -1,0 +1,236 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  bankRows,
+  describeCommit,
+  fileToBase64,
+  kindLabel,
+  mortgageFieldRows,
+  totalWithholding,
+  w2FieldRows,
+} from "./documents";
+import type { DocumentCommitResult } from "@/types";
+
+const W2_FIELDS: Record<string, unknown> = {
+  employer: "ACME ROBOTICS INC",
+  ein: "12-3456789",
+  tax_year: 2025,
+  state: "GA",
+  box1_wages: "85000.00",
+  box2_federal_withheld: "12000.00",
+  box3_ss_wages: "85000.00",
+  box4_ss_tax: "5270.00",
+  box5_medicare_wages: "85000.00",
+  box6_medicare_tax: "1232.50",
+  box16_state_wages: "85000.00",
+  box17_state_tax: "3400.00",
+};
+
+const MORTGAGE_FIELDS: Record<string, unknown> = {
+  lender: "PIEDMONT MORTGAGE",
+  loan_number: "PM-99001",
+  statement_date: "2026-11-01",
+  due_day: 1,
+  total_payment: "1850.00",
+  principal: "900.00",
+  interest: "650.00",
+  escrow: "300.00",
+  remaining_balance: "240000.00",
+  interest_rate_percent: "6.5000",
+};
+
+describe("kindLabel", () => {
+  it.each([
+    ["w2", "W-2"],
+    ["mortgage", "Mortgage statement"],
+    ["bank_statement", "Bank statement"],
+  ] as const)("maps %s to %s", (kind, expected) => {
+    expect(kindLabel(kind)).toBe(expected);
+  });
+});
+
+describe("w2FieldRows", () => {
+  it("renders every box from a full W-2 payload", () => {
+    const rows = w2FieldRows(W2_FIELDS);
+    expect(rows).toContainEqual({ label: "Employer", value: "ACME ROBOTICS INC" });
+    expect(rows).toContainEqual({ label: "EIN", value: "12-3456789" });
+    expect(rows).toContainEqual({ label: "Tax year", value: "2025" });
+    expect(rows).toContainEqual({ label: "State", value: "GA" });
+    expect(rows).toContainEqual({ label: "Box 1 Wages", value: "$85,000.00" });
+    expect(rows).toContainEqual({
+      label: "Box 2 Federal withheld",
+      value: "$12,000.00",
+    });
+    expect(rows).toContainEqual({ label: "Box 16 State wages", value: "$85,000.00" });
+    expect(rows).toContainEqual({ label: "State tax (Box 17)", value: "$3,400.00" });
+  });
+
+  it("shows em-dashes for null/absent boxes and omits state tax entirely", () => {
+    const rows = w2FieldRows({
+      employer: "ACME ROBOTICS INC",
+      ein: "",
+      tax_year: 2024,
+      state: "",
+      box1_wages: "1000.00",
+      box2_federal_withheld: null,
+      box3_ss_wages: null,
+      box4_ss_tax: null,
+      box5_medicare_wages: null,
+      box6_medicare_tax: null,
+      box16_state_wages: null,
+      box17_state_tax: null,
+    });
+    expect(rows).toContainEqual({ label: "EIN", value: "—" });
+    expect(rows).toContainEqual({ label: "State", value: "—" });
+    expect(rows).toContainEqual({ label: "Box 1 Wages", value: "$1,000.00" });
+    expect(rows).toContainEqual({ label: "Box 2 Federal withheld", value: "—" });
+    expect(rows.some((row) => row.label === "State tax (Box 17)")).toBe(false);
+  });
+
+  it("survives an empty fields object without throwing", () => {
+    const rows = w2FieldRows({});
+    expect(rows).toContainEqual({ label: "Employer", value: "—" });
+    expect(rows).toContainEqual({ label: "Tax year", value: "—" });
+    expect(rows).toContainEqual({ label: "Box 1 Wages", value: "—" });
+  });
+});
+
+describe("mortgageFieldRows", () => {
+  it("renders the full mortgage statement split", () => {
+    const rows = mortgageFieldRows(MORTGAGE_FIELDS);
+    expect(rows).toContainEqual({ label: "Lender", value: "PIEDMONT MORTGAGE" });
+    expect(rows).toContainEqual({ label: "Loan number", value: "PM-99001" });
+    // Bare ISO dates are pinned to local midnight, so the display never
+    // shifts a day off from the timezone.
+    const statementDateRow = rows.find(
+      (row) => row.label === "Statement date",
+    );
+    expect(statementDateRow?.value).toMatch(/2026/);
+    expect(statementDateRow?.value).toContain("Nov");
+    expect(rows).toContainEqual({ label: "Due day", value: "1" });
+    expect(rows).toContainEqual({ label: "Total payment", value: "$1,850.00" });
+    expect(rows).toContainEqual({ label: "Principal", value: "$900.00" });
+    expect(rows).toContainEqual({ label: "Interest", value: "$650.00" });
+    expect(rows).toContainEqual({ label: "Escrow", value: "$300.00" });
+    expect(rows).toContainEqual({
+      label: "Remaining balance",
+      value: "$240,000.00",
+    });
+    expect(rows).toContainEqual({ label: "Interest rate", value: "6.5000%" });
+  });
+
+  it("shows em-dashes for null fields and keeps date parsing display-only", () => {
+    const rows = mortgageFieldRows({
+      lender: "Piedmont",
+      loan_number: "",
+      statement_date: null,
+      due_day: null,
+      total_payment: null,
+      principal: null,
+      interest: null,
+      escrow: null,
+      remaining_balance: null,
+      interest_rate_percent: null,
+    });
+    expect(rows).toContainEqual({ label: "Loan number", value: "—" });
+    expect(rows).toContainEqual({ label: "Statement date", value: "—" });
+    expect(rows).toContainEqual({ label: "Due day", value: "—" });
+    expect(rows).toContainEqual({ label: "Total payment", value: "—" });
+    expect(rows).toContainEqual({ label: "Interest rate", value: "—" });
+  });
+});
+
+describe("bankRows", () => {
+  it("maps well-shaped rows to display rows", () => {
+    const rows = bankRows({
+      account: "checking",
+      rows: [
+        { date: "2026-01-15", description: "ACME PAYROLL", amount: "2500.00" },
+        { date: "2026-01-16", description: "COFFEE SHOP", amount: "-4.50" },
+      ],
+    });
+    expect(rows).toEqual([
+      { date: "2026-01-15", description: "ACME PAYROLL", amount: "2500.00" },
+      { date: "2026-01-16", description: "COFFEE SHOP", amount: "-4.50" },
+    ]);
+  });
+
+  it("skips malformed rows and returns [] when rows is absent", () => {
+    expect(
+      bankRows({
+        rows: [
+          { date: "2026-01-15", description: "OK", amount: "1.00" },
+          { date: 5 },
+          "not-an-object",
+          null,
+        ],
+      }),
+    ).toEqual([{ date: "2026-01-15", description: "OK", amount: "1.00" }]);
+    expect(bankRows({})).toEqual([]);
+  });
+});
+
+describe("describeCommit", () => {
+  const base: DocumentCommitResult = {
+    status: "committed",
+    document_id: 1,
+    imported: 0,
+    skipped_duplicates: 0,
+    warnings: [],
+  };
+
+  it("reports bank-statement import counts including skipped duplicates", () => {
+    expect(
+      describeCommit("bank_statement", {
+        ...base,
+        document_id: null,
+        imported: 3,
+        skipped_duplicates: 1,
+      }),
+    ).toBe("Imported 3 transaction(s). Skipped 1 duplicate(s).");
+    expect(describeCommit("bank_statement", { ...base, imported: 2 })).toBe(
+      "Imported 2 transaction(s).",
+    );
+  });
+
+  it("reports the persisted record for w2 and mortgage kinds", () => {
+    expect(describeCommit("w2", base)).toBe("Saved to tax documents.");
+    expect(describeCommit("mortgage", base)).toBe("Saved mortgage statement.");
+  });
+});
+
+describe("totalWithholding", () => {
+  it("sums Box 2 + Box 17 exactly without float math", () => {
+    expect(totalWithholding("12000.00", "3400.00")).toBe("15400.00");
+    expect(totalWithholding("0.10", "0.20")).toBe("0.30");
+    expect(totalWithholding(null, "3400.00")).toBe("3400.00");
+    expect(totalWithholding("12000.00", null)).toBe("12000.00");
+    expect(totalWithholding(null, null)).toBeNull();
+  });
+});
+
+describe("fileToBase64", () => {
+  it("resolves with the base64 payload (data-URL prefix stripped)", async () => {
+    const dataUrl = "data:application/pdf;base64,SUkgQVBQUk9BSCE=";
+    // jsdom's FileReader.readAsDataURL is async; override it to resolve
+    // synchronously with a known data URL so the assertion is deterministic.
+    const original = FileReader.prototype.readAsDataURL;
+    const onloadEvent = new ProgressEvent("load") as ProgressEvent<FileReader>;
+    FileReader.prototype.readAsDataURL = function (this: FileReader, _file: File): void {
+      Object.defineProperty(this, "result", { value: dataUrl, configurable: true });
+      this.onload?.(onloadEvent);
+    };
+    try {
+      const file = new File(["abc"], "statement.pdf", {
+        type: "application/pdf",
+      });
+      const encoded = await fileToBase64(file);
+      expect(encoded).toBe("SUkgQVBQUk9BSCE=");
+    } finally {
+      // Restore the DOM signature exactly (the inline override above drops
+      // the File parameter from the literal type).
+      (FileReader.prototype as { readAsDataURL(file: File): void }).readAsDataURL =
+        original;
+    }
+  });
+});

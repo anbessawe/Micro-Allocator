@@ -1,0 +1,225 @@
+/**
+ * Pure helpers for the §8.2 document-extraction slice: file reading,
+ * label mapping, per-kind display rows, and commit-result copy.
+ *
+ * Money arrives from the API as decimal strings and is only formatted at
+ * display time via `@/lib/format` helpers — never parsed to a float here.
+ */
+
+import { addMoneyStrings, formatDate, formatMoney } from "@/lib/format";
+import type { DocumentCommitResult, DocumentKind } from "@/types";
+
+/** Largest accepted raw upload size in bytes (10 MB), matching the backend. */
+export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+/** Largest accepted document text length in characters, matching the backend. */
+export const MAX_DOCUMENT_TEXT_CHARS = 400_000;
+
+const KIND_LABELS: Record<DocumentKind, string> = {
+  w2: "W-2",
+  mortgage: "Mortgage statement",
+  bank_statement: "Bank statement",
+};
+
+/** Human label for a document kind. */
+export function kindLabel(kind: DocumentKind): string {
+  return KIND_LABELS[kind];
+}
+
+/**
+ * Read a file as base64 (the PDF upload path): `FileReader.readAsDataURL`
+ * resolves with a `data:*;base64,` prefix that is stripped before returning,
+ * so the backend receives a pure base64 string.
+ */
+export function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result;
+      if (typeof result !== "string") {
+        reject(new Error("Could not read the file as base64."));
+        return;
+      }
+      const comma = result.indexOf(",");
+      resolve(comma === -1 ? result : result.slice(comma + 1));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("Could not read the file."));
+    reader.readAsDataURL(file);
+  });
+}
+
+/** Read a field value as a trimmed string, or "" when absent/non-string. */
+function textValue(fields: Record<string, unknown>, key: string): string {
+  const value = fields[key];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/**
+ * Read a money box as a decimal string, or null when absent/null.
+ * Numbers are accepted defensively (the LLM boundary) via String(); the
+ * value is never parsed for math — `addMoneyStrings` does that in BigInt.
+ */
+function moneyValue(fields: Record<string, unknown>, key: string): string | null {
+  const value = fields[key];
+  if (typeof value === "string") return value.trim() === "" ? null : value.trim();
+  if (typeof value === "number") return String(value);
+  return null;
+}
+
+/** Read a whole-number field as a string, or null when absent. */
+function intValue(fields: Record<string, unknown>, key: string): string | null {
+  const value = fields[key];
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) return value.trim();
+  return null;
+}
+
+export interface FieldRow {
+  label: string;
+  value: string;
+}
+
+export interface BankRow {
+  date: string;
+  description: string;
+  amount: string;
+}
+
+/** W-2 display rows: Employer, EIN, Tax year, State, Box 1 … Box 17. */
+export function w2FieldRows(fields: Record<string, unknown>): FieldRow[] {
+  const year = intValue(fields, "tax_year");
+  const stateWages = moneyValue(fields, "box16_state_wages");
+  const stateTax = moneyValue(fields, "box17_state_tax");
+  const stateTaxRow: FieldRow | null =
+    stateWages !== null || stateTax !== null
+      ? {
+          label: "State tax (Box 17)",
+          value: stateTax !== null ? formatMoney(stateTax) : "—",
+        }
+      : null;
+  const rows: FieldRow[] = [
+    { label: "Employer", value: textValue(fields, "employer") || "—" },
+    { label: "EIN", value: textValue(fields, "ein") || "—" },
+    { label: "Tax year", value: year ?? "—" },
+    { label: "State", value: textValue(fields, "state") || "—" },
+    { label: "Box 1 Wages", value: formatMoney(moneyValue(fields, "box1_wages")) },
+    {
+      label: "Box 2 Federal withheld",
+      value: formatMoney(moneyValue(fields, "box2_federal_withheld")),
+    },
+    {
+      label: "Box 3 SS wages",
+      value: formatMoney(moneyValue(fields, "box3_ss_wages")),
+    },
+    { label: "Box 4 SS tax", value: formatMoney(moneyValue(fields, "box4_ss_tax")) },
+    {
+      label: "Box 5 Medicare wages",
+      value: formatMoney(moneyValue(fields, "box5_medicare_wages")),
+    },
+    {
+      label: "Box 6 Medicare tax",
+      value: formatMoney(moneyValue(fields, "box6_medicare_tax")),
+    },
+    {
+      label: "Box 16 State wages",
+      value: formatMoney(stateWages),
+    },
+  ];
+  if (stateTaxRow !== null) rows.push(stateTaxRow);
+  return rows;
+}
+
+/** Mortgage display rows: lender, loan number, dates, and the money split. */
+export function mortgageFieldRows(fields: Record<string, unknown>): FieldRow[] {
+  const rawDate = textValue(fields, "statement_date");
+  // A bare ISO date ("2026-11-01") parses as UTC midnight and can shift a
+  // day in local timezones; pin it to local midnight so the display is
+  // stable. formatDate handles full ISO datetimes unchanged.
+  const statementDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+    ? `${rawDate}T00:00:00`
+    : rawDate;
+  const dueDay = intValue(fields, "due_day");
+  return [
+    { label: "Lender", value: textValue(fields, "lender") || "—" },
+    { label: "Loan number", value: textValue(fields, "loan_number") || "—" },
+    {
+      label: "Statement date",
+      value: statementDate ? formatDate(statementDate) : "—",
+    },
+    { label: "Due day", value: dueDay ?? "—" },
+    {
+      label: "Total payment",
+      value: formatMoney(moneyValue(fields, "total_payment")),
+    },
+    { label: "Principal", value: formatMoney(moneyValue(fields, "principal")) },
+    { label: "Interest", value: formatMoney(moneyValue(fields, "interest")) },
+    { label: "Escrow", value: formatMoney(moneyValue(fields, "escrow")) },
+    {
+      label: "Remaining balance",
+      value: formatMoney(moneyValue(fields, "remaining_balance")),
+    },
+    {
+      label: "Interest rate",
+      value: (() => {
+        const rate = moneyValue(fields, "interest_rate_percent");
+        return rate === null ? "—" : `${rate}%`;
+      })(),
+    },
+  ];
+}
+
+/**
+ * Bank-statement display rows. Only the three documented fields
+ * (date, description, amount) are read; missing/wrong-typed rows are
+ * skipped. Amounts stay decimal strings for the grid formatters.
+ */
+export function bankRows(fields: Record<string, unknown>): BankRow[] {
+  const raw = fields["rows"];
+  if (!Array.isArray(raw)) return [];
+  const rows: BankRow[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const record = item as Record<string, unknown>;
+    const date = textValue(record, "date");
+    const description = textValue(record, "description");
+    const amount = moneyValue(record, "amount");
+    if (date === "" && description === "" && amount === null) continue;
+    rows.push({
+      date: date || "—",
+      description: description || "—",
+      amount: amount ?? "—",
+    });
+  }
+  return rows;
+}
+
+/**
+ * Toast copy for a committed document upload. Bank statements report the
+ * committed/skipped transaction counts; W-2s and mortgage statements report
+ * the persisted tax/loan record.
+ */
+export function describeCommit(
+  kind: DocumentKind,
+  result: DocumentCommitResult,
+): string {
+  if (kind === "bank_statement") {
+    const parts = [`Imported ${result.imported} transaction(s).`];
+    if (result.skipped_duplicates > 0) {
+      parts.push(`Skipped ${result.skipped_duplicates} duplicate(s).`);
+    }
+    return parts.join(" ");
+  }
+  if (kind === "mortgage") return "Saved mortgage statement.";
+  return "Saved to tax documents.";
+}
+
+/**
+ * Total withholding for one W-2: Box 2 federal withheld + Box 17 state tax,
+ * summed exactly in BigInt cents. Null when neither box is present.
+ */
+export function totalWithholding(
+  box2FederalWithheld: string | null,
+  box17StateTax: string | null,
+): string | null {
+  if (box2FederalWithheld === null && box17StateTax === null) return null;
+  return addMoneyStrings(box2FederalWithheld, box17StateTax);
+}

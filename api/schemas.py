@@ -1689,6 +1689,48 @@ class DocumentCommitResult(BaseModel):
     warnings: List[str]
 
 
+class TaxDocumentResponse(BaseModel):
+    """Read-only W-2 tax record; money travels as decimal strings."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    tax_year: int
+    issuer: str
+    ein: str
+    state: str
+    box1_wages: Optional[Decimal] = None
+    box2_federal_withheld: Optional[Decimal] = None
+    box3_ss_wages: Optional[Decimal] = None
+    box4_ss_tax: Optional[Decimal] = None
+    box5_medicare_wages: Optional[Decimal] = None
+    box6_medicare_tax: Optional[Decimal] = None
+    box16_state_wages: Optional[Decimal] = None
+    box17_state_tax: Optional[Decimal] = None
+    created_at: datetime
+
+
+class MortgageStatementResponse(BaseModel):
+    """One committed mortgage statement; money travels as decimal strings."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    lender: str
+    loan_number: str
+    statement_date: Optional[date] = None
+    due_day: Optional[int] = None
+    total_payment: Optional[Decimal] = None
+    principal: Optional[Decimal] = None
+    interest: Optional[Decimal] = None
+    escrow: Optional[Decimal] = None
+    remaining_balance: Optional[Decimal] = None
+    interest_rate_percent: Optional[Decimal] = None
+    #: Fingerprint of the source document bytes (matches the audit row).
+    source_sha256: str
+    created_at: datetime
+
+
 class DocumentImportResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

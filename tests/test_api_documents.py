@@ -133,6 +133,8 @@ def test_documents_require_auth(client: TestClient) -> None:
         == 401
     )
     assert client.get("/api/documents").status_code == 401
+    assert client.get("/api/documents/tax-documents").status_code == 401
+    assert client.get("/api/documents/mortgage-statements").status_code == 401
     assert client.delete("/api/documents/1").status_code == 401
 
 
@@ -349,6 +351,87 @@ def test_list_and_delete_document_audit_rows(client: TestClient, monkeypatch) ->
     assert deleted.json() == {"deleted": True}
     assert client.delete(f"/api/documents/{rows[0]['id']}").status_code == 404
     assert client.get("/api/documents").json() == []
+
+
+def test_tax_documents_list_newest_first_with_decimal_strings(
+    client: TestClient, monkeypatch
+) -> None:
+    _login(client)
+
+    def _commit(filename: str, value: W2Fields) -> dict:
+        monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(value))
+        response = client.post(
+            "/api/documents/commit",
+            json={
+                "filename": filename,
+                "content_type": "text/plain",
+                "text": W2_TEXT,
+                "kind": "w2",
+            },
+        )
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    _commit("w2-2025.txt", _good_w2())
+    older = _good_w2().model_copy(update={"tax_year": 2024, "box2_federal_withheld": None})
+    _commit("w2-2024.txt", older)
+
+    listed = client.get("/api/documents/tax-documents")
+    assert listed.status_code == 200
+    rows = listed.json()
+    # Newest tax year first.
+    assert [row["tax_year"] for row in rows] == [2025, 2024]
+    newest = rows[0]
+    assert newest["issuer"] == "ACME ROBOTICS INC"
+    assert newest["ein"] == "12-3456789"
+    assert newest["state"] == "GA"
+    # Money travels as decimal strings end to end.
+    assert newest["box1_wages"] == "85000.00"
+    assert newest["box2_federal_withheld"] == "12000.00"
+    assert newest["box16_state_wages"] == "85000.00"
+    assert newest["box17_state_tax"] == "3400.00"
+    # Absent boxes stay null rather than zero.
+    assert rows[1]["box2_federal_withheld"] is None
+    assert rows[1]["box1_wages"] == "85000.00"
+
+
+def test_mortgage_statements_list_newest_first(
+    client: TestClient, monkeypatch
+) -> None:
+    _login(client)
+    statement = MortgageFields(
+        lender="PIEDMONT MORTGAGE",
+        loan_number="PM-99001",
+        statement_date="2026-11-01",
+        due_day=1,
+        total_payment="1850.00",
+        principal="900.00",
+        interest="650.00",
+        escrow="300.00",
+        remaining_balance="240000.00",
+        interest_rate_percent="6.5000",
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(statement))
+    committed = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "mortgage.txt",
+            "content_type": "text/plain",
+            "text": "Mortgage statement",
+            "kind": "mortgage",
+        },
+    )
+    assert committed.status_code == 201, committed.text
+
+    listed = client.get("/api/documents/mortgage-statements")
+    assert listed.status_code == 200
+    rows = listed.json()
+    assert len(rows) == 1
+    assert rows[0]["lender"] == "PIEDMONT MORTGAGE"
+    assert rows[0]["statement_date"] == "2026-11-01"
+    assert rows[0]["total_payment"] == "1850.00"
+    assert rows[0]["remaining_balance"] == "240000.00"
+    assert rows[0]["interest_rate_percent"] == "6.5000"
 
 
 def test_invalid_kind_and_filename_rejected(client: TestClient) -> None:

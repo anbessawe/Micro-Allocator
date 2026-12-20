@@ -10,6 +10,7 @@ import {
   dateFormatter,
   moneyFormatter,
   signedMoneyFormatter,
+  textFormatter,
 } from "@/components/grid/renderers";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,10 +23,12 @@ import {
 } from "@/components/ui/card";
 import { api } from "@/lib/api";
 import { formatDate, formatMoney, formatSignedMoney, safeErrorMessage, todayIsoDate } from "@/lib/format";
+import { totalWithholding } from "@/lib/documents";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import type {
   InvestmentsTax,
+  TaxDocument,
   TaxQuarterSummary,
   TaxWashLockView,
   TaxYearSummary,
@@ -69,6 +72,7 @@ function isZeroMoney(value: string): boolean {
 
 export function InvestmentsTaxTab() {
   const tax = useAsyncData(() => api.get<InvestmentsTax>("/api/investments/tax"), []);
+  const w2s = useAsyncData(() => api.get<TaxDocument[]>("/api/documents/tax-documents"), []);
   const [exportBusy, setExportBusy] = useState(false);
   const data = tax.data;
 
@@ -167,6 +171,46 @@ export function InvestmentsTaxTab() {
         ) : (
           <Badge variant="secondary">Expired</Badge>
         ),
+    },
+  ];
+
+  const w2Columns: ColDef<TaxDocument>[] = [
+    { field: "tax_year", headerName: "Tax year", maxWidth: 110 },
+    { field: "issuer", headerName: "Issuer", minWidth: 160 },
+    { field: "ein", headerName: "EIN", maxWidth: 130, valueFormatter: textFormatter },
+    { field: "state", headerName: "State", maxWidth: 90, valueFormatter: textFormatter },
+    {
+      field: "box1_wages",
+      headerName: "Box 1 wages",
+      valueFormatter: moneyFormatter,
+    },
+    {
+      field: "box2_federal_withheld",
+      headerName: "Box 2 federal withheld",
+      valueFormatter: moneyFormatter,
+    },
+    {
+      field: "box16_state_wages",
+      headerName: "Box 16 state wages",
+      valueFormatter: moneyFormatter,
+    },
+    {
+      field: "box17_state_tax",
+      headerName: "Box 17 state tax",
+      valueFormatter: moneyFormatter,
+    },
+    {
+      colId: "total_withholding",
+      headerName: "Total withholding",
+      valueFormatter: (params) =>
+        params.data
+          ? formatMoney(
+              totalWithholding(
+                params.data.box2_federal_withheld,
+                params.data.box17_state_tax,
+              ),
+            )
+          : "—",
     },
   ];
 
@@ -306,6 +350,53 @@ export function InvestmentsTaxTab() {
             getRowId={({ data: row }) => `${row.ticker}-${row.unlock_date}`}
             emptyMessage="No wash-sale locks — nothing is blocked from repurchase."
           />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="flex-row items-start justify-between gap-3">
+          <div className="space-y-1">
+            <CardTitle>Employment income &amp; withholding</CardTitle>
+            <CardDescription>
+              Read-only W-2 records extracted from uploads (newest tax year
+              first). Total withholding is Box 2 federal + Box 17 state tax.
+            </CardDescription>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={w2s.reload}
+            disabled={w2s.loading}
+          >
+            <RefreshCw className={cn("size-3.5", w2s.loading && "animate-spin")} />
+            Refresh
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {w2s.loading && !w2s.data && (
+            <LoadingState label="Loading W-2 documents…" />
+          )}
+          {w2s.error && !w2s.data && (
+            <ErrorState message={w2s.error} onRetry={w2s.reload} />
+          )}
+
+          {!w2s.loading && w2s.data && w2s.data.length === 0 && (
+            <EmptyState
+              title="No W-2s uploaded yet"
+              description="Add one in Incomes Settings and it will appear here."
+            />
+          )}
+
+          {w2s.data && w2s.data.length > 0 && (
+            <DataGrid<TaxDocument>
+              rowData={w2s.data}
+              columnDefs={w2Columns}
+              height={260}
+              getRowId={({ data: row }) => String(row.id)}
+              emptyMessage="No W-2 documents yet."
+            />
+          )}
         </CardContent>
       </Card>
     </div>

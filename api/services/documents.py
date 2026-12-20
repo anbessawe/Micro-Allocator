@@ -678,6 +678,24 @@ def list_documents(db: Session) -> List[DocumentImport]:
     return list(db.scalars(stmt).all())
 
 
+def list_tax_documents(db: Session) -> List[TaxDocument]:
+    """W-2 tax records, newest tax year first (read-only Tax Center feed)."""
+    stmt = select(TaxDocument).order_by(
+        TaxDocument.tax_year.desc(),
+        TaxDocument.updated_at.desc(),
+        TaxDocument.id.desc(),
+    )
+    return list(db.scalars(stmt).all())
+
+
+def list_mortgage_statements(db: Session) -> List[MortgageStatement]:
+    """Mortgage statements, newest committed first."""
+    stmt = select(MortgageStatement).order_by(
+        MortgageStatement.created_at.desc(), MortgageStatement.id.desc()
+    )
+    return list(db.scalars(stmt).all())
+
+
 def delete_document(db: Session, document_id: int) -> bool:
     """Delete one audit row (tax/mortgage rows are kept)."""
     row = db.get(DocumentImport, document_id)

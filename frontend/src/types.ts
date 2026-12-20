@@ -662,3 +662,72 @@ export interface MerchantRule {
   updated_at: string;
 }
 
+/* --------------------- Document extraction ------------------------------ */
+
+export type DocumentKind = "w2" | "mortgage" | "bank_statement";
+
+export interface DocumentPreview {
+  kind: DocumentKind;
+  filename: string;
+  source: "pdf-text-layer" | "pdf-no-text-layer" | "upload-text";
+  page_count: number;
+  duplicate: boolean;
+  duplicate_of: string | null;
+  warnings: string[];
+  /** Per-kind extraction; money travels as decimal strings. */
+  fields: Record<string, unknown>;
+}
+
+export interface DocumentCommitResult {
+  status: "committed";
+  document_id: number | null;
+  imported: number;
+  skipped_duplicates: number;
+  warnings: string[];
+}
+
+export interface DocumentImport {
+  id: number;
+  filename: string;
+  source_sha256: string;
+  kind: string;
+  status: string;
+  warnings: string[];
+  created_at: string;
+}
+
+/** A committed W-2 tax record; money boxes are decimal strings or null. */
+export interface TaxDocument {
+  id: number;
+  tax_year: number;
+  issuer: string;
+  ein: string;
+  state: string;
+  box1_wages: string | null;
+  box2_federal_withheld: string | null;
+  box3_ss_wages: string | null;
+  box4_ss_tax: string | null;
+  box5_medicare_wages: string | null;
+  box6_medicare_tax: string | null;
+  box16_state_wages: string | null;
+  box17_state_tax: string | null;
+  created_at: string;
+}
+
+/** One committed mortgage statement; money fields are decimal strings. */
+export interface MortgageStatement {
+  id: number;
+  lender: string;
+  loan_number: string;
+  statement_date: string | null;
+  due_day: number | null;
+  total_payment: string | null;
+  principal: string | null;
+  interest: string | null;
+  escrow: string | null;
+  remaining_balance: string | null;
+  interest_rate_percent: string | null;
+  source_sha256: string;
+  created_at: string;
+}
+

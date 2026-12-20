@@ -5,6 +5,10 @@ import { toast } from "sonner";
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { Field } from "@/components/forms/Field";
 import { BankImportCard } from "@/components/imports/BankImportCard";
+import {
+  DocumentUploadCard,
+  MortgageSummaryCard,
+} from "@/components/imports/DocumentUploadCard";
 import { RecurringSchedulesCard } from "@/components/recurring/RecurringSchedulesCard";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -62,6 +66,9 @@ export function PaymentsSettingsTab() {
     (category) => !category.is_income,
   );
   const categoryNames = paymentCategories.map((category) => category.name);
+  // Bumping this remounts the mortgage summary card, refreshing it after
+  // each committed document upload (the upload card's onCommitted callback).
+  const [documentsNonce, setDocumentsNonce] = useState(0);
 
   const [form, setForm] = useState({
     date: todayIsoDate(),
@@ -266,6 +273,15 @@ export function PaymentsSettingsTab() {
       </Card>
 
       <BankImportCard categories={categories.data ?? []} />
+
+      <MortgageSummaryCard key={documentsNonce} />
+
+      <DocumentUploadCard
+        kind="mortgage"
+        title="Import mortgage statement"
+        description="Upload a mortgage statement with a text layer (or paste the statement text) to extract the lender, payment split and remaining balance, review the preview, then commit it."
+        onCommitted={() => setDocumentsNonce((value) => value + 1)}
+      />
 
       <RecurringSchedulesCard
         kind="payment"

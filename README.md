@@ -68,6 +68,15 @@ Notes:
   skipped using `transactions.import_hash` (account + date + amount +
   description), comparing occurrences so genuinely identical same-day rows are
   preserved.
+- **§8.2 document extraction** lives in Incomes → Settings (W-2 upload card +
+  W-2 import-history card) and Payments → Settings (latest-mortgage-statement
+  summary card above a mortgage-statement upload card). Both upload cards
+  follow the CSV importer's preview → warnings/duplicate badge → commit flow;
+  PDFs are read client-side as base64 (caps: 10 MB raw, 400,000 characters of
+  text) and PDFs without a text layer are rejected until OCR lands (§8.5
+  step 3). Committed W-2s feed `GET /api/tax-documents` into the Tax Center's
+  read-only "Employment income & withholding" grid; committed mortgage
+  statements feed the Payments summary card.
 - Forecast what-ifs are temporary scenario overrides in the Forecast tab. Saving
   them is an explicit action; durable assumptions live in Settings.
 - The forecast playground seeds category levers from the trailing 3-month
@@ -276,6 +285,10 @@ verdict alert and a Capture now button.
 - Imported bank CSV credits land as ordinary positive transactions (source
   `CSV Import`); card/statement rows do not bypass the income/payment sign
   rules of their chosen category.
+- **W-2 uploads** (Incomes Settings) extract employer, EIN, tax year, state
+  and the money boxes into `tax_documents` (upserted per tax year + issuer);
+  they are listed read-only in the Tax Center under "Employment income &
+  withholding" with a Box 2 + Box 17 total-withholding column.
 
 ### Payments
 
@@ -294,6 +307,9 @@ verdict alert and a Capture now button.
 - Imported bank CSV debits land as ordinary negative transactions (source
   `CSV Import`) and are categorized with the same rules as income imports;
   `Child Support` rows are auto-flagged.
+- **Mortgage statements** (Payments Settings) extract the lender, payment
+  split, remaining balance and rate into `mortgage_statements`; the newest
+  statement's summary card shows the split and audit row with delete.
 
 ## Stack
 
@@ -380,7 +396,7 @@ Health check: `GET /api/health`
 PostgreSQL schemas are managed by Alembic (`alembic/`). `init_db()` runs
 `alembic upgrade head` on startup, serialized by a PostgreSQL advisory lock, and
 stamps databases created before Alembic at the baseline revision
-(`0001_baseline`) before upgrading to head (currently `0005_calibration_snapshots`).
+(`0001_baseline`) before upgrading to head (currently `0006_document_extraction`).
 SQLite test/local databases keep using `create_all`, and
 `tests/test_migrations.py` proves the revision matches the ORM models.
 
@@ -456,6 +472,18 @@ cd frontend && npm test && npm run build
   dedupe via `transactions.import_hash`).
 - `GET|POST /api/imports/rules`, `PUT|DELETE /api/imports/rules/{id}` —
   merchant pattern → category rules (case-insensitive, priority-ordered).
+- `POST /api/documents/preview`, `POST /api/documents/commit` — §8.2 document
+  extraction: W-2 / mortgage / bank-statement uploads (pure-JSON bodies; PDFs
+  arrive as base64, text uploads via `file.text()`), LLM structured extraction
+  with deterministic re-validation, reconciliation warnings and duplicate
+  flags, then an explicit commit (preview-only until confirmed).
+- `GET /api/documents`, `DELETE /api/documents/{id}` — document-upload audit
+  history (newest first) and per-row delete.
+- `GET /api/tax-documents` — read-only committed W-2 records, newest tax year
+  first, money boxes as decimal strings (feeds the Tax Center's "Employment
+  income & withholding" section).
+- `GET /api/documents/mortgage-statements` — committed mortgage statements,
+  newest first (feeds the Payments Settings mortgage summary card).
 
 Forecast endpoints accept an optional `months` query parameter. Section
 forecast endpoints also accept temporary what-if query overrides matching their

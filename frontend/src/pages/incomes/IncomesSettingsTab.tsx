@@ -5,6 +5,10 @@ import { toast } from "sonner";
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { Field } from "@/components/forms/Field";
 import { BankImportCard } from "@/components/imports/BankImportCard";
+import {
+  DocumentUploadCard,
+  TaxDocumentsHistoryCard,
+} from "@/components/imports/DocumentUploadCard";
 import { RecurringSchedulesCard } from "@/components/recurring/RecurringSchedulesCard";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -54,6 +58,9 @@ export function IncomesSettingsTab() {
     () => api.get<Category[]>("/api/tracker/categories"),
     [],
   );
+  // Bumping this remounts the W-2 history card, refreshing it after each
+  // committed document upload (the upload card's onCommitted callback).
+  const [documentsNonce, setDocumentsNonce] = useState(0);
   const incomeCategories = (categories.data ?? []).filter(
     (category) => category.is_income,
   );
@@ -255,6 +262,15 @@ export function IncomesSettingsTab() {
       </Card>
 
       <BankImportCard categories={categories.data ?? []} />
+
+      <DocumentUploadCard
+        kind="w2"
+        title="Import W-2 (PDF or text)"
+        description="Upload a W-2 with a text layer (or paste the statement text) to extract employer, EIN, tax year and the money boxes, review the preview, then commit it to the tax documents."
+        onCommitted={() => setDocumentsNonce((value) => value + 1)}
+      />
+
+      <TaxDocumentsHistoryCard key={documentsNonce} />
 
       <RecurringSchedulesCard
         kind="income"

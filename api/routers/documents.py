@@ -15,6 +15,8 @@ from api.schemas import (
     DocumentImportResponse,
     DocumentPreview,
     DocumentPreviewRequest,
+    MortgageStatementResponse,
+    TaxDocumentResponse,
 )
 from api.services import documents as documents_service
 
@@ -72,6 +74,30 @@ def list_documents(
     return [
         DocumentImportResponse.model_validate(row)
         for row in documents_service.list_documents(db)
+    ]
+
+
+@router.get("/tax-documents", response_model=List[TaxDocumentResponse])
+def list_tax_documents(
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> List[TaxDocumentResponse]:
+    """Committed W-2 records, newest tax year first (Tax Center feed)."""
+    return [
+        TaxDocumentResponse.model_validate(row)
+        for row in documents_service.list_tax_documents(db)
+    ]
+
+
+@router.get("/mortgage-statements", response_model=List[MortgageStatementResponse])
+def list_mortgage_statements(
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> List[MortgageStatementResponse]:
+    """Committed mortgage statements, newest first (Payments summary feed)."""
+    return [
+        MortgageStatementResponse.model_validate(row)
+        for row in documents_service.list_mortgage_statements(db)
     ]
 
 
