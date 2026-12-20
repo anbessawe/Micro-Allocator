@@ -241,6 +241,20 @@ the saved section settings — e.g. `saved plan · 12 mo · 6-mo mean income ·
 renders the stamp under the settings badges and offers an Export CSV button
 (same download pattern as the Tax Center).
 
+The Overall forecast tab also carries **forecast-vs-actual calibration**:
+`forecast_snapshots` (migration `0005_calibration_snapshots`) stores one
+idempotent row per (section, month) for the saved plan, captured whenever
+assumptions are saved and refreshed by the daily runner cycle.
+`GET /api/calibration?section=overall|incomes|payments` compares the
+snapshots against realized actuals — tracker transactions for the income
+and payment sections, the ledger bucket net worth for overall — reporting
+per-month projected/actual/delta/error percent plus an aggregate verdict
+(e.g. "6-month income forecast averaged 8% high"). `POST
+/api/calibration/capture` refreshes snapshots on demand and `GET
+/api/calibration/snapshots` lists them. The CalibrationCard in the Overall
+forecast tab renders the section selector, the month-by-month table, the
+verdict alert and a Capture now button.
+
 ### Incomes
 
 - Income = transactions with `amount > 0`; categories are seeded as income
@@ -366,7 +380,7 @@ Health check: `GET /api/health`
 PostgreSQL schemas are managed by Alembic (`alembic/`). `init_db()` runs
 `alembic upgrade head` on startup, serialized by a PostgreSQL advisory lock, and
 stamps databases created before Alembic at the baseline revision
-(`0001_baseline`) before upgrading to head (currently `0004_schedule_cadence`).
+(`0001_baseline`) before upgrading to head (currently `0005_calibration_snapshots`).
 SQLite test/local databases keep using `create_all`, and
 `tests/test_migrations.py` proves the revision matches the ORM models.
 
@@ -421,6 +435,8 @@ cd frontend && npm test && npm run build
 - `GET /api/overall/report|forecast|settings`, `PUT /api/overall/settings`
 - `POST /api/overall/sensitivity` (tornado: ranked lever impacts on net worth)
 - `POST /api/overall/confidence-bands` (low/base/high replay envelope)
+- `GET /api/calibration`, `GET /api/calibration/snapshots`,
+  `POST /api/calibration/capture` (forecast-vs-actual snapshots)
 - `POST /api/deflate` (today's-dollars: deflate a money curve at a monthly rate)
 - `GET /api/overall/forecast/export.csv` (CSV download with provenance stamp)
 - `GET /api/overall/forecast/provenance` (one-line assumption provenance)
