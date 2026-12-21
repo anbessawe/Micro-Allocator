@@ -531,3 +531,12 @@ migration head assertion updated, README route/IA table updated,
   alignment) still awaits the W-2 template + investment statements
   (D7/D12); the queued router `ValueError→400` boilerplate collapse
   follows.
+- 2026-12-21: **CI fix + push.** The S5 push (`73bfd8a`) failed CI: the two
+  Capital One golden-fixture tests read exemplar CSVs from the user's
+  Downloads folder (not the repo), so CI checkouts hit FileNotFoundError —
+  a latent failure since S1 (the files predate the first CI run of the
+  golden fixtures). `tests/test_golden_fixtures.py` now skips those two
+  tests when the template files are absent (the other 11 shapes pin via
+  monkeypatched extraction and run everywhere). `d2416c9` pushed; CI green
+  (test → publish → deploy ✓); prod runs the S5 image and upgrades the DB
+  `0007_tax_documents_form_type` → `0012_income_sources`.
