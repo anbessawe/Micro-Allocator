@@ -2,14 +2,17 @@ import { useParams } from "react-router-dom";
 
 import { SectionTabs } from "@/components/section/SectionTabs";
 
+import { BankingForecastTab } from "./banking/BankingForecastTab";
 import { BankingReportTab } from "./banking/BankingReportTab";
 import { BankingSettingsTab } from "./banking/BankingSettingsTab";
 
-const TABS = ["report", "settings"];
+const TABS = ["report", "forecast", "settings"];
 
 const TAB_DESCRIPTIONS: Record<string, string> = {
   report:
-    "Read-only banking overview: every account grouped by type, monthly money in/out per account, and the unbound-transaction backfill surface.",
+    "Read-only banking overview: every account grouped by type, monthly money in/out per account, the unbound-transaction backfill surface, and the combined debt summary.",
+  forecast:
+    "Per-account balance curves with trailing-average projections (§5.5), the combined two-loan debt summary (D13), and the per-loan payoff planner.",
   settings:
     "Manage accounts (banks, cards, lenders), bind historical transactions to them, and set the account kinds the Banking report groups by.",
 };
@@ -30,6 +33,7 @@ export function BankingPage() {
         <SectionTabs section="banking" tab={active} />
       </div>
       {active === "report" && <BankingReportTab />}
+      {active === "forecast" && <BankingForecastTab />}
       {active === "settings" && <BankingSettingsTab />}
     </div>
   );

@@ -1139,3 +1139,48 @@ export interface ReconciliationResponse {
   flagged_transfer_count: number;
   status: "ok" | "review";
 }
+
+/* ------------------------- S5 banking forecast (§5.5) --------------------- */
+
+/** One month of a per-account balance curve (decimal string). */
+export interface BankingForecastPoint {
+  month: string;
+  balance: string;
+}
+
+/** One account's historical balance curve + its projection (§5.5). */
+export interface BankingForecastCurve {
+  account: Account;
+  history: BankingForecastPoint[];
+  projection: BankingForecastPoint[];
+  /** The trailing-average monthly net feeding the projection. */
+  average_monthly_net: string;
+  /** The final historical balance (the projection's starting point). */
+  latest_balance: string;
+}
+
+/** The Banking forecast tab's per-account balance curves (§5.5). */
+export interface BankingForecastResponse {
+  months: number;
+  projection_months: number;
+  curves: BankingForecastCurve[];
+}
+
+/** One loan's latest committed statement + its money rows (D13). */
+export interface DebtLoanRow {
+  statement: MortgageStatement;
+  /** Remaining balance (null when the statement has none). */
+  remaining_balance: string | null;
+  /** Monthly payment (null when the statement has none). */
+  monthly_payment: string | null;
+  interest_rate_percent: string | null;
+}
+
+/** The combined mortgage/debt summary (D6/D13: two loans, two rows). */
+export interface DebtSummaryResponse {
+  loans: DebtLoanRow[];
+  total_balance: string;
+  total_monthly_payment: string;
+  /** Loans with a known balance or payment (the countable rows). */
+  loan_count: number;
+}

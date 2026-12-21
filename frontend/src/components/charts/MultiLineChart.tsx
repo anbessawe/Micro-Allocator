@@ -10,8 +10,13 @@ export interface ChartSeriesStyle {
 export interface ChartSeries {
   key: string;
   label: string;
-  /** Money value per month (decimal string); the chart plots this. */
-  values: string[];
+  /**
+   * Money value per month (decimal string); the chart plots this. ``null``
+   * entries render as gaps — the polyline skips them and the tooltip/legend
+   * fall back to the last finite value (used by the S5 banking balance
+   * curves, where accounts share a combined month axis).
+   */
+  values: (string | null)[];
   /** Optional secondary annotation rendered in the legend. */
   note?: string;
 }
@@ -80,7 +85,9 @@ export function MultiLineChart({
   const values = visible.flatMap((item) =>
     item.values.map((value) => Number(value)),
   );
-  const finiteValues = values.filter((value) => Number.isFinite(value));
+  const finiteValues = values.filter(
+    (value) => value !== null && Number.isFinite(value),
+  );
   const minValue = Math.min(0, ...finiteValues);
   const maxValue = Math.max(1, ...finiteValues);
   const range = maxValue - minValue || 1;
@@ -145,13 +152,38 @@ export function MultiLineChart({
         })}
 
         {visible.map((item) => {
+          // Null entries break the line into segments (gaps) instead of
+          // plotting a point; the tooltip falls back to the last finite
+          // value so the legend never shows "NaN".
           const path = item.values
             .map((value, index) => {
-              const command = index === 0 ? "M" : "L";
+              if (value === null || !Number.isFinite(Number(value))) {
+                return "";
+              }
+              const previousFinite =
+                index === 0
+                  ? false
+                  : item.values
+                      .slice(0, index)
+                      .some(
+                        (entry) =>
+                          entry !== null && Number.isFinite(Number(entry)),
+                      );
+              // A gap (null) before this point restarts the path: the next
+              // finite value moves (M); mid-segment joins stay L.
+              const command =
+                index === 0 || !previousFinite ? "M" : "L";
               return `${command} ${xFor(index)} ${yFor(Number(value))}`;
             })
             .join(" ");
-          const last = item.values[item.values.length - 1];
+          let last: string | null = item.values[item.values.length - 1];
+          for (let probe = item.values.length - 1; probe >= 0; probe -= 1) {
+            if (item.values[probe] !== null) {
+              last = item.values[probe];
+              break;
+            }
+          }
+          if (last === null) last = "0";
           return (
             <path
               key={item.key}

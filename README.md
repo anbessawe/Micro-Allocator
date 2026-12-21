@@ -13,7 +13,8 @@ A deterministic personal-finance and micro-investing workspace:
 - **Banking** (S1) — the accounts backbone: bank/card/lender accounts with
   normalized account numbers, per-account monthly money in/out reports, and
   import binding (CSV commits carry `account_id`; bank statements bind per
-  extracted account label). Transfers shipped in S2, reconciliation in S3.
+  extracted account label). Transfers shipped in S2, reconciliation in S3,
+  the forecast tab + debt summary in S5.
 - **Incomes rehaul** (S4) — gross-to-net modeling: income sources
   (employer/client/person) + the editable allocation vocabulary
   (401k, healthcare, deferred comp, garnishment, taxes), a waterfall
@@ -57,8 +58,8 @@ are.
 
 Primary navigation order: **Overall → Investments → Incomes → Payments →
 Banking → Imports → Tax**. Each section has URL-addressable tabs (Investments/
-Incomes/Payments carry report/forecast/settings; Tax is a read-only report
-section; Banking carries report/settings; Imports carries inbox/history/rules):
+Incomes/Payments/Banking carry report/forecast/settings; Tax is a read-only
+report section; Imports carries inbox/history/rules):
 
 | Section | Routes | Tabs |
 | --- | --- | --- |
@@ -66,7 +67,7 @@ section; Banking carries report/settings; Imports carries inbox/history/rules):
 | Investments | `/investments/report`, `/investments/forecast`, `/investments/settings` | Current portfolio, what-if forecast, persisted strategy settings |
 | Incomes | `/incomes/report`, `/incomes/forecast`, `/incomes/settings` | Income summary and transactions, income projection, assumptions |
 | Payments | `/payments/report`, `/payments/forecast`, `/payments/settings` | Outflow summary and transactions, payment projection, assumptions |
-| Banking (S1) | `/banking/report`, `/banking/settings` | Accounts by type + per-account monthly in/out activity; account CRUD |
+| Banking (S1) | `/banking/report`, `/banking/forecast`, `/banking/settings` | Accounts by type + per-account monthly in/out activity, balance curves + debt summary, account CRUD |
 | Tax | `/tax/report` | Tax center: realized gains, estimated tax, wash-sale locks, W-2/1099 withholding records, CSV export |
 | Imports | `/imports/inbox`, `/imports/history`, `/imports/rules` | Folder-scan review queue, import history + undo, category list + delete-with-replacement, merchant rules |
 
@@ -675,6 +676,16 @@ cd frontend && npm test && npm run build
   transfer's leg-accounting status (paired/flagged) and each bound payment
   schedule's matched/mismatched/unscheduled month counts, with an
   `ok`/`review` rollup. Deterministic — no LLM.
+- `GET /api/accounts/forecast?months=12&projection_months=12` — the S5
+  banking forecast (§5.5/R6): per-account balance curves — each account's
+  cumulative net from its bound transactions (trailing window) plus a
+  projection extending the trailing-12-month average monthly net forward.
+  Accounts with no bound transactions are omitted. Deterministic — no LLM.
+- `GET /api/accounts/debt-summary` — the combined debt summary (S5 / D6+
+  D13): the latest committed mortgage statement per loan (keyed by
+  `(lender, loan_number)`, so two mortgages are two rows) with remaining
+  balance, monthly payment and rate, plus the combined totals. Per-loan
+  payoff planning stays in the Payments planner (§11.9). Deterministic.
 - `POST /api/accounts/bind` — bind an import batch's unbound rows to an
   account (body `{account_id, import_batch_id?}`; returns `{bound,
   account_id}`).

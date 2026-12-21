@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import List
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from api.auth import require_user
@@ -17,10 +17,13 @@ from api.schemas import (
     AccountResponse,
     AccountUpdate,
     AccountsResponse,
+    BankingForecastResponse,
+    DebtSummaryResponse,
     ReconciliationResponse,
     TransfersResponse,
 )
 from api.services import accounts as accounts_service
+from api.services import banking as banking_service
 from api.services import reconciliation as reconciliation_service
 
 router = APIRouter(prefix="/api/accounts", tags=["accounts"])
@@ -104,6 +107,33 @@ def get_reconciliation(
 ) -> ReconciliationResponse:
     """Deposit/transfer/loan reconciliation summary (S3 / §5.4/R4)."""
     return reconciliation_service.reconciliation_report(db)
+
+
+@router.get("/forecast", response_model=BankingForecastResponse)
+def banking_forecast(
+    months: int = Query(default=12, ge=1, le=120),
+    projection_months: int = Query(default=12, ge=1, le=60),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> BankingForecastResponse:
+    """Per-account balance curves + trailing-average projections (S5)."""
+    try:
+        data = banking_service.banking_balance_forecast(
+            db, months=months, projection_months=projection_months
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return BankingForecastResponse.model_validate(data)
+
+
+@router.get("/debt-summary", response_model=DebtSummaryResponse)
+def debt_summary(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> DebtSummaryResponse:
+    """The combined mortgage/debt summary (S5 / D6+D13)."""
+    return DebtSummaryResponse.model_validate(banking_service.debt_summary(db))
 
 
 @router.get("/{account_id}", response_model=AccountResponse)

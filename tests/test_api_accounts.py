@@ -7,6 +7,8 @@ binding (S1b). Runs against the shared in-memory SQLite database.
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from fastapi.testclient import TestClient
 
 from api import models  # noqa: F401  (register ORM models)
@@ -952,3 +954,149 @@ def test_transaction_account_binding_round_trip(client: TestClient) -> None:
     )
     assert unbound.status_code == 201, unbound.text
     assert unbound.json()["account_id"] is None
+
+
+# ---------------------------------------------------------------------------
+# S5 — Banking forecast: balance curves + debt summary
+# ---------------------------------------------------------------------------
+
+
+def _seed_account_transactions(client: TestClient, account_id: int) -> None:
+    """Two months of bound transactions: +1000 then -400 (net +600)."""
+    for month, amount in ((1, "1000.00"), (2, "-400.00")):
+        response = client.post(
+            "/api/tracker/transactions",
+            json={
+                "date": f"2026-{month:02d}-15T12:00:00",
+                "description": "Payroll" if month == 1 else "Rent",
+                "amount": amount,
+                "category": "Salary" if month == 1 else "Housing",
+                "account_id": account_id,
+            },
+        )
+        assert response.status_code == 201, response.text
+
+
+def test_banking_forecast_requires_auth(client: TestClient) -> None:
+    assert client.get("/api/accounts/forecast").status_code == 401
+    assert client.get("/api/accounts/debt-summary").status_code == 401
+
+
+def test_banking_forecast_empty_without_bound_transactions(client: TestClient) -> None:
+    _login(client)
+    _create_account(client)
+    data = client.get("/api/accounts/forecast").json()
+    assert data["curves"] == []
+    assert data["months"] == 12
+    assert data["projection_months"] == 12
+
+
+def test_banking_forecast_balance_curve_and_projection(client: TestClient) -> None:
+    account = _login_and_seed(client)
+    _seed_account_transactions(client, account["id"])
+
+    data = client.get("/api/accounts/forecast?months=12&projection_months=3").json()
+    assert len(data["curves"]) == 1
+    curve = data["curves"][0]
+    assert curve["account"]["id"] == account["id"]
+    # Historical: cumulative net of the bound rows (+1000, then +600).
+    assert [point["balance"] for point in curve["history"]] == ["1000.00", "600.00"]
+    assert curve["latest_balance"] == "600.00"
+    # Projection: the trailing-average net — the mean of the monthly nets
+    # (+1000.00, −400.00) = 300.00 per month — extended forward 3 months
+    # from 600.00.
+    assert curve["average_monthly_net"] == "300.00"
+    assert [point["balance"] for point in curve["projection"]] == [
+        "900.00",
+        "1200.00",
+        "1500.00",
+    ]
+    assert [point["month"] for point in curve["projection"]] == [
+        "2026-03",
+        "2026-04",
+        "2026-05",
+    ]
+
+
+def test_banking_forecast_rejects_bad_windows(client: TestClient) -> None:
+    _login(client)
+    assert client.get("/api/accounts/forecast?months=0").status_code == 422
+    assert (
+        client.get("/api/accounts/forecast?projection_months=61").status_code == 422
+    )
+
+
+def _seed_mortgage_statements() -> None:
+    """Two loans (D6/D13): NFCU + NewRez, plus a superseded NFCU statement.
+
+    The superseded row gets an explicitly older ``created_at`` so the
+    newest-per-loan rule is deterministic (the default ``created_at``
+    resolves to the same clock second for every row in one commit).
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from api.database import SessionLocal
+
+    older = datetime.now(timezone.utc) - timedelta(minutes=5)
+    db = SessionLocal()
+    try:
+        # A superseded NFCU statement (older) — the newest wins per loan.
+        db.add(
+            models.MortgageStatement(
+                lender="NFCU",
+                loan_number="8050512014",
+                total_payment=Decimal("1800.00"),
+                remaining_balance=Decimal("220000.00"),
+                interest_rate_percent=Decimal("6.5"),
+                source_sha256="a" * 64,
+                created_at=older,
+            )
+        )
+        db.add(
+            models.MortgageStatement(
+                lender="NewRez",
+                loan_number="0580112914",
+                total_payment=Decimal("1400.00"),
+                remaining_balance=Decimal("150000.00"),
+                interest_rate_percent=Decimal("5.5"),
+                source_sha256="b" * 64,
+            )
+        )
+        db.add(
+            models.MortgageStatement(
+                lender="NFCU",
+                loan_number="8050512014",
+                total_payment=Decimal("1850.00"),
+                remaining_balance=Decimal("210000.00"),
+                interest_rate_percent=Decimal("6.125"),
+                source_sha256="c" * 64,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_debt_summary_empty_without_statements(client: TestClient) -> None:
+    _login(client)
+    data = client.get("/api/accounts/debt-summary").json()
+    assert data["loans"] == []
+    assert data["total_balance"] == "0.00"
+    assert data["total_monthly_payment"] == "0.00"
+    assert data["loan_count"] == 0
+
+
+def test_debt_summary_two_loans_combined(client: TestClient) -> None:
+    _login(client)
+    _seed_mortgage_statements()
+    data = client.get("/api/accounts/debt-summary").json()
+    # Two loans (the superseded NFCU statement loses to the newest one).
+    assert data["loan_count"] == 2
+    assert len(data["loans"]) == 2
+    by_lender = {row["statement"]["lender"]: row for row in data["loans"]}
+    assert by_lender["NFCU"]["statement"]["loan_number"] == "8050512014"
+    assert by_lender["NFCU"]["remaining_balance"] == "210000.00"
+    assert by_lender["NFCU"]["monthly_payment"] == "1850.00"
+    assert by_lender["NewRez"]["remaining_balance"] == "150000.00"
+    assert data["total_balance"] == "360000.00"
+    assert data["total_monthly_payment"] == "3250.00"

@@ -19,6 +19,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { DebtSummaryCard } from "@/components/banking/DebtSummaryCard";
 import { api } from "@/lib/api";
 import {
   accountDisplayName,
@@ -444,6 +445,8 @@ export function BankingReportTab() {
           <TransfersCard />
 
           <ReconcileCards />
+
+          <DebtSummaryCard />
 
           <Card>
             <CardHeader>

@@ -1,0 +1,110 @@
+import type { BankingForecastCurve, DebtSummaryResponse } from "@/types";
+
+/**
+ * S5 banking-forecast helpers (architecturalnotes.md §5.5, D6/D13). Pure
+ * functions only — the Banking forecast tab composes them with the API
+ * layer. Money stays a decimal string end to end.
+ */
+
+/** One series fed to the balance-curve chart. */
+export interface BalanceCurveSeries {
+  key: string;
+  label: string;
+  /** History months (``YYYY-MM``), ascending. */
+  months: string[];
+  /** Historical balances, aligned with ``months``. */
+  history: string[];
+  /** Projected balances, aligned with the projection months. */
+  projection: string[];
+  /** Projection month labels (``YYYY-MM``), ascending. */
+  projectionMonths: string[];
+}
+
+/**
+ * Flatten the forecast response into chart series: one series per account
+ * with a combined month axis (history + projection). Accounts keep their
+ * server order; empty curves are omitted.
+ */
+export function balanceCurveSeries(
+  curves: BankingForecastCurve[],
+): BalanceCurveSeries[] {
+  return curves
+    .filter((curve) => curve.history.length > 0 || curve.projection.length > 0)
+    .map((curve) => ({
+      key: `account_${curve.account.id}`,
+      label: curve.account.label,
+      months: curve.history.map((point) => point.month),
+      history: curve.history.map((point) => point.balance),
+      projection: curve.projection.map((point) => point.balance),
+      projectionMonths: curve.projection.map((point) => point.month),
+    }));
+}
+
+/**
+ * The combined month axis for the chart: the history months followed by
+ * the projection months (the longest curve wins; shorter curves pad with
+ * empty strings so the SVG paths stay aligned).
+ */
+export function combinedMonthAxis(
+  series: BalanceCurveSeries[],
+): { months: string[]; historyLength: number } {
+  const months: string[] = [];
+  let historyLength = 0;
+  for (const item of series) {
+    if (item.months.length > historyLength) {
+      historyLength = item.months.length;
+    }
+    for (const month of item.months) {
+      if (!months.includes(month)) months.push(month);
+    }
+    for (const month of item.projectionMonths) {
+      if (!months.includes(month)) months.push(month);
+    }
+  }
+  // Sort the union chronologically (YYYY-MM labels sort lexically).
+  months.sort();
+  return { months, historyLength };
+}
+
+/**
+ * Per-series padded value arrays over the combined axis: history values
+ * padded with "" before the history window, projection values padded with
+ * "" after. The chart renders "" as a gap (no point).
+ */
+export function paddedSeriesValues(
+  series: BalanceCurveSeries[],
+  axis: { months: string[]; historyLength: number },
+): { key: string; label: string; values: (string | null)[] }[] {
+  const indexByMonth = new Map(axis.months.map((month, index) => [month, index]));
+  return series.map((item) => {
+    const values: (string | null)[] = axis.months.map(() => null);
+    item.months.forEach((month, index) => {
+      const axisIndex = indexByMonth.get(month);
+      if (axisIndex !== undefined) values[axisIndex] = item.history[index];
+    });
+    item.projectionMonths.forEach((month, index) => {
+      const axisIndex = indexByMonth.get(month);
+      if (axisIndex !== undefined) values[axisIndex] = item.projection[index];
+    });
+    return { key: item.key, label: item.label, values };
+  });
+}
+
+/**
+ * Debt-summary display copy (D13): the combined totals line. Returns ""
+ * when there are no loans.
+ */
+export function debtSummaryCopy(summary: DebtSummaryResponse): string {
+  if (summary.loan_count === 0) return "";
+  const loans = summary.loan_count === 1 ? "1 loan" : `${summary.loan_count} loans`;
+  return `${loans} · ${summary.total_balance} remaining · ${summary.total_monthly_payment}/mo`;
+}
+
+/**
+ * The per-loan display label (D13): ``"<lender> <loan_number>"`` trimmed,
+ * falling back to "Mortgage" when both are blank.
+ */
+export function loanLabel(lender: string, loanNumber: string): string {
+  const parts = [lender.trim(), loanNumber.trim()].filter((part) => part !== "");
+  return parts.length > 0 ? parts.join(" ") : "Mortgage";
+}

@@ -321,12 +321,18 @@ prompts/parsers are caught per shape.
 | **S5 Forecast wiring** | schedules gain accounts; Banking forecast tab; two-loan mortgage summary | M | S2–S4 |
 | **S6 Investments alignment** *(gated on user files)* | 401k/deferred comp alignment with Investments section | M | D7 inputs |
 
+S5 shipped 2026-12-21 (see the §12 record): the Banking forecast tab
+(`BankingForecastTab` — per-account balance curves + trailing-average
+projection), the two-loan combined `DebtSummaryCard` (D13) in both the
+Banking report and forecast tabs, and the §11.9 payoff planner embedded
+in the forecast tab (per loan). Schedules gained accounts in S3.
+
 Backfill (unbound-transaction assignment UI) rides with S1/S2.
 
 ## 9. Verification per slice
 
-Baseline: 321 backend / 389 frontend tests after S4 (S3, committed on
-`main` unpushed: 312 backend). Every slice:
+Baseline: 327 backend / 405 frontend tests after S5 (S4, committed on
+`main` unpushed: 321 backend / 389 frontend). Every slice:
 `pytest tests/ -q`, `npx tsc --noEmit && npx vitest run && npm run build`,
 migration head assertion updated, README route/IA table updated,
 `architecturalnotes.md` §12 record appended. Real-file smoke: import the
@@ -488,3 +494,40 @@ migration head assertion updated, README route/IA table updated,
   tests green** (tsc clean, build green). S6 (W-2 full wiring) still
   awaits the W-2 template + investment statements (D7/D12); the D5
   variance card is the placeholder until then.
+- 2026-12-21: **S5 shipped (forecast wiring — the S5 commit on `main`,
+  unpushed; do not push without the user).** Backend: new
+  `api/services/banking.py` — `banking_balance_forecast` (per-account
+  balance curves: the cumulative net of each bound account's transactions
+  over a trailing window, plus a projection extending the trailing-12-
+  month average monthly net forward `projection_months`; accounts with no
+  bound transactions omitted) and `debt_summary` (latest committed
+  statement per loan keyed by `(lender, loan_number)` — D6/D13: two
+  mortgages, two rows — with remaining balance, monthly payment and rate,
+  plus combined totals and a `loan_count`); routes
+  `GET /api/accounts/forecast?months=&projection_months=` (400 on
+  out-of-range windows) and `GET /api/accounts/debt-summary`;
+  `BankingForecastResponse`/`BankingForecastCurve`/`BankingForecastPoint`/
+  `DebtSummaryResponse`/`DebtLoanRow` schemas. Frontend: new
+  `BankingForecastTab` (the 3rd Banking tab — §5.5 explanation banner,
+  balance-curve chart + per-account curve grid + the D13 `DebtSummaryCard`
+  + the §11.9 `MortgagePlannerCard` for per-loan payoff scenarios; empty
+  state when no bound transactions, error state with retry) +
+  `BankingPage` wiring (`TABS = report/forecast/settings`);
+  `components/banking/DebtSummaryCard.tsx` (+test) — per-loan cards with
+  an "Incomplete" badge for statements missing balance and payment, the
+  combined totals + summary line, empty/error states — mounted in BOTH
+  the Banking report tab and the forecast tab; `lib/banking.ts` helpers +
+  vitest (`balanceCurveSeries`, `combinedMonthAxis`,
+  `paddedSeriesValues`, `debtSummaryCopy`, `loanLabel`);
+  `MultiLineChart` `values` widened to `(string | null)[]` with null-gap
+  segment support (accounts share a combined month axis; the legend/
+  tooltip fall back to the last finite value). Tests: +6 backend
+  (`test_api_accounts.py`: forecast auth/empty/curve+projection/
+  window validation; debt-summary empty/two-loans-combined with a
+  superseded-statement case); +12 frontend (`banking.test.ts` 11 lib
+  assertions, `DebtSummaryCard.test.tsx` 4, `BankingForecastTab.test.tsx`
+  3); **327 backend / 405 frontend tests green** (34 files; tsc clean,
+  build green; 4 consecutive full-suite runs). S6 (investments/401k
+  alignment) still awaits the W-2 template + investment statements
+  (D7/D12); the queued router `ValueError→400` boilerplate collapse
+  follows.

@@ -2613,3 +2613,61 @@ class IncomeWaterfallResponse(BaseModel):
     w2_year: Optional[int] = None
     #: Deposits minus the W-2 gross baseline (null without a W-2).
     deposits_vs_gross: Optional[Decimal] = None
+
+
+# ---------------------------------------------------------------------------
+# S5 — Banking forecast wiring (§5.5/R6, D6/D13)
+# ---------------------------------------------------------------------------
+
+
+class BankingForecastPoint(BaseModel):
+    """One month of a per-account balance curve (decimal string)."""
+
+    month: str
+    balance: Decimal
+
+
+class BankingForecastCurve(BaseModel):
+    """One account's historical balance curve + its projection.
+
+    ``history`` covers the trailing window (cumulative net of the bound
+    transactions); ``projection`` extends the trailing-average monthly net
+    forward. Accounts with no bound transactions are omitted.
+    """
+
+    account: AccountResponse
+    history: List[BankingForecastPoint]
+    projection: List[BankingForecastPoint]
+    #: The trailing-average monthly net feeding the projection.
+    average_monthly_net: Decimal
+    #: The final historical balance (the projection's starting point).
+    latest_balance: Decimal
+
+
+class BankingForecastResponse(BaseModel):
+    """The Banking forecast tab's per-account balance curves (§5.5)."""
+
+    months: int
+    projection_months: int
+    curves: List[BankingForecastCurve]
+
+
+class DebtLoanRow(BaseModel):
+    """One loan's latest committed statement + its money rows (D13)."""
+
+    statement: MortgageStatementResponse
+    #: Remaining balance (null when the statement has none).
+    remaining_balance: Optional[Decimal] = None
+    #: Monthly payment (null when the statement has none).
+    monthly_payment: Optional[Decimal] = None
+    interest_rate_percent: Optional[Decimal] = None
+
+
+class DebtSummaryResponse(BaseModel):
+    """The combined mortgage/debt summary (D6/D13: two loans, two rows)."""
+
+    loans: List[DebtLoanRow]
+    total_balance: Decimal
+    total_monthly_payment: Decimal
+    #: Loans with a known balance or payment (the countable rows).
+    loan_count: int
