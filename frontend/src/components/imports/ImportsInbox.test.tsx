@@ -451,11 +451,16 @@ describe("ImportsInbox — merge on rescan", () => {
       expect(screen.getByText("alt.txt")).toBeInTheDocument();
     });
     // Only the new file previews again — the existing item is untouched.
-    const previewCalls = vi
-      .mocked(api.post)
-      .mock.calls.filter(([path]) => path === "/api/documents/preview");
-    expect(previewCalls).toHaveLength(1);
-    expect(previewCalls[0]?.[1]).toMatchObject({ filename: "alt.txt" });
+    // The item renders in `previewing` state BEFORE the preview POST is
+    // issued, so await the call itself instead of asserting right after the
+    // first render (a full-suite run is slow enough to lose that race).
+    await waitFor(() => {
+      const previewCalls = vi
+        .mocked(api.post)
+        .mock.calls.filter(([path]) => path === "/api/documents/preview");
+      expect(previewCalls).toHaveLength(1);
+      expect(previewCalls[0]?.[1]).toMatchObject({ filename: "alt.txt" });
+    });
     expect(screen.getByText(/Scan complete/)).toBeInTheDocument();
   });
 });
