@@ -24,6 +24,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from api import models  # noqa: F401  (register ORM models)
@@ -52,6 +53,16 @@ CAPITAL_ONE_TEMPLATE_CSV = (
 CAPITAL_ONE_SECOND_CSV = (
     Path("/Users/meeks/Downloads/Financial Statements")
     / "2026-12-20_transaction_download (1).csv"
+)
+
+#: The exemplar files live in the user's Downloads folder, not the repo —
+#: CI checkouts skip the two Capital One CSV shape tests (the other shapes
+#: are pinned with monkeypatched extraction and run everywhere).
+requires_template_files = pytest.mark.skipif(
+    not (
+        CAPITAL_ONE_TEMPLATE_CSV.exists() and CAPITAL_ONE_SECOND_CSV.exists()
+    ),
+    reason="Capital One template files are absent (CI checkout)",
 )
 
 
@@ -689,6 +700,7 @@ def test_newrez_mortgage_shape(client: TestClient, monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 
 
+@requires_template_files
 def test_capital_one_template_csv_shape(client: TestClient) -> None:
     """Capital One CSV: the template file imports through the deterministic
     CSV pipeline — auto-mapping, debit/credit sign split, category
@@ -786,6 +798,7 @@ def test_capital_one_template_csv_shape(client: TestClient) -> None:
 # ---------------------------------------------------------------------------
 
 
+@requires_template_files
 def test_capital_one_second_csv_shape(client: TestClient) -> None:
     """The second export pins its own schema facts: 308 rows, cards
     3683/0693/6132, 2026-01-02 → 2026-12-18, and the same debit/credit
