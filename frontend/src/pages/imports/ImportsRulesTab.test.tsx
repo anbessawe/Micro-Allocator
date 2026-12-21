@@ -76,7 +76,7 @@ function stubApiGet(overrides: Record<string, unknown> = {}) {
 
 /** Wait for all three cards to finish loading (the cards fetch
  *  asynchronously; the titles render while their bodies are still empty, so
- *  also wait for the alias card's row content before asserting on it). */
+ *  also wait for each card's row content before asserting on it). */
 async function waitForAllCards() {
   await waitFor(() => {
     expect(screen.getByText("Categories")).toBeInTheDocument();
@@ -85,6 +85,9 @@ async function waitForAllCards() {
     expect(
       screen.queryByText("No bank-category mappings yet"),
     ).not.toBeInTheDocument();
+    expect(screen.queryByText("No merchant rules yet")).not.toBeInTheDocument();
+    expect(screen.getByText("Debit Card Purchase")).toBeInTheDocument();
+    expect(screen.getAllByText(/uber/i).length).toBeGreaterThan(0);
   });
 }
 

@@ -114,15 +114,15 @@ describe("BankingReportTab", () => {
       expect(screen.getByText("Accounts by type")).toBeInTheDocument();
       expect(screen.getByText("Transfers")).toBeInTheDocument();
       expect(screen.getByText("Reconciliation")).toBeInTheDocument();
+      // The reconciliation summary renders the ok badge and the section
+      // titles once the reconciliation fetch resolves.
+      expect(screen.getByText("All reconciled")).toBeInTheDocument();
+      expect(
+        screen.getByText("Deposits vs income schedules"),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Transfer leg accounting")).toBeInTheDocument();
+      expect(screen.getByText("Loans vs bound outflows")).toBeInTheDocument();
     });
-
-    // The reconciliation summary renders the ok badge and the section titles.
-    expect(screen.getByText("All reconciled")).toBeInTheDocument();
-    expect(
-      screen.getByText("Deposits vs income schedules"),
-    ).toBeInTheDocument();
-    expect(screen.getByText("Transfer leg accounting")).toBeInTheDocument();
-    expect(screen.getByText("Loans vs bound outflows")).toBeInTheDocument();
 
     // The transfers card fetched the ledger.
     expect(api.get).toHaveBeenCalledWith("/api/accounts/transfers");
@@ -158,9 +158,9 @@ describe("BankingReportTab", () => {
 
     await waitFor(() => {
       expect(screen.getByText("Reconciliation")).toBeInTheDocument();
+      expect(screen.getByText("Needs review")).toBeInTheDocument();
+      expect(screen.getByText("1 flagged")).toBeInTheDocument();
     });
-    expect(screen.getByText("Needs review")).toBeInTheDocument();
-    expect(screen.getByText("1 flagged")).toBeInTheDocument();
   });
 
   it("shows the error state when the reconciliation fails", async () => {
