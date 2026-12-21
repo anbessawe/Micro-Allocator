@@ -7,7 +7,9 @@ binding (S1b). Runs against the shared in-memory SQLite database.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from decimal import Decimal
+from typing import Optional
 
 from fastapi.testclient import TestClient
 
@@ -650,6 +652,76 @@ def test_transfer_legs_survive_batch_revert(client: TestClient) -> None:
     with SessionLocal() as db:
         assert db.query(Transaction).count() == 0
         assert db.query(Transfer).count() == 0
+
+
+def test_pair_legs_picks_negative_leg_as_outflow(client: TestClient) -> None:
+    """pair_legs (cross-commit S2 pairing) stamps the NEGATIVE leg as the
+    outflow/from side — the same convention ``commit_import`` uses for
+    same-commit pairs — and the lower-id leg as the note source. The
+    id-order fallback (same-sign legs) keeps the golden fixture green."""
+
+    from api.models import Transaction, Transfer
+    from api.services.imports import pair_legs
+
+    _login(client)
+    checking_account = _create_account(client)
+    savings_account = _create_account(
+        client,
+        institution="Navy Federal",
+        kind="savings",
+        account_number="3097190072",
+        label="NFCU Savings",
+    )
+    day = datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc)
+
+    def _leg(description: str, amount: str, account_id: int) -> Transaction:
+        return Transaction(
+            date=day,
+            description=description,
+            amount=amount,
+            category="Transfers",
+            account_id=account_id,
+        )
+
+    # The prod NFCU shape: the id-first leg is the POSITIVE checking
+    # arrival, the id-last leg the NEGATIVE savings departure.
+    checking = _leg("Transfer From Shares", "6087.02", checking_account["id"])
+    savings = _leg("Transfer To Checking", "-6087.02", savings_account["id"])
+    with SessionLocal() as db:
+        db.add(checking)
+        db.add(savings)
+        db.flush()
+        pair_ids = pair_legs(db, [checking, savings])
+        db.commit()
+
+    assert len(pair_ids) == 1
+    transfer = db.query(Transfer).one()
+    assert transfer.from_account_id == savings_account["id"]  # money leaves
+    assert transfer.to_account_id == checking_account["id"]  # money arrives
+    assert transfer.note == "Transfer To Checking"
+    assert savings.direction == "outflow"
+    assert checking.direction == "inflow"
+
+    # Same-sign legs keep the historical id-order determinism: the
+    # id-first leg is the outflow/from side (the golden fixture's shape).
+    first = _leg("Transfer To Savings", "10.00", checking_account["id"])
+    second = _leg("Transfer To Savings", "10.00", savings_account["id"])
+    with SessionLocal() as db:
+        db.add(first)
+        db.add(second)
+        db.flush()
+        pair_ids2 = pair_legs(db, [first, second])
+        first_id, second_id = first.id, second.id
+        db.commit()
+    assert pair_ids2 == [transfer.id + 1], pair_ids2
+
+    with SessionLocal() as db:
+        second_transfer = db.get(Transfer, pair_ids2[0])
+        assert second_transfer is not None
+        assert second_transfer.from_account_id == db.get(Transaction, first_id).account_id
+        assert second_transfer.to_account_id == db.get(Transaction, second_id).account_id
+        assert db.get(Transaction, first_id).direction == "outflow"
+        assert db.get(Transaction, second_id).direction == "inflow"
 
 
 # ---------------------------------------------------------------------------

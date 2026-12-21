@@ -1040,11 +1040,13 @@ def pair_legs(
     commits (e.g. one NFCU combined statement splits its checking/savings
     legs into one batch per account). Legs are grouped by
     ``(date, abs(amount))``: a group with exactly two legs becomes one
-    Transfer (first leg by id = outflow/from, second = inflow/to —
-    deterministic for the same-sign statement legs); a group with a
-    surplus leg leaves the surplus unpaired. Legs already carrying a
-    ``transfer_pair_id`` are skipped (only fresh, unpaired legs are
-    considered). Returns the created Transfer ids.
+    Transfer. The outflow/from leg is the NEGATIVE one (money leaves),
+    matching :func:`commit_import`'s sign convention; when both legs
+    share a sign the deterministic id-order fallback picks the first
+    (the golden fixture pins that path for same-sign statement legs).
+    A group with a surplus leg leaves the surplus unpaired. Legs already
+    carrying a ``transfer_pair_id`` are skipped (only fresh, unpaired
+    legs are considered). Returns the created Transfer ids.
     """
     keys: Dict[Tuple[date, Decimal], List[Transaction]] = defaultdict(list)
     for transaction in legs:
@@ -1056,7 +1058,14 @@ def pair_legs(
     for (_day, _amount), group in keys.items():
         if len(group) != 2:
             continue
-        group.sort(key=lambda row: (row.id, row.description or ""))
+
+        def _pair_sort_key(row: Transaction) -> Tuple[int, int, str]:
+            row_amount = parse_decimal(row.amount, field="transactions.amount")
+            # Negative leg first = money leaves = outflow/from; equal-sign
+            # groups keep the historical id-order determinism.
+            return (0 if row_amount < ZERO else 1, row.id, row.description or "")
+
+        group.sort(key=_pair_sort_key)
         outflow_leg, inflow_leg = group
         amount = parse_decimal(outflow_leg.amount, field="transactions.amount")
         transfer = Transfer(
