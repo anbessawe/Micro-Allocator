@@ -57,7 +57,7 @@ section; Imports carries inbox/history/rules):
 | Incomes | `/incomes/report`, `/incomes/forecast`, `/incomes/settings` | Income summary and transactions, income projection, assumptions |
 | Payments | `/payments/report`, `/payments/forecast`, `/payments/settings` | Outflow summary and transactions, payment projection, assumptions |
 | Tax | `/tax/report` | Tax center: realized gains, estimated tax, wash-sale locks, W-2/1099 withholding records, CSV export |
-| Imports | `/imports/inbox`, `/imports/history`, `/imports/rules` | Folder-scan review queue, import history + undo, merchant rules |
+| Imports | `/imports/inbox`, `/imports/history`, `/imports/rules` | Folder-scan review queue, import history + undo, category list + delete-with-replacement, merchant rules |
 
 Notes:
 
@@ -79,9 +79,12 @@ Notes:
   account label (it feeds the dedupe fingerprint) + Preview. **Commit all
   clean** commits only unflagged items; flagged items keep their manual
   Commit after review. Re-scanning the folder merges by
-  `path|size|lastModified` (existing items untouched). The history tab lists
+  `path|size|lastModified` (existing items untouched), and an empty scan
+  (nothing importable found) shows an extension hint instead of a silent
+  "0 files queued". The history tab lists
   every import batch (revert) and every document audit row; the rules tab
-  owns the merchant rules.
+  owns the category list (usage counts + delete-with-replacement, defaulting
+  to "Uncategorized") and the merchant rules.
 - **CSV bank import** (the hub's CSV pipeline): upload a statement CSV →
   preview parsed rows with suggested categories, duplicate flags and parse
   errors → commit the approved rows. Headers are
@@ -601,7 +604,14 @@ cd frontend && npm test && npm run build
   suggestion carries `occurrence_count`, `months_covered` and an `existing`
   flag, POSTable (after dropping `existing` rows) straight to
   `POST /api/tracker/recurring`.
-- `GET /api/tracker/categories`, `GET /api/tracker/export/transactions.csv`
+- `GET /api/tracker/categories` — every category plus its `usage_count`
+  (exact-name rows summed across transactions, merchant rules and recurring
+  schedules); `DELETE /api/tracker/categories/{id}` — delete a category,
+  moving its rows to a replacement (body `{"replacement": "Name"}`, default
+  "Uncategorized", created on demand inheriting the deleted category's
+  `is_income`); 400 when the replacement is the deleted category itself or
+  collides with another existing category, 404 on an unknown id;
+  `GET /api/tracker/export/transactions.csv`
 - `GET /api/tracker/summary`, `GET /api/tracker/reports/monthly`
 - `POST /api/imports/preview`, `POST /api/imports/commit` — CSV bank statement
   preview → commit (header auto-mapping, merchant→category rules, multiset
