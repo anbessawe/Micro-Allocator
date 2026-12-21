@@ -303,6 +303,131 @@ describe("CategoryMappingPanel — alias delete visibility", () => {
   });
 });
 
+describe("CategoryMappingPanel — typed create + sign-filtered overrides", () => {
+  it("pre-fills the Create-as input with the bank label", () => {
+    renderPanel();
+    expect(screen.getByLabelText(/Create as/)).toHaveValue("Merchandise");
+  });
+
+  it("creates the TYPED name with the group's sign", async () => {
+    const props = renderPanel();
+    fireEvent.change(screen.getByLabelText(/Create as/), {
+      target: { value: "Shopping" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create category" }));
+    await waitFor(() => {
+      expect(props.onCreateCategory).toHaveBeenCalledWith("Shopping", false);
+    });
+  });
+
+  it("disables Create for a blank typed name", () => {
+    renderPanel();
+    fireEvent.change(screen.getByLabelText(/Create as/), {
+      target: { value: "   " },
+    });
+    expect(
+      screen.getByRole("button", { name: "Create category" }),
+    ).toBeDisabled();
+    expect(screen.getByText("Type a category name to create it")).toBeInTheDocument();
+  });
+
+  it("disables Create when the typed name duplicates an existing category", () => {
+    renderPanel();
+    fireEvent.change(screen.getByLabelText(/Create as/), {
+      target: { value: "  food &   dining " },
+    });
+    expect(
+      screen.getByRole("button", { name: "Create category" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByText(/A category named "food & .*dining" already exists/),
+    ).toBeInTheDocument();
+  });
+
+  it("lets a group whose bank label exists still type a different name", () => {
+    const categories = [
+      ...CATEGORIES,
+      {
+        id: 4,
+        name: "Merchandise",
+        description: "",
+        is_income: false,
+        parent_category: null,
+      },
+    ];
+    renderPanel({ categories });
+    // Pre-filled with the existing label, so Create starts disabled…
+    expect(
+      screen.getByRole("button", { name: "Create category" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByText(/A category named "Merchandise" already exists/),
+    ).toBeInTheDocument();
+    // …but typing a new name re-enables it.
+    fireEvent.change(screen.getByLabelText(/Create as/), {
+      target: { value: "Electronics" },
+    });
+    expect(
+      screen.getByRole("button", { name: "Create category" }),
+    ).toBeEnabled();
+  });
+
+  it("filters a payment group's override Selects to payment categories", () => {
+    renderPanel();
+    fireEvent.click(
+      screen.getByRole("combobox", { name: "Category for line 1" }),
+    );
+    expect(screen.getByText("Food & Dining")).toBeInTheDocument();
+    expect(screen.getByText("Debt Payments")).toBeInTheDocument();
+    // An income category on a payment row 400s at commit — not offered.
+    expect(screen.queryByText("Other Income")).not.toBeInTheDocument();
+  });
+
+  it("filters an income group's override Selects to income categories", () => {
+    renderPanel({
+      preview: preview([
+        row({
+          line: 7,
+          category: "Refunds",
+          amount: "12.00",
+          bank_category: "Refunds",
+        }),
+      ]),
+    });
+    fireEvent.click(
+      screen.getByRole("combobox", { name: "Category for line 7" }),
+    );
+    expect(screen.getByText("Other Income")).toBeInTheDocument();
+    expect(screen.queryByText("Food & Dining")).not.toBeInTheDocument();
+    expect(screen.queryByText("Debt Payments")).not.toBeInTheDocument();
+  });
+
+  it("filters a needs-review row's Select by the row's own sign", () => {
+    renderPanel({
+      preview: preview([
+        row({
+          line: 8,
+          amount: "3500.00",
+          category: "Other Expenses",
+          category_source: "fallback",
+          bank_category: null,
+        }),
+      ]),
+    });
+    fireEvent.click(
+      screen.getByRole("combobox", { name: "Category for line 8" }),
+    );
+    // Positive amount → income row → only income categories.
+    expect(screen.getByText("Other Income")).toBeInTheDocument();
+    expect(screen.queryByText("Food & Dining")).not.toBeInTheDocument();
+  });
+
+  it("disables the typed-create input while busy", () => {
+    renderPanel({ busy: true });
+    expect(screen.getByLabelText(/Create as/)).toBeDisabled();
+  });
+});
+
 describe("within-import sanity", () => {
   it("scopes text queries inside a group block", () => {
     renderPanel();

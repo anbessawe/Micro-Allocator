@@ -100,6 +100,10 @@ export interface CsvImportItemProps {
   onPreview: () => void;
   /** Per-line category override from the mapping panel / needs-review selects. */
   onOverride: (line: number, category: string) => void;
+  /** Called with the created name after a successful create-category POST —
+   *  the hub uses it to refetch its category list so the new category shows
+   *  up in every override/mapping Select immediately. */
+  onCategoryCreated?: (name: string) => void;
   /** Commits the resolved rows via the parent's runner. */
   onCommit: () => void;
   /** Removes the item from the queue (pre-commit only). */
@@ -123,6 +127,7 @@ export function CsvImportItem({
   onAccountChange,
   onPreview,
   onOverride,
+  onCategoryCreated,
   onCommit,
   onRemove,
   onRetry,
@@ -151,7 +156,9 @@ export function CsvImportItem({
 
   /**
    * Create the proposed category, then re-preview so the row resolves at the
-   * exact-name "bank" step instead of proposing a new category.
+   * exact-name "bank" step instead of proposing a new category. `name` is the
+   * TYPED name from the mapping panel (pre-filled with the bank label);
+   * `onCategoryCreated` lets the hub refetch the category list.
    */
   async function createCategory(name: string, isIncome: boolean) {
     await api.post<Category>("/api/tracker/categories", {
@@ -160,6 +167,7 @@ export function CsvImportItem({
       is_income: isIncome,
     });
     toast.success(`Category "${name}" created`);
+    onCategoryCreated?.(name);
     onPreview();
   }
 

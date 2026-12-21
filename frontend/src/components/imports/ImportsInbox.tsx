@@ -881,6 +881,7 @@ export function ImportsInbox() {
                   onOverride={(line, category) =>
                     handleCsvOverride(item.key, line, category)
                   }
+                  onCategoryCreated={() => categories.reload()}
                   onCommit={() => void commitCsv(csvItem)}
                   onRemove={() => handleRemove(item.key)}
                   onRetry={() => handleRetry(item.key)}

@@ -109,6 +109,7 @@ interface ItemHandlers {
   onAccountChange: (account: string) => void;
   onPreview: () => void;
   onOverride: (line: number, category: string) => void;
+  onCategoryCreated: (name: string) => void;
   onCommit: () => void;
   onRemove: () => void;
   onRetry: () => void;
@@ -122,6 +123,7 @@ function renderItem(
     onAccountChange: vi.fn(),
     onPreview: vi.fn(),
     onOverride: vi.fn(),
+    onCategoryCreated: vi.fn(),
     onCommit: vi.fn(),
     onRemove: vi.fn(),
     onRetry: vi.fn(),
@@ -282,6 +284,48 @@ describe("CsvImportItem — preview body", () => {
       });
     });
     await waitFor(() => {
+      expect(handlers.onPreview).toHaveBeenCalled();
+    });
+  });
+
+  it("reports the created name via onCategoryCreated and still re-previews", async () => {
+    const handlers = renderItemWithPreview([
+      row({
+        category: "Merchandise",
+        category_source: "new",
+        bank_category: "Merchandise",
+      }),
+    ]);
+    vi.mocked(api.post).mockResolvedValue({ id: 9, name: "Merchandise" });
+    fireEvent.click(screen.getByRole("button", { name: "Create category" }));
+    await waitFor(() => {
+      expect(handlers.onCategoryCreated).toHaveBeenCalledWith("Merchandise");
+      expect(handlers.onPreview).toHaveBeenCalled();
+    });
+  });
+
+  it("creates a TYPED category name via the mapping panel's input", async () => {
+    const handlers = renderItemWithPreview([
+      row({
+        category: "Merchandise",
+        category_source: "new",
+        bank_category: "Merchandise",
+      }),
+    ]);
+    vi.mocked(api.post).mockResolvedValue({ id: 9, name: "Shopping" });
+    fireEvent.change(screen.getByLabelText(/Create as/), {
+      target: { value: "Shopping" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create category" }));
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith("/api/tracker/categories", {
+        name: "Shopping",
+        description: "",
+        is_income: false,
+      });
+    });
+    await waitFor(() => {
+      expect(handlers.onCategoryCreated).toHaveBeenCalledWith("Shopping");
       expect(handlers.onPreview).toHaveBeenCalled();
     });
   });

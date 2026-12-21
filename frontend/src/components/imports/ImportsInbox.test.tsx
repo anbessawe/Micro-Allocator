@@ -523,6 +523,54 @@ describe("ImportsInbox — categories error state", () => {
   });
 });
 
+describe("ImportsInbox — create-category refresh", () => {
+  it("refetches /api/tracker/categories after a category is created", async () => {
+    stubApi({
+      csvPreview: csvPreview([
+        previewRow({
+          category: "Merchandise",
+          category_source: "new",
+          bank_category: "Merchandise",
+        }),
+      ]),
+    });
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("exports/capital-one-2026.csv", "date,amount")]);
+    await waitFor(() => {
+      expect(screen.getByText("exports/capital-one-2026.csv")).toBeInTheDocument();
+    });
+    fireEvent.click(
+      within(itemCard("exports/capital-one-2026.csv")).getByRole("button", {
+        name: /^Preview$/i,
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Create category" }),
+      ).toBeInTheDocument();
+    });
+    const before = vi
+      .mocked(api.get)
+      .mock.calls.filter(([path]) => path === "/api/tracker/categories").length;
+    fireEvent.click(screen.getByRole("button", { name: "Create category" }));
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith("/api/tracker/categories", {
+        name: "Merchandise",
+        description: "",
+        is_income: false,
+      });
+    });
+    // The create refetches the parent's category list (StrictMode inflates
+    // the initial GET count, hence >=).
+    await waitFor(() => {
+      const after = vi
+        .mocked(api.get)
+        .mock.calls.filter(([path]) => path === "/api/tracker/categories").length;
+      expect(after).toBeGreaterThan(before);
+    });
+  });
+});
+
 /* ------------------------------- test helpers ------------------------------ */
 
 interface Deferred<T> {

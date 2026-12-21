@@ -10,6 +10,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Field } from "@/components/forms/Field";
+import { Input } from "@/components/ui/input";
 import {
   categoryNameExists,
   fallbackRows,
@@ -20,6 +22,23 @@ import type { Category, ImportPreview } from "@/types";
 
 /** Up to this many example descriptions per proposed-new-category block. */
 const MAX_EXAMPLE_ROWS = 3;
+
+/**
+ * The sign of an amount — a row is income when its amount does not start
+ * with a minus sign (the server derives `row_is_income = amount > 0` the
+ * same way; the backend trims/parses before comparing).
+ */
+function isIncomeAmount(amount: string): boolean {
+  return !amount.trim().startsWith("-");
+}
+
+/** Sign-compatible category names, alphabetical (a commit 400s cross-sign). */
+function signCompatibleNames(categories: Category[], isIncome: boolean): string[] {
+  return categories
+    .filter((category) => category.is_income === isIncome)
+    .map((category) => category.name)
+    .sort((left, right) => left.localeCompare(right));
+}
 
 export interface CategoryMappingPanelProps {
   preview: ImportPreview;
@@ -51,6 +70,9 @@ export function CategoryMappingPanel({
   const groups = newCategoryGroups(preview);
   const needsReview = fallbackRows(preview);
   const [mapSelections, setMapSelections] = useState<Record<string, string>>({});
+  /** Typed create name per group keyed by the group key — lazily seeded with
+   *  the bank label so the common one-click Create stays one click. */
+  const [typedNames, setTypedNames] = useState<Record<string, string>>({});
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
@@ -64,6 +86,11 @@ export function CategoryMappingPanel({
     } finally {
       setBusyAction(null);
     }
+  }
+
+  /** The group's typed create name — the bank label until the user edits it. */
+  function typedNameFor(key: string, fallback: string): string {
+    return typedNames[key] ?? fallback;
   }
 
   if (groups.length === 0 && needsReview.length === 0) return null;
@@ -94,14 +121,14 @@ export function CategoryMappingPanel({
             {groups.map((group) => {
               const key = `${group.name}\u0000${group.isIncome ? "income" : "payment"}`;
               const bankCategory = group.bankCategory ?? group.name;
-              const exists = categoryNameExists(categories, group.name);
+              const typedName = typedNameFor(key, group.name);
+              const trimmedName = typedName.trim();
+              const nameExists = categoryNameExists(categories, typedName);
               const signLabel = group.isIncome ? "income" : "payment";
-              const mapOptions = categories
-                .filter((category) => category.is_income === group.isIncome)
-                .map((category) => category.name)
-                .sort((left, right) => left.localeCompare(right));
+              const mapOptions = signCompatibleNames(categories, group.isIncome);
               const examples = group.rows.slice(0, MAX_EXAMPLE_ROWS);
-              const createDisabled = busy || exists;
+              const createDisabled =
+                busy || trimmedName === "" || nameExists;
               return (
                 <div
                   key={key}
@@ -126,6 +153,23 @@ export function CategoryMappingPanel({
                       )}
                     </ul>
                   </div>
+                  <Field
+                    label={`Create as (${signLabel})`}
+                    htmlFor={`create-name-${key}`}
+                    className="max-w-md"
+                  >
+                    <Input
+                      id={`create-name-${key}`}
+                      value={typedName}
+                      onChange={(event) =>
+                        setTypedNames((prev) => ({
+                          ...prev,
+                          [key]: event.target.value,
+                        }))
+                      }
+                      disabled={busy}
+                    />
+                  </Field>
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
                       type="button"
@@ -133,7 +177,7 @@ export function CategoryMappingPanel({
                       disabled={createDisabled}
                       onClick={() =>
                         void runAction(`create:${key}`, () =>
-                          onCreateCategory(group.name, group.isIncome),
+                          onCreateCategory(trimmedName, group.isIncome),
                         )
                       }
                     >
@@ -141,10 +185,15 @@ export function CategoryMappingPanel({
                         ? "Creating…"
                         : "Create category"}
                     </Button>
-                    {exists && (
+                    {trimmedName === "" && (
                       <span className="text-xs text-muted-foreground">
-                        A category named "{group.name}" already exists — map it
-                        or override rows
+                        Type a category name to create it
+                      </span>
+                    )}
+                    {trimmedName !== "" && nameExists && (
+                      <span className="text-xs text-muted-foreground">
+                        A category named "{trimmedName}" already exists — map
+                        it or override rows
                       </span>
                     )}
                     <Select
@@ -206,12 +255,9 @@ export function CategoryMappingPanel({
                             <SelectValue placeholder="Override" />
                           </SelectTrigger>
                           <SelectContent>
-                            {categories.map((category) => (
-                              <SelectItem
-                                key={category.id}
-                                value={category.name}
-                              >
-                                {category.name}
+                            {mapOptions.map((name) => (
+                              <SelectItem key={name} value={name}>
+                                {name}
                               </SelectItem>
                             ))}
                           </SelectContent>
@@ -263,14 +309,14 @@ export function CategoryMappingPanel({
                     <SelectValue placeholder="Category" />
                   </SelectTrigger>
                   <SelectContent>
-                    {categories
-                      .map((category) => category.name)
-                      .sort((left, right) => left.localeCompare(right))
-                      .map((name) => (
-                        <SelectItem key={name} value={name}>
-                          {name}
-                        </SelectItem>
-                      ))}
+                    {signCompatibleNames(
+                      categories,
+                      isIncomeAmount(row.amount),
+                    ).map((name) => (
+                      <SelectItem key={name} value={name}>
+                        {name}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
