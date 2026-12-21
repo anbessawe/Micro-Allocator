@@ -510,7 +510,7 @@ Health check: `GET /api/health`
 PostgreSQL schemas are managed by Alembic (`alembic/`). `init_db()` runs
 `alembic upgrade head` on startup, serialized by a PostgreSQL advisory lock, and
 stamps databases created before Alembic at the baseline revision
-(`0001_baseline`) before upgrading to head (currently `0008_import_batches`).
+(`0001_baseline`) before upgrading to head (currently `0009_accounts`).
 SQLite test/local databases keep using `create_all`, and
 `tests/test_migrations.py` proves the revision matches the ORM models.
 

@@ -325,7 +325,7 @@ Backfill (unbound-transaction assignment UI) rides with S1/S2.
 
 ## 9. Verification per slice
 
-Existing baseline: 271 backend / 355 frontend tests (§12.2b). Every slice:
+Baseline: 299 backend / 367 frontend tests after S1 (`2d18b81`). Every slice:
 `pytest tests/ -q`, `npx tsc --noEmit && npx vitest run && npm run build`,
 migration head assertion updated, README route/IA table updated,
 `architecturalnotes.md` §12 record appended. Real-file smoke: import the
