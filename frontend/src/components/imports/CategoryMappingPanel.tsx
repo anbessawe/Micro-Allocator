@@ -15,30 +15,15 @@ import { Input } from "@/components/ui/input";
 import {
   categoryNameExists,
   fallbackRows,
+  isIncomeAmount,
   newCategoryGroups,
+  signCompatibleNames,
 } from "@/lib/imports";
 import { safeErrorMessage } from "@/lib/format";
 import type { Category, ImportPreview } from "@/types";
 
 /** Up to this many example descriptions per proposed-new-category block. */
 const MAX_EXAMPLE_ROWS = 3;
-
-/**
- * The sign of an amount — a row is income when its amount does not start
- * with a minus sign (the server derives `row_is_income = amount > 0` the
- * same way; the backend trims/parses before comparing).
- */
-function isIncomeAmount(amount: string): boolean {
-  return !amount.trim().startsWith("-");
-}
-
-/** Sign-compatible category names, alphabetical (a commit 400s cross-sign). */
-function signCompatibleNames(categories: Category[], isIncome: boolean): string[] {
-  return categories
-    .filter((category) => category.is_income === isIncome)
-    .map((category) => category.name)
-    .sort((left, right) => left.localeCompare(right));
-}
 
 export interface CategoryMappingPanelProps {
   preview: ImportPreview;

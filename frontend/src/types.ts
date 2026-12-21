@@ -105,6 +105,10 @@ export interface Category {
   description: string;
   is_income: boolean;
   parent_category: string | null;
+  /** Exact-name row count summed across transactions, merchant rules and
+   *  recurring entries (``GET /api/tracker/categories``; 0 for locally
+   *  built fixtures). */
+  usage_count: number;
 }
 
 export interface Transaction {

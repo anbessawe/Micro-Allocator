@@ -10,6 +10,7 @@
 import { bankRows } from "@/lib/documents";
 import { buildCommitRows, fallbackRows, invalidRows } from "@/lib/imports";
 import type {
+  Category,
   DocumentCommitResult,
   DocumentKind,
   DocumentPreview,
@@ -274,6 +275,47 @@ export function scanSummary(plan: ScanPlan, added: number): string {
     );
   }
   return `Scan complete — ${parts.join(", ")}.`;
+}
+
+/**
+ * Hint shown when a scan/classification pass produced NOTHING importable
+ * (an empty plan — e.g. only an unsupported ``.png`` was dropped): the
+ * generic summary would read "0 files queued", so point at the accepted
+ * extensions instead.
+ */
+export function emptyScanHint(): string {
+  return "No importable files found — statement PDFs, .txt and .csv only.";
+}
+
+/* -------------------------------------------------------------------------- */
+/* Category usage copy (rules tab — the Categories card)                       */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Usage line for one category: "Unused" when nothing references it, the
+ * singular "1 row", else "{n} rows". Callers pass the category's usage
+ * count — the backend's ``usage_count`` already sums transactions,
+ * merchant rules and recurring entries by exact name.
+ */
+export function categoryUsageLine(usageCount: number): string {
+  if (usageCount === 0) return "Unused";
+  if (usageCount === 1) return "1 row";
+  return `${usageCount} rows`;
+}
+
+/**
+ * Default replacement target when deleting a category: "Uncategorized"
+ * when it exists in the list, else the deleted category itself — the
+ * backend creates "Uncategorized" on demand when the target is missing.
+ */
+export function defaultReplacementName(
+  categories: Category[],
+  deleted: Category,
+): string {
+  const uncategorized = categories.find(
+    (category) => category.name === "Uncategorized",
+  );
+  return uncategorized?.name ?? deleted.name;
 }
 
 const QUEUE_STATUS_LABELS: Record<QueueItemStatus, string> = {

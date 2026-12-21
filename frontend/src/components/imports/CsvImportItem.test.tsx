@@ -25,6 +25,7 @@ const CATEGORIES: Category[] = [
     description: "Groceries, restaurants",
     is_income: false,
     parent_category: null,
+    usage_count: 0,
   },
   {
     id: 2,
@@ -32,6 +33,7 @@ const CATEGORIES: Category[] = [
     description: "Credit cards, loans",
     is_income: false,
     parent_category: null,
+    usage_count: 0,
   },
   {
     id: 3,
@@ -39,6 +41,7 @@ const CATEGORIES: Category[] = [
     description: "Other sources of income",
     is_income: true,
     parent_category: null,
+    usage_count: 0,
   },
 ];
 

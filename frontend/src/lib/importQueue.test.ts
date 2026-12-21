@@ -1,12 +1,20 @@
 import { describe, expect, it } from "vitest";
 
-import type { DocumentPreview, ImportPreview, ImportPreviewRow } from "@/types";
+import type {
+  Category,
+  DocumentPreview,
+  ImportPreview,
+  ImportPreviewRow,
+} from "@/types";
 import {
   MAX_CSV_CHARS,
   MAX_SCAN_FILES,
+  categoryUsageLine,
   csvIsClean,
   defaultCsvAccount,
+  defaultReplacementName,
   documentIsClean,
+  emptyScanHint,
   isIgnoredScanPath,
   itemKey,
   classifyScanPath,
@@ -458,5 +466,62 @@ describe("walkDroppedEntries", () => {
   it("returns nothing for an empty directory", async () => {
     const walked = await walkDroppedEntries(fakeDirectory("empty", []), "");
     expect(walked).toEqual([]);
+  });
+});
+/* -------------------------------------------------------------------------- */
+/* Category usage copy + empty-scan hint                                       */
+/* -------------------------------------------------------------------------- */
+
+function categoryFixture(name: string, usageCount = 0): Category {
+  return {
+    id: name.length,
+    name,
+    description: "",
+    is_income: false,
+    parent_category: null,
+    usage_count: usageCount,
+  };
+}
+
+describe("categoryUsageLine", () => {
+  it("labels zero usages as Unused", () => {
+    expect(categoryUsageLine(0)).toBe("Unused");
+  });
+
+  it("singularizes a single row", () => {
+    expect(categoryUsageLine(1)).toBe("1 row");
+  });
+
+  it("pluralizes multiples", () => {
+    expect(categoryUsageLine(2)).toBe("2 rows");
+    expect(categoryUsageLine(47)).toBe("47 rows");
+  });
+});
+
+describe("defaultReplacementName", () => {
+  it("prefers the Uncategorized category when it exists", () => {
+    const categories = [
+      categoryFixture("Housing"),
+      categoryFixture("Uncategorized"),
+    ];
+    expect(
+      defaultReplacementName(categories, categoryFixture("Food & Dining")),
+    ).toBe("Uncategorized");
+  });
+
+  it("falls back to the deleted category when Uncategorized is absent", () => {
+    const deleted = categoryFixture("Food & Dining");
+    expect(defaultReplacementName([categoryFixture("Housing")], deleted)).toBe(
+      "Food & Dining",
+    );
+    expect(defaultReplacementName([], deleted)).toBe("Food & Dining");
+  });
+});
+
+describe("emptyScanHint", () => {
+  it("points at the accepted extensions", () => {
+    expect(emptyScanHint()).toBe(
+      "No importable files found — statement PDFs, .txt and .csv only.",
+    );
   });
 });

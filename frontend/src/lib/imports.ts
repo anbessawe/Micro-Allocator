@@ -176,6 +176,26 @@ export function categoryNameExists(
   return categories.some((category) => categoryNameKey(category.name) === key);
 }
 
+/**
+ * The sign of an amount — a row is income when its amount does not start
+ * with a minus sign (the server derives `row_is_income = amount > 0` the
+ * same way; the backend trims/parses before comparing).
+ */
+export function isIncomeAmount(amount: string): boolean {
+  return !amount.trim().startsWith("-");
+}
+
+/** Sign-compatible category names, alphabetical (a commit 400s cross-sign). */
+export function signCompatibleNames(
+  categories: Category[],
+  isIncome: boolean,
+): string[] {
+  return categories
+    .filter((category) => category.is_income === isIncome)
+    .map((category) => category.name)
+    .sort((left, right) => left.localeCompare(right));
+}
+
 export interface ImportSummary {
   ready: number;
   duplicates: number;
