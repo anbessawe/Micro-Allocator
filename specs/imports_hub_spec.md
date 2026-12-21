@@ -178,15 +178,7 @@ Known gaps / decisions recorded for this slice:
    purchases, they land in `Other Income` (sign fallback) — the reviewer
    must fix the extraction before committing; no auto-flip heuristic in this
    slice.
-2. **Combined multi-account statements** (Navy Federal) — `BankStatementFields`
-   has one `account` and only `account` is editable (`EDITABLE_FIELD_KEYS`
-   excludes `bank_statement`), rows cannot be split/edited in the preview.
-   So one Navy PDF commits every extracted row under one account label, and
-   the checking/savings transfer pairs double-count if both sides are
-   extracted. This slice: document the limitation (use one label such as
-   `Navy Federal 7077096985/3097190072` and pick/extract only one side, or
-   accept the duplicate pairs); row editing / multi-account splitting is a
-   deferred follow-up.
+2. **Combined multi-account statements** (Navy Federal) — **SHIPPED (`279b53b`, see note.md §12.2b)**: `BankRow.account` carries a per-row account label (the LLM labels each row with its section heading via the rewritten `bank_prompt()`); `_bank_account_groups` / `_effective_row_account` group rows by effective account and `_commit_bank` creates **one import batch per account** (`DocumentCommitResult.batch_ids`, `batch_id` = first); `_fields_payload` computes a per-account-group `rows_status`; the preview grid gains an **Account** column; `commitFieldsFor` carries the preview's `rows` verbatim so the commit no longer imports nothing. This slice's limitation (one label, double-counted transfer pairs) is superseded by that fix.
 3. **Account-label stability** — `import_hash` = account|date|amount|description,
    so every statement of one account must use the same `account` string for
    cross-statement dedupe. The LLM-extracted `fields.account` is primary;
@@ -411,10 +403,7 @@ export async function walkDroppedEntries(entry: EntryLike, prefix: string): Prom
   + watcher (cron alongside the scheduler or a web-container loop) reusing
   the preview/commit services, processed/failed/quarantine moves, and an
   auto-commit policy decision.
-- **Combined multi-account statement splitting** — row editing / per-row
-  account selection / a split-by-account action for PDFs that carry two
-  accounts (Navy Federal `*_STMSSCM.pdf`); today one statement commits to
-  one `account` label.
+- ~~**Combined multi-account statement splitting**~~ — **SHIPPED `279b53b`** (note.md §12.2b): per-row account labels, one import batch per account, preview Account column, per-account duplicate status; no row-editing UI was added — the reviewer picks the account label and the per-row labels come from the extraction.
 - **Credit-card sign auto-correction** — if the LLM still returns raw
   statement signs for credit-card statements after the prompt guidance, a
   deterministic per-statement sign flip + reconciliation against the
@@ -430,3 +419,8 @@ account-label suggestion. Dry run against the real
 `~/Downloads/Financial Statements` folder (30 files) folded in: account
 fallback prefers account-number lines, credit-card prompt guidance, CSV
 account-label stability hint, combined-statement limitation recorded.
+
+**Post-ship fix (`279b53b`, 2026-12-21):** combined multi-account splitting
+shipped (gap #2 above) together with the commit-rows / null-cell /
+voucher-header bug fixes — see note.md §12.2b. 271 backend / 355 frontend
+(26 files), tsc clean, build green.

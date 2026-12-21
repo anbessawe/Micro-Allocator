@@ -640,6 +640,14 @@ cd frontend && npm test && npm run build
   values go through the same coerce/warnings chain (missing keys or bad
   values → 422). The queue items render the preview fields as an editable
   form; TIN/EIN rows are masked with a reveal toggle.
+- Bank statements (`bank_statement`) carry a per-row `account` label: a
+  combined statement (e.g. Navy Federal checking + savings in one PDF) is
+  committed as **one `ImportBatch` per effective account** (row label, else
+  the statement `account`), each with its own dedupe hash; the commit result
+  returns `batch_ids` (plus `batch_id` = the first) and the preview's
+  `rows_status` flags duplicates per account. The commit's `fields` must
+  carry the preview's `rows` array — the Imports inbox does this
+  automatically.
 - `GET /api/documents`, `DELETE /api/documents/{id}` — document-upload audit
   history (newest first) and per-row delete.
 - `GET /api/documents/tax-documents` — read-only committed W-2/1099 records,
