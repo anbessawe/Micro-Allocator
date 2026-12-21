@@ -46,7 +46,7 @@ deterministic side never calls it.
 | `specs/` | Per-feature design docs (imports hub, documents extraction, mortgage planner/spec, …) | Before extending a shipped feature. |
 | `fixtures/`, `exports/`, `data/` | Test fixtures, export dumps, SQLite/DB files (`data/paper_ledger.db`, `data/live_ledger.db`) | Rarely. |
 | `runner.py` | CLI entry for the core engine | CLI work. |
-| `docker-compose.prod.yml`, `Dockerfile` | Prod stack (postgres + api + caddy?) | Deploy. See §6. |
+| `docker-compose.prod.yml`, `Dockerfile` | Prod stack (postgres + web + scheduler; CI publishes the image to GHCR and deploys over Tailscale SSH). | Deploy. See §6. |
 
 ---
 
@@ -106,7 +106,7 @@ deterministic side never calls it.
 
 | Path | Role |
 |---|---|
-| `types.ts` | ALL API types. S1 block starts ≈ line 1015 (`Account`, `AccountKind`, activity, transfers, reconciliation, forecast) |
+| `types.ts` | ALL API types. S1 block starts ≈ line 1029 (`AccountKind`, `Account`, activity, transfers, reconciliation, forecast) |
 | `lib/api.ts` | `api.get/post/put/delete` + auth; the only HTTP layer |
 | `lib/hooks.ts` | `useAsyncData` (the data-fetch pattern everywhere) |
 | `lib/accounts.ts` | **Pure helpers, already unit-tested**: `bankCommitAccountIds` (label→ids for commit), `defaultBankSelections` (preview→selections), `groupAccountsByKind`, `accountDisplayName` |
@@ -122,7 +122,7 @@ deterministic side never calls it.
 ### 4.2 The import flow (most-edited path — know this cold)
 
 1. `ImportsInbox` queues files (`planScan`), runs sequential document previews (`previewDocument` → `POST /api/documents/preview`), and seeds `defaultBankSelections` so every label starts pre-bound to its best match.
-2. `DocumentImportItem` renders review UI; **bind-Selects exist at 379–446 but render only when the parent passes `accounts` + `onAccountSelectionChange`**.
+2. `DocumentImportItem` renders review UI; **bind-Selects exist at ≈461–527 but render only when the parent passes `accounts` + `onAccountSelectionChange`**.
 3. `commitDocument`/`commitDocumentClean` post `POST /api/documents/commit` **with** `account_ids` (per-label selections via `bankCommitAccountIds`); backend contract ready (`DocumentCommitRequest.account_ids`).
 4. Backend `_commit_bank` binds per label group via `_resolve_group_account_ids`; unbound labels fall back to `_auto_create_account` (D11 digits-first, then institution+number); result carries `batch_ids` + `bound_accounts` + warnings. `CommitConfirmation` then renders the post-commit panel (counts, label → account, "Auto-created" badge, Banking-settings hint) and `ImportsInbox` calls `accounts.reload()` so new accounts appear immediately.
 5. CSV path is fully wired (`CsvImportItem` → `accountId` → `commit_import`).
@@ -157,7 +157,21 @@ co-located `*.test.ts(x)` next to sources.
 
 ---
 
-## 7. Current state / open threads (as of this commit)
+## 7. Gotchas (live quirks — absorbed from the old note.md §6)
+
+- **`formatPercent` has two behaviors.** Numbers → `toFixed(1)`; decimal strings → integer string-shift truncation at 2 decimals (not rounding). The Tax tab deliberately uses its own `rateToPercentLabel`. Update tests + call sites knowingly.
+- **No JSON floats for money.** Pydantic `_strict_decimal` rejects floats/bools/non-finite; scenario payloads use `_reject_json_floats` (422). `MultiLineChart` converts to JS `Number` for SVG geometry only — display, not money math.
+- **Uploads are pure JSON, not multipart.** CSV imports send `{csv_text}`; document uploads send `{text}`/`{raw_base64}` (client-side base64). No `UploadFile`/`python-multipart` anywhere — keep it that way.
+- **Cadence occurrence math lives in `sections._occurrence_offsets`** — returns `(label_index, months_from_start)` pairs; `months_from_start` is what `duration_months` cuts off against. Legacy named scenarios saved before cadence default to `monthly` on apply.
+- **OCR is Ghostscript + Tesseract, degrade-safe.** `ocr_pdf_pages` fails safe to `([], [])`; `MAX_PDF_PAGES = 25` → 400. Tests monkeypatch `subprocess.run` — no real binary/LLM/network in the suite; bootstrap env vars before importing the app (copy `tests/test_api_tax.py`).
+- **`LLM_HOST` guard is warn-only.** Unset counts as local; `100.` (Tailscale CGNAT) is on the local list, so prod's omlx endpoint (`100.92.57.68:11434`) passes silently. omlx requires a non-empty `Bearer` key.
+- **Alembic parity.** `tests/test_migrations.py` asserts head == `0012_income_sources`; every new migration updates that assertion. Use `op.batch_alter_table` when altering existing tables/constraints (SQLite-safe).
+- **`InvestmentsSettings.splits` must include all four buckets** (`core`, `radar`, `shield`, `income`) summing to 1 — a GET→PUT round trip used to 422 when `income` was dropped.
+- **Testing-library quirks.** jsdom `File` lacks `.text()`/`webkitRelativePath` (define in helpers); Radix Select needs `fireEvent.click(trigger)` then `click(itemText)`; AG Grid rows render async (`findByText`); StrictMode inflates `api.get` counts (assert `>=`); `mockReset()` in `beforeEach` wipes factory impls; `getByText` is exact-normalized — use function matchers for split/long text.
+
+---
+
+## 8. Current state / open threads (as of this commit)
 
 - **Shipped:** S1–S5 + pair_legs fix + mortgage-sniff + docs + import auto-create slice (`fa93f6f`: silent account auto-create at commit + post-commit `CommitConfirmation` panel; `bound_accounts`; `accounts.reload()` after commit); CI green (332 backend / 410 frontend).
 - **Queued:** router `ValueError→400` boilerplate collapse; incomes/forecast
@@ -168,10 +182,11 @@ co-located `*.test.ts(x)` next to sources.
 
 ---
 
-## 8. Maintenance rules for this file
+## 9. Maintenance rules for this file
 
 1. When a folder's purpose changes → edit §2.
 2. When a new service/router/schema block ships → add a row (§3) — one line, keep it terse.
 3. When a lib helper or component becomes load-bearing → §4.
 4. When the test baseline changes → §5.
-5. Never paste code here; this file is a map, not a narrative (narrative lives in `architecturalnotes.md` §12).
+5. When a live quirk bites (or one is found) → add it to §7 (gotchas).
+6. Never paste code here; this file is a map, not a narrative (narrative lives in `architecturalnotes.md` §12).

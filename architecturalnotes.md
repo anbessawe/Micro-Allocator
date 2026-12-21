@@ -12,17 +12,17 @@
 
 | # | Decision | Status |
 |---|---|---|
-| D1 | New `accounts` entity (institution, type, account number) as the backbone of every imported transaction; existing free-text account labels migrate onto it | ☐ proposed |
-| D2 | New `Transfers` concept: inter-account money movement (card payment, mortgage payment from checking, NFCU internal transfers) is ONE row + a pair link, excluded from income/payment reports and counted once in net worth | ☐ proposed |
-| D3 | New **Banking** section between Payments and Imports (report + forecast + settings); settings owns accounts, mapping rules | ☐ proposed |
-| D4 | Incomes rearchitected as **gross-to-net**: source categories (employer deposits, W-2, personal deposits) + allocation categories (401k, healthcare, deferred comp, garnishment, taxes) | ☐ proposed |
-| D5 | W-2 becomes the gross baseline; deposits reconcile against it (variance = deferred/withheld allocations) | ☐ proposed |
-| D6 | Two mortgages supported natively (NFCU 8050512014 + NewRez 0580112914) as two `accounts` rows of type `mortgage`; planner is per-loan, Banking shows combined | ☐ proposed |
-| D7 | 401k/investments alignment deferred until the user supplies the W-2 template + investment-account statements (§11 Q6) | ☐ agreed |
-| D8 | BOA templates are now TWO files: `BankOfAmericaTemplateDebit.pdf` (checking `3340 2895 5110`) and `BankOfAmericaTemplateCredit.pdf` (Visa Signature card `4400 6600 2720 2802` — a NEW account, not a duplicate) | ☐ confirmed 2026-12-21 |
+| D1 | New `accounts` entity (institution, type, account number) as the backbone of every imported transaction; existing free-text account labels migrate onto it | ✅ shipped S1 (`2d18b81`) |
+| D2 | New `Transfers` concept: inter-account money movement (card payment, mortgage payment from checking, NFCU internal transfers) is ONE row + a pair link, excluded from income/payment reports and counted once in net worth | ✅ shipped S2 (`0010_transfers`) |
+| D3 | New **Banking** section between Payments and Imports (report + forecast + settings); settings owns accounts, mapping rules | ✅ shipped S1/S5 (`/banking/report\|forecast\|settings`) |
+| D4 | Incomes rearchitected as **gross-to-net**: source categories (employer deposits, W-2, personal deposits) + allocation categories (401k, healthcare, deferred comp, garnishment, taxes) | ✅ shipped S4 (`0012_income_sources`) |
+| D5 | W-2 becomes the gross baseline; deposits reconcile against it (variance = deferred/withheld allocations) | ☐ placeholder — D12 defers the full wiring; the variance card lights up when a W-2 exists |
+| D6 | Two mortgages supported natively (NFCU 8050512014 + NewRez 0580112914) as two `accounts` rows of type `mortgage`; planner is per-loan, Banking shows combined | ✅ shipped S5 (`DebtSummaryCard` + per-loan planner) |
+| D7 | 401k/investments alignment deferred until the user supplies the W-2 template + investment-account statements (§11 Q6) | ☐ agreed — **gates S6** |
+| D8 | BOA templates are now TWO files: `BankOfAmericaTemplateDebit.pdf` (checking `3340 2895 5110`) and `BankOfAmericaTemplateCredit.pdf` (Visa Signature card `4400 6600 2720 2802` — a NEW account, not a duplicate) | ☑ confirmed 2026-12-21 |
 | D9 | Import strategy: existing Imports hub, folder-select run (no watched folder yet) | ☑ agreed 2026-12-21 |
 | D10 | Card payments are **transfers** (D2 applied to BOA Visa + Capital One cards) | ☑ agreed 2026-12-21 |
-| D11 | Card numbers / account numbers are parsed automatically as account identifiers | ☑ agreed 2026-12-21 |
+| D11 | Card numbers / account numbers are parsed automatically as account identifiers | ☑ agreed 2026-12-21 — extended by the auto-create slice (`fa93f6f`: digits-first → institution+number → label-as-institution) |
 | D12 | W-2 + garnishment/deferred inputs arrive **later**; S4 holds architectural space for allocations now and ships the deposit-side first | ☑ agreed 2026-12-21 |
 | D13 | Two mortgages: per-loan cards + combined debt summary in Banking; payoff planner runs per loan | ☑ confirmed 2026-12-21 |
 | D14 | Both Capital One CSVs are **credit-card** accounts (6132 and 3683, kind `credit_card`); together with the BOA Visa they make three card accounts total | ☑ confirmed 2026-12-21 |
@@ -571,3 +571,37 @@ migration head assertion updated, README route/IA table updated,
   the 3 committed pairs' leg directions inverted (311/313/315 → inflow,
   318/319/323 → outflow) and the Transfer notes re-taken from the new
   outflow leg ("Transfer To Checking"); prod deployed on `869d6ef`.
+- 2026-12-21: **Import auto-create slice (`fa93f6f`, pushed; docs refresh
+  `23f3ae8`).** User decision: **silent auto-create at commit + post-commit
+  confirmation panel** (no pre-commit checkbox). Backend
+  (`api/services/documents.py`, `api/schemas.py`): `CommittedAccountLabel`
+  schema + `DocumentCommitResult.bound_accounts`; `_account_spec_from_label`
+  parses statement labels deterministically — number = first run of 4+ digit
+  groups joined by spaces/dashes (`3340 2895 5110`), kind from the ordered
+  `_ACCOUNT_KIND_KEYWORDS` list ("credit card" before "card", etc.),
+  institution = text before the kind keyword or number, label = full
+  original verbatim (≤120 chars), no 4+ digit number → `None` (unbound);
+  `_auto_create_account` mirrors `_match_account_labels` (digits-first, then
+  institution+number, then label-as-institution) and emits the
+  "Auto-created account '<label>' from the statement label." warning — a bad
+  label never fails the commit, it stays unbound; `_commit_bank_group`
+  refactor + `_BankCommitAccumulator`; `_commit_bank` returns `bound_accounts`
+  (wired into `commit_document`). Frontend: `CommitConfirmation` panel
+  (counts, label → account, "Auto-created" badge via the warning text,
+  Banking-settings hint; non-bank kinds keep the plain line); `ImportsInbox`
+  seeds `defaultBankSelections`, sends `account_ids` on both commit paths and
+  calls `accounts.reload()` after commit. Golden fixtures updated for the new
+  contract (a group left unbound by missing/duplicate/short `account_ids` now
+  resolves via number-matching or auto-create instead of staying unbound —
+  D11 digits-only matching). **332 backend / 410 frontend tests green**; tsc
+  clean; build green. Prod deploy walkthrough pending (Banking settings →
+  imports → Banking report). S6 still awaits the W-2 template + investment
+  statements (D7/D12).
+- 2026-12-21: **.md consolidation (`docs` commit).** note.md trimmed from
+  748 → ~360 lines (duplicated §1–§6 rules/verification/code-map/contracts/
+  gotchas folded into `CODEBASE.md` §5/§7 + `README.md`; TL;DR rewritten to
+  HEAD `23f3ae8`; §11/§12 numbering preserved for the `specs/*.md`
+  cross-references); `CODEBASE.md` gained a §7 gotchas section (absorbed
+  from note.md §6) + line-ref fixes + the §9 maintenance rule; `README.md`
+  config block fixed (omlx-on-m4-max note) + the auto-create/confirmation-
+  panel IA note; this file's §0 decision log flipped to shipped statuses.

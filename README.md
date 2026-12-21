@@ -97,6 +97,15 @@ Notes:
   every import batch (revert) and every document audit row; the rules tab
   owns the category list (usage counts + delete-with-replacement, defaulting
   to "Uncategorized") and the merchant rules.
+- **Account auto-create at commit** — when a bank-statement label matches no
+  account, the commit **silently auto-creates** it from the label (number
+  parsing first — e.g. `EveryDay Checking - 7077096985` → institution
+  `EveryDay`, kind `checking`, number `7077096985`; then institution+number;
+  a label with no 4+ digit number stays unbound with a warning, never fails
+  the commit). The commit response carries `bound_accounts` and the inbox
+  shows a **confirmation panel** (imported/skipped counts, every label → the
+  account it bound to, an "Auto-created" badge, and a hint to review/rename
+  in Banking settings); the account list reloads immediately.
 - **CSV bank import** (the hub's CSV pipeline): upload a statement CSV →
   preview parsed rows with suggested categories, duplicate flags and parse
   errors → commit the approved rows. Headers are
@@ -467,6 +476,12 @@ LLM_API_KEY=
 CONFIG_PATH=config.yaml
 CORS_ORIGINS=
 ```
+
+**LLM note:** the LLM is the **omlx server on m4-max** (Tailscale
+`100.92.57.68:11434`, model `Qwen4-35B-A3B-Uncensored-oQ4e-mtp`, key via
+`LLM_API_KEY`) — not Ollama; the `OLLAMA_HOST`/`host.docker.internal`
+fallbacks in compose/deploy are a harmless legacy default. In prod
+`LLM_HOST=http://100.92.57.68:11434` over the tailnet.
 
 For Docker Compose, `web` connects to the bundled PostgreSQL service using
 `DATABASE_URL` built from `POSTGRES_USER`, `POSTGRES_PASSWORD`, and

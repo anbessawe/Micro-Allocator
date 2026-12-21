@@ -1,4 +1,4 @@
-- **Orientation First:** Read `CODEBASE.md` (the folder/symbol map + test/deploy commands) before grepping or reading files; it exists so sessions stop re-exploring the tree. Keep it updated when structure changes (see its §8).
+- **Orientation First:** Read `CODEBASE.md` (the folder/symbol map + test/deploy commands) before grepping or reading files; it exists so sessions stop re-exploring the tree. Keep it updated when structure changes (see its §9).
 - **Accuracy Over Brevity:** Never sacrifice correctness, edge-case handling, or input validation to save lines. Keep files focused on a single responsibility. Every public function MUST have complete type hints and explicit error handling.
 - **Architectural Air-Gap (Enforced by AST Test):** `core/` MUST be 100% deterministic Python and MUST NEVER import `ai`, `ollama`, `httpx`, `requests`, or `edgar`.
 - **Financial & Tax Precision:** ALL currency, share counts, prices, and tax math MUST use `decimal.Decimal` (`ROUND_HALF_UP`) and be stored as `TEXT` in SQLite. NEVER use `float` for money.
