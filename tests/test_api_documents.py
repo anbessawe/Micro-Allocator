@@ -1341,6 +1341,23 @@ def test_sniff_pdf_detects_1099_kinds() -> None:
     assert documents_service.sniff_pdf([TAX_1099_DIV_TEXT]) == "tax_1099"
 
 
+def test_sniff_pdf_accepts_joined_string_form() -> None:
+    """Regression: the preview/commit paths pass the already-joined text.
+
+    ``sniff_pdf`` joins a list with ``\\n``; a bare string would be joined
+    character-by-character (``\\n`` between every character), so a mortgage
+    hint like "escrow" would never match and every PDF would sniff as
+    ``bank_statement``. The string form must match identically.
+    """
+    mortgage_text = "MORTGAGE STATEMENT\nAccount 0580112914\nEscrow analysis\nLoan Number 8050512014"
+    joined = "\n\n".join(mortgage_text.split("\n"))
+    assert documents_service.sniff_pdf(mortgage_text) == "mortgage"
+    assert documents_service.sniff_pdf([mortgage_text]) == "mortgage"
+    assert documents_service.sniff_pdf(joined) == "mortgage"
+    assert documents_service.sniff_pdf("Bank of America checking statement") == "bank_statement"
+    assert documents_service.sniff_pdf(["form w-2", "wage and earnings"]) == "w2"
+
+
 def test_preview_tax_1099_extracts_and_quantizes(
     client: TestClient, monkeypatch
 ) -> None:

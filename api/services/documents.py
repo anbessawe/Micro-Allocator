@@ -22,7 +22,7 @@ import subprocess
 import tempfile
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy import select
@@ -130,9 +130,18 @@ class EditedFieldsError(DocumentPreviewError):
 # ---------------------------------------------------------------------------
 
 
-def sniff_pdf(page_texts: List[str]) -> str:
-    """Guess the document kind from concatenated page text."""
-    text = "\n".join(page_texts).lower()
+def sniff_pdf(page_texts: Union[List[str], str]) -> str:
+    """Guess the document kind from concatenated page text.
+
+    Accepts either the per-page list (each page is one text blob) or an
+    already-joined string (the preview/commit call sites pass ``joined``);
+    joining the two forms identically keeps the hint matching intact — a
+    bare string would otherwise be joined character-by-character.
+    """
+    if isinstance(page_texts, str):
+        text = page_texts.lower()
+    else:
+        text = "\n".join(page_texts).lower()
     if "form w-2" in text or "wage and earnings statement" in text:
         return "w2"
     if any(hint in text for hint in ("form 1099-int", "form 1099-div", "1099-int", "1099-div")):
