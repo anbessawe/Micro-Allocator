@@ -94,6 +94,9 @@ export interface DocumentQueueItem extends QueueItemBase {
   preview: DocumentPreview | null;
   /** Editable fields form state (raw strings, one per editable key). */
   editedFields: Record<string, string>;
+  /** S1: bank-statement account binding — label → chosen account id
+   *  (null = leave unbound). Only populated for bank statements. */
+  accountSelections: Record<string, number | null>;
   /** §11.5b: whether this item's TIN/EIN row is revealed. */
   tinRevealed: boolean;
   commitResult: DocumentCommitResult | null;

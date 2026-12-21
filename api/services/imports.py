@@ -850,6 +850,7 @@ def commit_import(
             notes=row.notes.strip() or note_text,
             import_hash=row_hash,
             import_batch_id=batch.id if batch is not None else None,
+            account_id=payload.account_id,
         )
         db.add(transaction)
         created.append(transaction)

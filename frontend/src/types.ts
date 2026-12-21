@@ -825,6 +825,12 @@ export interface DocumentPreview {
   /** Minimum per-page mean OCR confidence (0-100) across OCR'd pages;
    * null when not OCR'd or the TSV sidecar was missing/unparseable. */
   ocr_confidence: number | null;
+  /** S1: effective account labels in first-appearance order (one per
+   * import group); empty for non-bank kinds. */
+  account_labels?: string[];
+  /** S1: per-label existing-account match (D11), or null when the label
+   * matches nothing and the user must create/choose an account. */
+  account_matches?: (Account | null)[];
 }
 
 export interface DocumentCommitResult {
@@ -929,5 +935,66 @@ export interface MortgageSuggestion {
   duration_months: number;
   cadence: string;
   notes: string;
+}
+
+/* ------------------------- S1 accounts backbone --------------------------- */
+
+/** Account kind discriminator (backend ``ACCOUNT_KINDS``). */
+export type AccountKind =
+  | "checking"
+  | "savings"
+  | "credit_card"
+  | "mortgage"
+  | "investment"
+  | "employer"
+  | "other";
+
+/** One banking/loan/card account (Banking section backbone). */
+export interface Account {
+  id: number;
+  institution: string;
+  kind: AccountKind;
+  /** Digits-only normalized account number ("" when none). */
+  account_number: string;
+  label: string;
+  is_asset: boolean;
+  interest_rate_percent: string | null;
+  lender: string;
+  loan_number: string;
+  notes: string;
+  /** Transactions bound to this account. */
+  transaction_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AccountsResponse {
+  accounts: Account[];
+}
+
+/** One calendar month of one account's flows (Banking report). */
+export interface AccountActivityPoint {
+  month: string;
+  inflow: string;
+  outflow: string;
+  net: string;
+  transaction_count: number;
+}
+
+/** Per-account monthly in/out series plus unbound-transaction stats. */
+export interface AccountActivityResponse {
+  account: Account;
+  months: AccountActivityPoint[];
+  total_inflow: string;
+  total_outflow: string;
+  total_net: string;
+  unbound_transaction_count: number;
+  unbound_inflow: string;
+  unbound_outflow: string;
+}
+
+export interface AccountBindResult {
+  bound: number;
+  account_id: number;
 }
 

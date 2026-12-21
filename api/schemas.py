@@ -414,6 +414,9 @@ class ImportCommitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     account: str = Field(default="", max_length=80)
+    #: S1 binding: the accounts row the committed rows belong to; null
+    #: leaves the rows unbound (backfilled later from Banking settings).
+    account_id: Optional[int] = None
     filename: str = Field(default="", max_length=200)
     #: Transaction source label; defaults to ``"CSV Import"`` for the CSV
     #: importer. The bank-statement document path overrides it with
@@ -1938,6 +1941,14 @@ class DocumentPreview(BaseModel):
     #: null when the document was not OCR'd or OCR returned no confidence
     #: (fail-safe — never blocks the preview).
     ocr_confidence: Optional[float] = None
+    #: S1 binding (bank statements only): the effective account labels in
+    #: first-appearance order (one per import group), so the review UI can
+    #: offer an account per group before commit. Empty for other kinds.
+    account_labels: List[str] = []
+    #: For each account label, the existing accounts row matched by the
+    #: deterministic label/number resolution (D11), or null when the label
+    #: matches nothing and the user must create/choose one.
+    account_matches: List[Optional[AccountResponse]] = []
 
 
 class DocumentCommitRequest(BaseModel):
@@ -1953,11 +1964,28 @@ class DocumentCommitRequest(BaseModel):
     #: and the values are validated against the kind's fields model (missing
     #: keys or bad values → 422). Null keeps the re-extract-from-bytes path.
     fields: Optional[Dict[str, Any]] = None
+    #: S1 binding (bank statements only): one accounts row per effective
+    #: account label, in first-appearance order of the statement's groups.
+    #: The commit validates the list length against the account groups and
+    #: binds each group's rows to its account; null leaves rows unbound.
+    account_ids: Optional[List[int]] = None
 
     @field_validator("filename")
     @classmethod
     def _strip_filename(cls, value: str) -> str:
         return value.strip()
+
+    @field_validator("account_ids")
+    @classmethod
+    def _validate_account_ids(cls, value: Optional[List[int]]) -> Optional[List[int]]:
+        if value is None:
+            return value
+        cleaned: List[int] = []
+        for item in value:
+            if not isinstance(item, int) or isinstance(item, bool) or item < 1:
+                raise ValueError("account_ids entries must be positive integers")
+            cleaned.append(item)
+        return cleaned
 
 
 class DocumentCommitResult(BaseModel):
@@ -2101,3 +2129,174 @@ class DocumentImportResponse(BaseModel):
                 return []
             return value.split("\n")
         raise ValueError("Stored warnings text must be a string")
+
+
+# ---------------------------------------------------------------------------
+# S1 accounts backbone (architecturalnotes.md §5.1)
+# ---------------------------------------------------------------------------
+
+#: Allowed account kinds; ``other`` is the fail-safe default.
+ACCOUNT_KINDS = (
+    "checking",
+    "savings",
+    "credit_card",
+    "mortgage",
+    "investment",
+    "employer",
+    "other",
+)
+
+
+class AccountCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    institution: str = Field(min_length=1, max_length=120)
+    kind: Literal[
+        "checking",
+        "savings",
+        "credit_card",
+        "mortgage",
+        "investment",
+        "employer",
+        "other",
+    ] = "other"
+    #: Account/card number as parsed from statements (D11); "" when the
+    #: institution never shows one. Digits, spaces and dashes only.
+    account_number: str = Field(default="", max_length=40)
+    label: str = Field(min_length=1, max_length=120)
+    is_asset: bool = True
+    interest_rate_percent: Optional[Decimal] = None
+    lender: str = Field(default="", max_length=120)
+    loan_number: str = Field(default="", max_length=60)
+    notes: str = Field(default="", max_length=2000)
+
+    @field_validator("interest_rate_percent", mode="before")
+    @classmethod
+    def _none_to_null(cls, value: object) -> object:
+        """Accept a cleared optional rate field sent as JSON null."""
+        return value
+
+    @field_validator(
+        "institution", "account_number", "label", "lender", "loan_number", "notes"
+    )
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+
+class AccountUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    institution: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    kind: Optional[
+        Literal[
+            "checking",
+            "savings",
+            "credit_card",
+            "mortgage",
+            "investment",
+            "employer",
+            "other",
+        ]
+    ] = None
+    account_number: Optional[str] = Field(default=None, max_length=40)
+    label: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    is_asset: Optional[bool] = None
+    interest_rate_percent: Optional[Decimal] = None
+    lender: Optional[str] = Field(default=None, max_length=120)
+    loan_number: Optional[str] = Field(default=None, max_length=60)
+    notes: Optional[str] = Field(default=None, max_length=2000)
+
+    @field_validator(
+        "institution", "account_number", "label", "lender", "loan_number", "notes"
+    )
+    @classmethod
+    def _strip_optional(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+
+class AccountResponse(BaseModel):
+    """Read-only account row; money travels as a decimal string."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    institution: str
+    kind: str
+    account_number: str
+    label: str
+    is_asset: bool
+    interest_rate_percent: Optional[Decimal] = None
+    lender: str
+    loan_number: str
+    notes: str
+    #: Transactions bound to this account (attached by the router).
+    transaction_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class AccountsResponse(BaseModel):
+    accounts: List[AccountResponse]
+
+
+class AccountMatch(BaseModel):
+    """One import-path account resolution result (D11 binding)."""
+
+    #: The normalized account number the importer parsed ("" when none).
+    account_number: str
+    #: Existing account matched by normalized ``(institution, number)``,
+    #: or null when the importer must propose a new account.
+    account: Optional[AccountResponse] = None
+    #: Suggested label when no account matched (statement account line or
+    #: filename stem), truncated to 120 chars.
+    suggested_label: str = ""
+
+
+class AccountBindRequest(BaseModel):
+    """Bind transactions (and optionally a batch) to one account."""
+
+    account_id: int
+    #: Restrict the binding to one import batch; null binds every row
+    #: currently unbound.
+    import_batch_id: Optional[int] = None
+
+
+class AccountBindResult(BaseModel):
+    bound: int
+    account_id: int
+
+
+class AccountActivityPoint(BaseModel):
+    """One calendar month of one account's flows (Banking report)."""
+
+    #: ``YYYY-MM`` calendar month.
+    month: str
+    inflow: Decimal
+    outflow: Decimal
+    net: Decimal
+    transaction_count: int
+
+
+class AccountActivityResponse(BaseModel):
+    """Per-account monthly in/out series plus totals (Banking report tab)."""
+
+    account: AccountResponse
+    months: List[AccountActivityPoint]
+    total_inflow: Decimal
+    total_outflow: Decimal
+    total_net: Decimal
+    #: Transactions still unbound to any account (backfill surface).
+    unbound_transaction_count: int = 0
+    unbound_inflow: Decimal = Decimal("0.00")
+    unbound_outflow: Decimal = Decimal("0.00")
+
+
+class AccountKindGroup(BaseModel):
+    """Accounts grouped by kind for the Banking report overview."""
+
+    kind: str
+    accounts: List[AccountResponse]

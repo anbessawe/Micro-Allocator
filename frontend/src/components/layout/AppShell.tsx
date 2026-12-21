@@ -70,6 +70,13 @@ const NAV_ITEMS = [
     defaultTab: "report",
   },
   {
+    section: "banking",
+    label: "Banking",
+    description: "Accounts, transfers & reconciliation",
+    icon: Landmark,
+    defaultTab: "report",
+  },
+  {
     section: "imports",
     label: "Imports",
     description: "Upload, review & history",

@@ -10,6 +10,10 @@ A deterministic personal-finance and micro-investing workspace:
 - **Incomes** — income reporting, transaction entry, and growth projections.
 - **Payments** — outflow reporting (including child support and mortgage),
   transaction entry, and inflation projections.
+- **Banking** (S1) — the accounts backbone: bank/card/lender accounts with
+  normalized account numbers, per-account monthly money in/out reports, and
+  import binding (CSV commits carry `account_id`; bank statements bind per
+  extracted account label). Transfers and reconciliation land in S2/S3.
 
 micro-allocator is a deterministic personal-finance and micro-investing
 workspace delivered as a React + FastAPI + PostgreSQL web application. The
@@ -46,9 +50,9 @@ are.
 ## Information architecture
 
 Primary navigation order: **Overall → Investments → Incomes → Payments →
-Tax → Imports**. Each section has URL-addressable tabs (Investments/
+Banking → Imports → Tax**. Each section has URL-addressable tabs (Investments/
 Incomes/Payments carry report/forecast/settings; Tax is a read-only report
-section; Imports carries inbox/history/rules):
+section; Banking carries report/settings; Imports carries inbox/history/rules):
 
 | Section | Routes | Tabs |
 | --- | --- | --- |
@@ -56,6 +60,7 @@ section; Imports carries inbox/history/rules):
 | Investments | `/investments/report`, `/investments/forecast`, `/investments/settings` | Current portfolio, what-if forecast, persisted strategy settings |
 | Incomes | `/incomes/report`, `/incomes/forecast`, `/incomes/settings` | Income summary and transactions, income projection, assumptions |
 | Payments | `/payments/report`, `/payments/forecast`, `/payments/settings` | Outflow summary and transactions, payment projection, assumptions |
+| Banking (S1) | `/banking/report`, `/banking/settings` | Accounts by type + per-account monthly in/out activity; account CRUD |
 | Tax | `/tax/report` | Tax center: realized gains, estimated tax, wash-sale locks, W-2/1099 withholding records, CSV export |
 | Imports | `/imports/inbox`, `/imports/history`, `/imports/rules` | Folder-scan review queue, import history + undo, category list + delete-with-replacement, merchant rules |
 
@@ -613,6 +618,19 @@ cd frontend && npm test && npm run build
   collides with another existing category, 404 on an unknown id;
   `GET /api/tracker/export/transactions.csv`
 - `GET /api/tracker/summary`, `GET /api/tracker/reports/monthly`
+- `GET /api/accounts` (list, with per-account bound-transaction counts),
+  `POST /api/accounts` (create; 409 when the collapsed-institution +
+  normalized-number key collides), `GET|PUT|DELETE /api/accounts/{id}` —
+  S1 accounts backbone (migration `0009_accounts`). Account numbers are
+  stored as digits-only normalized tokens (D11: statement/CSV card numbers
+  parse into them automatically). Delete unbinds the account's transactions;
+  the rows survive.
+- `GET /api/accounts/activity/{id}` — one account's monthly in/out/net
+  series from bound transactions (decimal strings) plus
+  `unbound_transaction_count`/`unbound_inflow`/`unbound_outflow` stats.
+- `POST /api/accounts/bind` — bind an import batch's unbound rows to an
+  account (body `{account_id, import_batch_id?}`; returns `{bound,
+  account_id}`).
 - `POST /api/imports/preview`, `POST /api/imports/commit` — CSV bank statement
   preview → commit (header auto-mapping, merchant→category rules, multiset
   dedupe via `transactions.import_hash`). Every commit that inserts rows
@@ -647,7 +665,13 @@ cd frontend && npm test && npm run build
   returns `batch_ids` (plus `batch_id` = the first) and the preview's
   `rows_status` flags duplicates per account. The commit's `fields` must
   carry the preview's `rows` array — the Imports inbox does this
-  automatically.
+  automatically. The commit also accepts optional `account_ids` (S1): one
+  account id per effective account label, aligned to the preview's
+  `account_labels`/`account_matches` order — matched labels pre-select their
+  existing account, unmatched labels start "Leave unbound". The preview
+  response carries `account_labels` and per-label `account_matches`
+  (normalized-number match first, then institution-with-empty-number, D11).
+  CSV commits accept an optional `account_id` on `ImportCommitRequest`.
 - `GET /api/documents`, `DELETE /api/documents/{id}` — document-upload audit
   history (newest first) and per-row delete.
 - `GET /api/documents/tax-documents` — read-only committed W-2/1099 records,

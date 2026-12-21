@@ -74,6 +74,49 @@ class WashLock(Base):
     unlock_date: Mapped[str] = mapped_column(String(10), nullable=False)
 
 
+class Account(Base):
+    """One banking/loan/card account — the backbone of the Banking section.
+
+    Every imported transaction can bind to an account (S1); account types
+    group the Banking report (checking/savings/credit_card/mortgage/
+    investment/employer/other). ``account_number`` is the natural key the
+    import pipeline parses automatically (D11); uniqueness is enforced on
+    the trimmed ``(institution, account_number)`` pair by the service.
+    """
+
+    __tablename__ = "accounts"
+    __table_args__ = (
+        Index("idx_accounts_kind", "kind"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    #: Display/institution name (e.g. "Bank of America", "Capital One").
+    institution: Mapped[str] = mapped_column(String(120), nullable=False)
+    #: Account type discriminator (see :data:`api.schemas.ACCOUNT_KINDS`).
+    kind: Mapped[str] = mapped_column(String(24), nullable=False, default="other")
+    #: Account/card number as parsed from statements or the CSV card column
+    #: (digits and spaces, trimmed); "" when the institution never shows one.
+    account_number: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    #: User-facing label (e.g. "BOA Checking 3340 2895 5110").
+    label: Mapped[str] = mapped_column(String(120), nullable=False)
+    #: Asset accounts count toward net worth (banking/investment side).
+    is_asset: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    #: Mortgage-kind extras: interest rate percent (Decimal text) and the
+    #: lender/loan numbers from the statement. Nullable for other kinds.
+    interest_rate_percent: Mapped[Optional[object]] = mapped_column(
+        DecimalText(9, 4), nullable=True
+    )
+    lender: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    loan_number: Mapped[str] = mapped_column(String(60), nullable=False, default="")
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+
 class FinancialCategory(Base):
     __tablename__ = "financial_categories"
 
@@ -114,6 +157,10 @@ class Transaction(Base):
     #: Owning import batch (revert grouping); NULL for manual entries.
     import_batch_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("import_batches.id"), nullable=True, index=True
+    )
+    #: Owning account (S1 accounts backbone); NULL until bound/backfilled.
+    account_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("accounts.id"), nullable=True, index=True
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow

@@ -38,10 +38,14 @@ import {
   maskTin,
 } from "@/lib/documents";
 import type { BankRow } from "@/lib/documents";
+import { accountDisplayName } from "@/lib/accounts";
 import { formatPercent } from "@/lib/format";
 import type { DocumentQueueItem } from "@/lib/importQueue";
 import { queueStatusLabel } from "@/lib/importQueue";
-import type { DocumentCommitResult, DocumentKind } from "@/types";
+import type { Account, DocumentCommitResult, DocumentKind } from "@/types";
+
+/** Select value meaning "leave this account label unbound". */
+const UNBOUND_VALUE = "__unbound__";
 
 /**
  * "(document #7 · batch #3)" / "(batches #3, #4)" reference for the
@@ -168,6 +172,10 @@ export interface DocumentImportItemProps {
   item: DocumentQueueItem;
   /** True while this item's preview or commit request is in flight. */
   busy?: boolean;
+  /** S1: the accounts available for bank-statement binding (Banking settings). */
+  accounts?: Account[];
+  /** S1: bank-statement account binding update (label → account id or null). */
+  onAccountSelectionChange?: (label: string, accountId: number | null) => void;
   /** Re-previews with an explicit kind (the parent resets the item state). */
   onChangeKind: (kind: DocumentKind) => void;
   /** Re-runs the failed preview/commit. */
@@ -192,6 +200,8 @@ export interface DocumentImportItemProps {
 export function DocumentImportItem({
   item,
   busy = false,
+  accounts = [],
+  onAccountSelectionChange,
   onChangeKind,
   onRetry,
   onRemove,
@@ -366,6 +376,74 @@ export function DocumentImportItem({
                 </div>
               ))}
             </div>
+            {(preview.account_labels ?? []).length > 0 &&
+              onAccountSelectionChange !== undefined && (
+                <div className="space-y-2 rounded-lg border bg-muted/30 p-3">
+                  <p className="text-sm font-medium">
+                    Bind statement accounts (S1)
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Each extracted account is matched to an existing banking
+                    account by its number; unmatched labels stay unbound until
+                    you choose one or create the account in Banking settings.
+                  </p>
+                  <div className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
+                    {(preview.account_labels ?? []).map((label, index) => {
+                      const match = preview.account_matches?.[index] ?? null;
+                      const selection =
+                        item.accountSelections[label] ??
+                        (match !== null ? match.id : null);
+                      return (
+                        <div
+                          key={label}
+                          className="flex flex-col gap-1"
+                        >
+                          <Label
+                            htmlFor={`account-select-${item.key}-${index}`}
+                            className="text-muted-foreground"
+                          >
+                            {label}
+                          </Label>
+                          <Select
+                            value={
+                              selection === null ? UNBOUND_VALUE : String(selection)
+                            }
+                            onValueChange={(value) =>
+                              onAccountSelectionChange(
+                                label,
+                                value === UNBOUND_VALUE ? null : Number(value),
+                              )
+                            }
+                          >
+                            <SelectTrigger
+                              id={`account-select-${item.key}-${index}`}
+                              className="h-8"
+                            >
+                              <SelectValue placeholder="Choose account" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value={UNBOUND_VALUE}>
+                                Leave unbound
+                              </SelectItem>
+                              {accounts.map((account) => (
+                                <SelectItem
+                                  key={account.id}
+                                  value={String(account.id)}
+                                >
+                                  {accountDisplayName(account)}
+                                  {account.account_number !== ""
+                                    ? ` (${account.account_number})`
+                                    : ""}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             <DataGrid<BankRow>
               rowData={bankRowsList}
               columnDefs={makeBankPreviewColumnDefs()}

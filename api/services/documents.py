@@ -30,8 +30,9 @@ from sqlalchemy.orm import Session
 
 from api.config import get_settings
 from api.database import money, parse_decimal
-from api.models import DocumentImport, LedgerEntry, MortgageStatement, TaxDocument
+from api.models import Account, DocumentImport, LedgerEntry, MortgageStatement, TaxDocument
 from api.schemas import (
+    AccountResponse,
     DocumentCommitRequest,
     DocumentCommitResult,
     DocumentPreview,
@@ -1066,6 +1067,13 @@ def _build_preview(
                     "account": suggest_account_label(filename, joined),
                 }
             )
+        account_labels = [
+            account for account, _group in _bank_account_groups(fields_model)
+        ]
+        account_matches = _match_account_labels(db, account_labels)
+    else:
+        account_labels = []
+        account_matches = []
 
     preview = DocumentPreview(
         kind=resolved_kind,  # type: ignore[arg-type]
@@ -1077,8 +1085,42 @@ def _build_preview(
         warnings=warnings,
         fields=_fields_payload(db, resolved_kind, fields_model),
         ocr_confidence=ocr_confidence,
+        account_labels=account_labels,
+        account_matches=account_matches,
     )
     return preview, fingerprint
+
+
+def _match_account_labels(
+    db: Session, labels: List[str]
+) -> List[Optional[AccountResponse]]:
+    """Match statement account labels to existing accounts rows (S1/D11).
+
+    Deterministic, fail-safe: each label is matched by normalized
+    ``(institution, account_number)`` when the label carries a 4+ digit
+    number, else by the whole label as the institution. The first match
+    wins; unmatched labels map to ``None`` (the user creates/chooses the
+    account in the review UI). Never raises.
+    """
+    from api.services import accounts as accounts_service
+
+    results: List[Optional[AccountResponse]] = []
+    for label in labels:
+        match: Optional[Account] = None
+        digits = accounts_service.normalize_account_number(label)
+        if len(digits) >= 4:
+            for account in accounts_service.list_accounts(db):
+                if accounts_service.normalize_account_number(
+                    account.account_number
+                ) == digits:
+                    match = account
+                    break
+        if match is None:
+            match = accounts_service.find_account(db, label, "")
+        results.append(
+            AccountResponse.model_validate(match) if match is not None else None
+        )
+    return results
 
 
 def preview_document(
@@ -1306,8 +1348,52 @@ def _bank_bridge_csv(rows: List[BankRow]) -> str:
     return "\n".join(csv_lines) + "\n"
 
 
+def _resolve_group_account_ids(
+    db: Session,
+    fields: BankStatementFields,
+    account_ids: Optional[List[int]],
+    warnings: List[str],
+) -> Dict[str, Optional[int]]:
+    """Map each effective account label to its bound accounts row id (S1).
+
+    ``account_ids`` (from the commit payload) aligns 1:1 with the account
+    groups in first-appearance order. A missing/short list, a duplicate id
+    or an unknown id degrades to ``None`` for that group (the rows stay
+    unbound for the Banking-settings backfill) plus one warning — binding
+    never fails a commit.
+    """
+    groups = [account for account, _group in _bank_account_groups(fields)]
+    resolved: Dict[str, Optional[int]] = {}
+    if account_ids is None:
+        return {account: None for account in groups}
+    seen: set[int] = set()
+    for index, account in enumerate(groups):
+        account_id: Optional[int] = None
+        if index < len(account_ids):
+            candidate = account_ids[index]
+            if candidate in seen:
+                warnings.append(
+                    f"Account binding for '{account}' was skipped: account id "
+                    f"{candidate} appears twice in account_ids."
+                )
+            elif db.get(Account, candidate) is None:
+                warnings.append(
+                    f"Account binding for '{account}' was skipped: account id "
+                    f"{candidate} does not exist."
+                )
+            else:
+                account_id = candidate
+                seen.add(candidate)
+        resolved[account] = account_id
+    return resolved
+
+
 def _commit_bank(
-    db: Session, fields: BankStatementFields, filename: str, warnings: List[str]
+    db: Session,
+    fields: BankStatementFields,
+    filename: str,
+    warnings: List[str],
+    account_ids: Optional[List[int]] = None,
 ) -> Tuple[int, int, List[int]]:
     """Feed extracted bank rows through the CSV imports preview/commit path.
 
@@ -1316,6 +1402,10 @@ def _commit_bank(
     one import batch per account, so the ledger, the dedupe hash and the
     import history never mix two accounts. Single-account statements are one
     group, exactly as before.
+
+    S1 binding: ``account_ids`` aligns 1:1 with the account groups (see
+    :func:`_resolve_group_account_ids`); each group's rows carry its bound
+    account id, and unresolvable bindings leave the rows unbound.
 
     The rows are flushed but NOT committed here: ``commit_import`` runs with
     ``commit=False`` so the caller (``commit_document``) commits the
@@ -1328,6 +1418,7 @@ def _commit_bank(
     imported = 0
     skipped_duplicates = 0
     batch_ids: List[int] = []
+    group_account_ids = _resolve_group_account_ids(db, fields, account_ids, warnings)
     for account, group in _bank_account_groups(fields):
         group_rows = [row for _index, row in group]
         preview = imports_service.preview_import(
@@ -1361,6 +1452,7 @@ def _commit_bank(
             db,
             ImportCommitRequest(
                 account=account,
+                account_id=group_account_ids.get(account),
                 filename=filename,
                 rows=commit_rows,
                 source=imports_service.STATEMENT_IMPORT_SOURCE,
@@ -1467,7 +1559,7 @@ def commit_document(
         assert isinstance(fields_model, BankStatementFields)
         if fields_model.rows:
             imported, skipped_duplicates, batch_ids = _commit_bank(
-                db, fields_model, payload.filename, warnings
+                db, fields_model, payload.filename, warnings, payload.account_ids
             )
         else:
             warnings.append("No transaction rows were found in the statement.")

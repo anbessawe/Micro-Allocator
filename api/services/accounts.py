@@ -1,0 +1,335 @@
+"""Accounts backbone service: CRUD, matching and per-account activity.
+
+Deterministic and AI-free (architecturalnotes.md §5.1–§5.2). Account
+identity is the trimmed ``(institution, account_number)`` pair; the
+account number itself is normalized (D11) so ``"3340 2895 5110"``,
+``"3340-2895-5110"`` and ``"334028955110"`` all match one account. All
+money math is ``Decimal`` with ROUND_HALF_UP to cents; floats never enter.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Any, Dict, List, Optional, Tuple
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from api.database import money, parse_decimal
+from api.models import Account, ImportBatch, Transaction
+from api.schemas import (
+    AccountActivityPoint,
+    AccountActivityResponse,
+    AccountCreate,
+    AccountUpdate,
+)
+
+ZERO = Decimal("0.00")
+CENT = Decimal("0.01")
+
+#: Maximum length of a normalized account number (digits/spaces/dashes
+#: stripped down to digits only — the comparison token).
+_ACCOUNT_NUMBER_MAX_DIGITS = 40
+
+#: Strip everything but digits for the normalized account-number token.
+_NON_DIGIT = re.compile(r"\D+")
+
+
+class AccountConflictError(ValueError):
+    """Raised when ``(institution, account_number)`` already exists."""
+
+
+class AccountNotFoundError(ValueError):
+    """Raised when an account id does not exist."""
+
+
+def _collapse(value: str) -> str:
+    """Collapse internal whitespace runs to single spaces and strip ends."""
+    return " ".join(value.strip().split())
+
+
+def normalize_account_number(value: str) -> str:
+    """Digits-only comparison token for an account/card number (D11).
+
+    ``"3340 2895 5110"`` / ``"3340-2895-5110"`` / ``"334028955110"`` all
+    normalize to ``"334028955110"``. Empty input stays empty (an account
+    without a number matches only by institution + label, never by a
+    blank number collision).
+    """
+    digits = _NON_DIGIT.sub("", value)
+    return digits[-_ACCOUNT_NUMBER_MAX_DIGITS:] if digits else ""
+
+
+def _account_key(institution: str, account_number: str) -> Tuple[str, str]:
+    """The normalized uniqueness key: collapsed institution + digits."""
+    return _collapse(institution).lower(), normalize_account_number(account_number)
+
+
+def _list_accounts(db: Session) -> List[Account]:
+    return list(
+        db.scalars(
+            select(Account).order_by(
+                Account.kind.asc(), Account.institution.asc(), Account.id.asc()
+            )
+        )
+    )
+
+
+def list_accounts(db: Session) -> List[Account]:
+    """All accounts, grouped-sort order (kind, institution, id)."""
+    return _list_accounts(db)
+
+
+def get_account(db: Session, account_id: int) -> Optional[Account]:
+    """One account by id, or ``None``."""
+    return db.get(Account, account_id)
+
+
+def transaction_counts(db: Session) -> Dict[int, int]:
+    """Bound-transaction counts per account id (fail-safe on bad rows)."""
+    try:
+        rows = db.execute(
+            select(Transaction.account_id, func.count())
+            .where(Transaction.account_id.is_not(None))
+            .group_by(Transaction.account_id)
+        ).all()
+        return {int(account_id): int(count) for account_id, count in rows}
+    except Exception:
+        return {}
+
+
+def find_account(
+    db: Session, institution: str, account_number: str
+) -> Optional[Account]:
+    """Match an existing account by normalized ``(institution, number)``.
+
+    An empty normalized number matches only accounts that ALSO have an
+    empty number under the same institution — a blank never collides with
+    a numbered account. ``None`` when nothing matches.
+    """
+    key = _account_key(institution, account_number)
+    for account in _list_accounts(db):
+        if _account_key(account.institution, account.account_number) == key:
+            return account
+    return None
+
+
+def create_account(db: Session, payload: AccountCreate) -> Account:
+    """Insert one account; commits itself like every other mutator.
+
+    ``ValueError`` on a blank institution/label; ``AccountConflictError``
+    (router → 409) when the normalized ``(institution, account_number)``
+    pair already exists. The rate is quantized to 4 decimal places.
+    """
+    institution = _collapse(payload.institution)
+    label = _collapse(payload.label)
+    if not institution:
+        raise ValueError("Institution must not be blank")
+    if not label:
+        raise ValueError("Label must not be blank")
+    number = normalize_account_number(payload.account_number)
+    if find_account(db, institution, number) is not None:
+        raise AccountConflictError(
+            f"An account for '{institution}' number '{number or '—'}' already exists"
+        )
+    rate: Optional[Decimal] = None
+    if payload.interest_rate_percent is not None:
+        rate = parse_decimal(payload.interest_rate_percent, field="interest_rate_percent").quantize(
+            Decimal("0.0001"), rounding=ROUND_HALF_UP
+        )
+    account = Account(
+        institution=institution,
+        kind=payload.kind,
+        account_number=number,
+        label=label,
+        is_asset=payload.is_asset,
+        interest_rate_percent=rate,
+        lender=_collapse(payload.lender),
+        loan_number=_collapse(payload.loan_number),
+        notes=_collapse(payload.notes),
+    )
+    db.add(account)
+    db.commit()
+    db.refresh(account)
+    return account
+
+
+def update_account(
+    db: Session, account_id: int, payload: AccountUpdate
+) -> Account:
+    """Apply one partial update; ``AccountNotFoundError`` when missing.
+
+    At least one field must be provided. Re-keying (institution/number)
+    re-checks the normalized uniqueness against the other accounts.
+    """
+    account = db.get(Account, account_id)
+    if account is None:
+        raise AccountNotFoundError("Account not found")
+    fields = payload.model_dump(exclude_unset=True)
+    if not fields:
+        raise ValueError("Provide at least one field to update")
+    for name, value in fields.items():
+        if value is None:
+            continue
+        if name == "interest_rate_percent":
+            setattr(
+                account,
+                name,
+                parse_decimal(value, field="interest_rate_percent").quantize(
+                    Decimal("0.0001"), rounding=ROUND_HALF_UP
+                ),
+            )
+        elif name in ("institution", "label", "lender", "loan_number", "notes", "account_number"):
+            setattr(account, name, _collapse(str(value)))
+        else:
+            setattr(account, name, value)
+    institution = account.institution
+    number = account.account_number
+    for existing in _list_accounts(db):
+        if existing.id == account.id:
+            continue
+        if _account_key(existing.institution, existing.account_number) == _account_key(
+            institution, number
+        ):
+            raise AccountConflictError(
+                f"An account for '{institution}' number '{number or '—'}' already exists"
+            )
+    account.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(account)
+    return account
+
+
+def delete_account(db: Session, account_id: int) -> bool:
+    """Delete one account, unbinding its transactions; ``False`` missing."""
+    account = db.get(Account, account_id)
+    if account is None:
+        return False
+    transactions = db.scalars(
+        select(Transaction).where(Transaction.account_id == account_id)
+    ).all()
+    for transaction in transactions:
+        transaction.account_id = None
+    db.delete(account)
+    db.commit()
+    return True
+
+
+def bind_transactions(
+    db: Session, account_id: int, import_batch_id: Optional[int] = None
+) -> int:
+    """Bind unbound transactions to one account; returns the bound count.
+
+    With ``import_batch_id`` only that batch's rows bind; without it every
+    currently-unbound row binds. ``AccountNotFoundError`` when the account
+    is missing; commits itself.
+    """
+    account = db.get(Account, account_id)
+    if account is None:
+        raise AccountNotFoundError("Account not found")
+    stmt = select(Transaction).where(Transaction.account_id.is_(None))
+    if import_batch_id is not None:
+        stmt = stmt.where(Transaction.import_batch_id == import_batch_id)
+    transactions = db.scalars(stmt).all()
+    for transaction in transactions:
+        transaction.account_id = account_id
+    db.commit()
+    return len(transactions)
+
+
+def _month_label(moment: datetime) -> str:
+    return f"{moment.year:04d}-{moment.month:02d}"
+
+
+def account_activity(
+    db: Session, account_id: int, *, months: int = 12
+) -> AccountActivityResponse:
+    """Monthly in/out series for one account plus unbound-transaction stats.
+
+    Deterministic aggregation over ``Transaction.amount`` signs: positive =
+    inflow, negative = outflow (magnitude). Months are calendar months in
+    ``YYYY-MM`` ascending order covering every month that has a row (up to
+    the most recent ``months`` months). The unbound stats count transactions
+    with no ``account_id`` at all (the backfill surface, §7 of the notes).
+    """
+    account = db.get(Account, account_id)
+    if account is None:
+        raise AccountNotFoundError("Account not found")
+    if months < 1 or months > 120:
+        raise ValueError("Months must be between 1 and 120")
+
+    aggregates: Dict[str, Dict[str, Any]] = {}
+    total_inflow = ZERO
+    total_outflow = ZERO
+    for transaction in db.scalars(
+        select(Transaction).where(Transaction.account_id == account_id)
+    ).all():
+        amount = money(parse_decimal(transaction.amount, field="amount"), field="amount")
+        moment = transaction.date
+        key = _month_label(moment)
+        bucket = aggregates.setdefault(
+            key, {"inflow": ZERO, "outflow": ZERO, "count": 0}
+        )
+        if amount >= ZERO:
+            bucket["inflow"] += amount
+            total_inflow += amount
+        else:
+            bucket["outflow"] += -amount
+            total_outflow += -amount
+        bucket["count"] += 1
+
+    ordered_keys = sorted(aggregates)[-months:]
+    points = [
+        AccountActivityPoint(
+            month=key,
+            inflow=money(aggregates[key]["inflow"], field="inflow"),
+            outflow=money(aggregates[key]["outflow"], field="outflow"),
+            net=money(
+                aggregates[key]["inflow"] - aggregates[key]["outflow"], field="net"
+            ),
+            transaction_count=aggregates[key]["count"],
+        )
+        for key in ordered_keys
+    ]
+
+    unbound_count = 0
+    unbound_inflow = ZERO
+    unbound_outflow = ZERO
+    for transaction in db.scalars(
+        select(Transaction).where(Transaction.account_id.is_(None))
+    ).all():
+        amount = money(parse_decimal(transaction.amount, field="amount"), field="amount")
+        unbound_count += 1
+        if amount >= ZERO:
+            unbound_inflow += amount
+        else:
+            unbound_outflow += -amount
+
+    return AccountActivityResponse(
+        account=account,
+        months=points,
+        total_inflow=money(total_inflow, field="total_inflow"),
+        total_outflow=money(total_outflow, field="total_outflow"),
+        total_net=money(total_inflow - total_outflow, field="total_net"),
+        unbound_transaction_count=unbound_count,
+        unbound_inflow=money(unbound_inflow, field="unbound_inflow"),
+        unbound_outflow=money(unbound_outflow, field="unbound_outflow"),
+    )
+
+
+def batch_account_labels(db: Session) -> List[str]:
+    """Distinct account labels from committed import batches (backfill seed).
+
+    Used by the S1 backfill surface: the Banking settings view lists these
+    so the user can create/bind accounts for historical batches.
+    """
+    labels: List[str] = []
+    for batch in db.scalars(
+        select(ImportBatch).order_by(ImportBatch.created_at.asc(), ImportBatch.id.asc())
+    ).all():
+        label = _collapse(batch.account)
+        if label and label not in labels:
+            labels.append(label)
+    return labels

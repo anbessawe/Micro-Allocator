@@ -61,6 +61,7 @@ function documentItem(
     kind: "w2",
     preview: null,
     editedFields: {},
+    accountSelections: {},
     tinRevealed: false,
     commitResult: null,
     ...overrides,

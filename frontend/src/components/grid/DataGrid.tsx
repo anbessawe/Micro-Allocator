@@ -31,6 +31,7 @@ export interface DataGridProps<T extends object> {
   className?: string;
   context?: unknown;
   getRowId?: (params: { data: T }, rowIndex?: number) => string;
+  onRowClicked?: (params: { data: T }) => void;
 }
 
 export function DataGrid<T extends object>({
@@ -42,6 +43,7 @@ export function DataGrid<T extends object>({
   className,
   context,
   getRowId,
+  onRowClicked,
 }: DataGridProps<T>) {
   return (
     <div
@@ -55,6 +57,15 @@ export function DataGrid<T extends object>({
         loading={loading}
         context={context}
         getRowId={getRowId}
+        onRowClicked={
+          onRowClicked === undefined
+            ? undefined
+            : (event) => {
+                if (event.data !== undefined) {
+                  onRowClicked({ data: event.data });
+                }
+              }
+        }
         defaultColDef={{
           flex: 1,
           minWidth: 110,

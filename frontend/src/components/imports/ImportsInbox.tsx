@@ -266,6 +266,7 @@ export function ImportsInbox() {
           kind: null,
           preview: null,
           editedFields: {},
+          accountSelections: {},
           tinRevealed: false,
           commitResult: null,
         });
