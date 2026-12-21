@@ -77,7 +77,7 @@ deterministic side never calls it.
 
 | Service | Responsibility | Key symbols |
 |---|---|---|
-| `documents.py` | Document pipeline (PDF/text → LLM extract → validate → commit) | `preview_document`, `commit_document`, `_commit_bank`, `_bank_account_groups` (first-appearance label order), `_resolve_group_account_ids` (account_ids 1:1 alignment, degrades to unbound), `_match_account_labels` (D11 number matching), `suggest_account_label`, `mortgage_schedule_suggestion`, `mortgage_payoff_plan` |
+| `documents.py` | Document pipeline (PDF/text → LLM extract → validate → commit) | `preview_document`, `commit_document`, `_commit_bank`, `_bank_account_groups` (first-appearance label order), `_resolve_group_account_ids` (account_ids 1:1 alignment), `_match_account_labels` (D11 number matching), `_account_spec_from_label` + `_auto_create_account` (silent auto-create: digits-first → institution+number → label-as-institution; never fails the commit), `suggest_account_label`, `mortgage_schedule_suggestion`, `mortgage_payoff_plan` |
 | `imports.py` | CSV preview/commit/dedupe/merchant rules | `preview_import`, `commit_import`, `_plan_transfer_pairs`, `pair_legs` (cross-group transfer pairing, sign-based), `import_hash` |
 | `accounts.py` | Account CRUD + binding | `create_account` (409 on normalized dup), `normalize_account_number` (digits-only, D11), `find_account`, `bind_transactions`, `account_activity`, `transfers_ledger`, `delete_account` (unbinds, keeps Transfer rows) |
 | `banking.py` | Balance forecasts (S5) | `banking_balance_forecast` |
@@ -92,7 +92,7 @@ deterministic side never calls it.
 | `AccountCreate` / `AccountUpdate` / `AccountResponse` | 2240/2265/2311 | accounts backbone; `ACCOUNT_KINDS` at 2229 |
 | `AccountMatch` / `AccountBindRequest` / `AccountBindResult` | 2336/2349/2358 | import-path account resolution + bind |
 | `DocumentPreview` (`.account_labels`, `.account_matches`) | 2020 | bank-statement binding preview |
-| `DocumentCommitRequest` (`.account_ids`) / `DocumentCommitResult` | 2044/2081 | commit contract: ids align with `_bank_account_groups` order |
+| `DocumentCommitRequest` (`.account_ids`) / `DocumentCommitResult` (`.bound_accounts`) | 2044/2081 | commit contract: ids align with `_bank_account_groups` order; `bound_accounts` feeds the confirmation panel |
 | `MortgageSuggestionResponse` | 2142 | shape == `RecurringEntryCreate`; POST straight to `/api/tracker/recurring` |
 | `RecurringEntryCreate` | 625 | schedule create payload |
 | `IncomeWaterfallResponse` etc. (S4) | 2503+ | incomes rehaul |
@@ -115,16 +115,16 @@ deterministic side never calls it.
 | `lib/format.ts` | `safeErrorMessage`, `formatDateTime`, money formatters |
 | `lib/` (others) | `banking.ts`, `budget.ts`, `cashflow.ts`, `incomes.ts`, `mortgage.ts`, `recurring.ts`, `scenarios.ts`, `tax.ts`, `alerts.ts`, `baselines.ts`, `deflate.ts` — each with a co-located `.test.ts` |
 | `components/ui/` | shadcn-style primitives (Button, Card, Select, Alert, Input, Label, Badge…). **No Dialog/Modal primitive exists** — popups are inline panels or sonner toasts |
-| `components/imports/` | `ImportsInbox.tsx` (queue owner, ~980 lines) + `DocumentImportItem.tsx`, `CsvImportItem.tsx` (+ tests) |
+| `components/imports/` | `ImportsInbox.tsx` (queue owner, ~1030 lines) + `DocumentImportItem.tsx` (incl. `CommitConfirmation` panel), `CsvImportItem.tsx` (+ tests) |
 | `components/banking/`, `mortgage/`, `incomes/`, `recurring/`, `section/`, `scenarios/`, `alerts/`, `charts/`, `grid/`, `forms/`, `layout/`, `common/` | Per-section cards; `MortgageSummaryCard.tsx` shows the schedule-seed POST pattern (74–92) |
 | `pages/` | `BankingPage.tsx`, `ImportsPage.tsx`, `IncomesPage.tsx` + per-page tab dirs |
 
 ### 4.2 The import flow (most-edited path — know this cold)
 
-1. `ImportsInbox` queues files (`planScan`), runs sequential document previews (`previewDocument` → `POST /api/documents/preview`).
+1. `ImportsInbox` queues files (`planScan`), runs sequential document previews (`previewDocument` → `POST /api/documents/preview`), and seeds `defaultBankSelections` so every label starts pre-bound to its best match.
 2. `DocumentImportItem` renders review UI; **bind-Selects exist at 379–446 but render only when the parent passes `accounts` + `onAccountSelectionChange`**.
-3. `commitDocument`/`commitDocumentClean` post `POST /api/documents/commit` — currently **without** `account_ids`; backend contract ready (`DocumentCommitRequest.account_ids`).
-4. Backend `_commit_bank` binds per label group via `_resolve_group_account_ids`; result carries `batch_ids` + warnings.
+3. `commitDocument`/`commitDocumentClean` post `POST /api/documents/commit` **with** `account_ids` (per-label selections via `bankCommitAccountIds`); backend contract ready (`DocumentCommitRequest.account_ids`).
+4. Backend `_commit_bank` binds per label group via `_resolve_group_account_ids`; unbound labels fall back to `_auto_create_account` (D11 digits-first, then institution+number); result carries `batch_ids` + `bound_accounts` + warnings. `CommitConfirmation` then renders the post-commit panel (counts, label → account, "Auto-created" badge, Banking-settings hint) and `ImportsInbox` calls `accounts.reload()` so new accounts appear immediately.
 5. CSV path is fully wired (`CsvImportItem` → `accountId` → `commit_import`).
 
 ---
@@ -133,9 +133,9 @@ deterministic side never calls it.
 
 | Suite | Command | Baseline |
 |---|---|---|
-| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **329 green** (at `869d6ef`) |
+| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **332 green** (at `fa93f6f`) |
 | Backend (venv alt) | `PY=…/ma-venv/bin/python; $PY -m pytest` | same |
-| Frontend | `cd frontend && npm run test` (vitest) | **405 green** |
+| Frontend | `cd frontend && npm run test` (vitest) | **410 green** |
 | Frontend build/typecheck | `cd frontend && npm run build` | must pass |
 | Golden fixtures | `tests/test_golden_fixtures.py` — pins the full prod-shaped statement commits incl. `account_ids` alignment/dup/short-list degradation |
 
@@ -159,14 +159,11 @@ co-located `*.test.ts(x)` next to sources.
 
 ## 7. Current state / open threads (as of this commit)
 
-- **Shipped:** S1–S5 + pair_legs fix + mortgage-sniff + docs; CI green.
-- **In flight:** import auto-create slice — silent account auto-create at
-  commit for unmatched statement labels + post-commit confirmation panel
-  (wire `accounts`/`onAccountSelectionChange`/`account_ids` into
-  `DocumentImportItem` + `ImportsInbox`; use `bankCommitAccountIds` /
-  `defaultBankSelections`).
+- **Shipped:** S1–S5 + pair_legs fix + mortgage-sniff + docs + import auto-create slice (`fa93f6f`: silent account auto-create at commit + post-commit `CommitConfirmation` panel; `bound_accounts`; `accounts.reload()` after commit); CI green (332 backend / 410 frontend).
 - **Queued:** router `ValueError→400` boilerplate collapse; incomes/forecast
-  latest-tx anchoring fix (offered, unapproved); BankingSettings bind-batch card.
+  latest-tx anchoring fix (offered, unapproved); BankingSettings bind-batch card
+  (`batch_account_labels` + `/api/accounts/bind` for the 455 unbound prod rows);
+  mortgage schedule-seed offer at commit.
 - **Blocked on user:** S6 (W-2 template + investment statements, D7/D12).
 
 ---
