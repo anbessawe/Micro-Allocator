@@ -8,13 +8,26 @@ import threading
 import time
 from typing import Dict, List
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy.orm import Session
 
 from api.config import get_settings
-from api.schemas import LoginRequest, UserResponse
-from ops.security import verify_credentials
+from api.database import get_db
+from api.models import KVState
+from api.schemas import LoginRequest, PasswordChangeRequest, UserResponse
+from ops.security import hash_password, verify_credentials, verify_password
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+#: KVState key holding the runtime password hash (the UI change-password
+#: override). When absent the env ``APP_PASSWORD_HASH`` is the source of
+#: truth; a UI-set password wins from then on. No migration — kv_state is the
+#: established runtime-override store (bank-category aliases, allocation
+#: vocabulary).
+PASSWORD_KEY = "app_password_hash"
+
+#: Minimum length for a UI-set password (matches ``ops.security.main``).
+MIN_PASSWORD_LENGTH = 12
 
 
 class LoginRateLimiter:
@@ -78,9 +91,10 @@ def require_user(request: Request) -> str:
 
 
 @router.get("/me", response_model=UserResponse)
-def me(request: Request) -> UserResponse:
+def me(request: Request, db: Session = Depends(get_db)) -> UserResponse:
     settings = get_settings()
-    configured = bool(settings.app_password_hash.strip())
+    encoded = _effective_password_hash(settings, db)
+    configured = bool(encoded)
     authenticated = request.session.get("authenticated") is True
     username = str(request.session.get("username") or settings.app_username or "")
     return UserResponse(
@@ -89,9 +103,13 @@ def me(request: Request) -> UserResponse:
 
 
 @router.post("/login", response_model=UserResponse)
-def login(request: Request, payload: LoginRequest) -> UserResponse:
+def login(
+    request: Request,
+    payload: LoginRequest,
+    db: Session = Depends(get_db),
+) -> UserResponse:
     settings = get_settings()
-    encoded = settings.app_password_hash.strip()
+    encoded = _effective_password_hash(settings, db)
     if not encoded:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -125,6 +143,89 @@ def login(request: Request, payload: LoginRequest) -> UserResponse:
     return UserResponse(
         authenticated=True,
         username=request.session["username"],
+        configured=True,
+    )
+
+
+def _effective_password_hash(settings, db: Session) -> str:
+    """The password hash in force: the kv_state UI override, else the env one.
+
+    The kv_state row (``app_password_hash``) is written by
+    ``POST /api/auth/password``; any storage problem degrades to the env hash
+    so a malformed row never locks the user out.
+    """
+    try:
+        row = db.get(KVState, PASSWORD_KEY)
+        if row is not None and row.value.strip():
+            return row.value.strip()
+    except Exception:  # noqa: BLE001 — fail-safe: env hash is the fallback
+        pass
+    return settings.app_password_hash.strip()
+
+
+@router.post("/password", response_model=UserResponse)
+def change_password(
+    request: Request,
+    payload: PasswordChangeRequest,
+    db: Session = Depends(get_db),
+) -> UserResponse:
+    """Change the dashboard password from the UI (requires a session).
+
+    Verifies the current password against the effective hash, enforces the
+    12-character minimum and the confirm match, then persists the new hash
+    into kv_state (overriding the env ``APP_PASSWORD_HASH``). Rate-limited
+    like login so a stolen session can't brute-force the new password.
+    """
+    settings = get_settings()
+    require_user(request)
+    key = _client_key(request)
+    rate_limiter.check(key, settings.login_lockout_seconds)
+    encoded = _effective_password_hash(settings, db)
+    if not encoded:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Sign-in is not configured. Set APP_PASSWORD_HASH.",
+        )
+    current = payload.current_password
+    new = payload.new_password
+    confirm = payload.confirm_password
+    if len(new) < MIN_PASSWORD_LENGTH:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"New password must be at least {MIN_PASSWORD_LENGTH} characters.",
+        )
+    if new != confirm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password and confirmation do not match.",
+        )
+    if not verify_password(current, encoded):
+        rate_limiter.record_failure(
+            key, settings.login_max_failures, settings.login_lockout_seconds
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Current password is incorrect.",
+        )
+    if verify_password(new, encoded):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must differ from the current one.",
+        )
+    rate_limiter.reset(key)
+    row = db.get(KVState, PASSWORD_KEY)
+    if row is None:
+        db.add(KVState(key=PASSWORD_KEY, value=hash_password(new)))
+    else:
+        row.value = hash_password(new)
+    db.commit()
+    return UserResponse(
+        authenticated=True,
+        username=str(
+            request.session.get("username")
+            or settings.app_username
+            or "owner"
+        ),
         configured=True,
     )
 

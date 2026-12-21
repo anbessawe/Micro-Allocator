@@ -2,6 +2,7 @@ import {
   CreditCard,
   FileText,
   Inbox,
+  KeyRound,
   LayoutDashboard,
   Landmark,
   LogOut,
@@ -95,9 +96,12 @@ const NAV_ITEMS = [
 export function AppShell({
   user,
   onLogout,
+  onPasswordChange,
 }: {
   user: User;
   onLogout: () => void;
+  /** Opens the change-password panel (when provided). */
+  onPasswordChange?: () => void;
 }) {
   const health = useAsyncData(
     () => api.get<HealthResponse>("/api/health"),
@@ -164,6 +168,18 @@ export function AppShell({
           <p className="truncate" title={user.username}>
             Signed in as {user.username || "owner"}
           </p>
+          {onPasswordChange === undefined ? null : (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="w-full"
+              onClick={onPasswordChange}
+            >
+              <KeyRound className="size-4" />
+              Change password
+            </Button>
+          )}
           <Button
             type="button"
             variant="secondary"
@@ -195,6 +211,18 @@ export function AppShell({
             >
               {MODE_LABELS[mode ?? ""] ?? "Paper mode"}
             </Badge>
+            {onPasswordChange !== undefined && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="lg:hidden"
+                onClick={onPasswordChange}
+                aria-label="Change password"
+              >
+                <KeyRound className="size-4" />
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"

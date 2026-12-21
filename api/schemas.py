@@ -36,6 +36,19 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class PasswordChangeRequest(BaseModel):
+    """Current + new (+ confirm) password for the UI change-password form.
+
+    All three arrive as plain strings (never JSON floats — the strict-decimal
+    helpers don't apply here); validation lives in the route so the errors
+    carry the form's wording.
+    """
+
+    current_password: str
+    new_password: str
+    confirm_password: str
+
+
 class UserResponse(BaseModel):
     authenticated: bool
     username: str = ""

@@ -2,6 +2,7 @@ import { lazy, useCallback, useEffect, useState, Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 
 import { AppShell } from "@/components/layout/AppShell";
+import { ChangePasswordCard } from "@/components/layout/ChangePasswordCard";
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { Toaster } from "@/components/ui/sonner";
 import { api } from "@/lib/api";
@@ -57,6 +58,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [passwordPanelOpen, setPasswordPanelOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -112,6 +114,11 @@ export default function App() {
     );
   }, []);
 
+  const handlePasswordChanged = useCallback((nextUser: User) => {
+    setUser(nextUser);
+    setPasswordPanelOpen(false);
+  }, []);
+
   if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center p-6">
@@ -150,6 +157,13 @@ export default function App() {
 
   return (
     <>
+      {passwordPanelOpen && user !== null && (
+        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-foreground/40 p-4 sm:items-center">
+          <div className="w-full max-w-md">
+            <ChangePasswordCard onDone={handlePasswordChanged} />
+          </div>
+        </div>
+      )}
       <Suspense
         fallback={
           <div className="flex min-h-screen items-center justify-center p-6">
@@ -163,6 +177,7 @@ export default function App() {
               <AppShell
                 user={user}
                 onLogout={() => void handleLogout()}
+                onPasswordChange={() => setPasswordPanelOpen(true)}
               />
             }
           >
