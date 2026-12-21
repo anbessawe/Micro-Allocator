@@ -23,7 +23,15 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { api } from "@/lib/api";
+import { accountDisplayName } from "@/lib/accounts";
 import {
   buildCommitRows,
   categorySourceBadgeVariant,
@@ -37,7 +45,7 @@ import {
 } from "@/lib/imports";
 import type { CsvQueueItem } from "@/lib/importQueue";
 import { queueStatusLabel } from "@/lib/importQueue";
-import type { Category, ImportAliasesResponse, ImportPreviewRow } from "@/types";
+import type { Category, ImportAliasesResponse, ImportPreviewRow, Account } from "@/types";
 
 function makePreviewColumnDefs(
   overrides: Record<number, string>,
@@ -92,10 +100,14 @@ export interface CsvImportItemProps {
   item: CsvQueueItem;
   /** Existing categories for the mapping panel's create/map/override selects. */
   categories: Category[];
+  /** Banking accounts for the commit-binding Select (S2). */
+  accounts?: Account[];
   /** True while this item's preview, commit or decision is in flight. */
   busy?: boolean;
   /** Account-label edit (the dedupe fingerprint; pre-preview only). */
   onAccountChange: (account: string) => void;
+  /** S2: account-row binding for the commit (null = leave unbound). */
+  onAccountSelectionChange: (accountId: number | null) => void;
   /** Runs (or re-runs) the preview; a re-preview resets the overrides. */
   onPreview: () => void;
   /** Per-line category override from the mapping panel / needs-review selects. */
@@ -123,8 +135,10 @@ export interface CsvImportItemProps {
 export function CsvImportItem({
   item,
   categories,
+  accounts = [],
   busy = false,
   onAccountChange,
+  onAccountSelectionChange,
   onPreview,
   onOverride,
   onCategoryCreated,
@@ -257,6 +271,36 @@ export function CsvImportItem({
             onChange={(event) => handleAccountChange(event.target.value)}
             disabled={busy}
           />
+        </Field>
+
+        <Field
+          label="Bind to account"
+          htmlFor={`csv-bind-${item.key}`}
+          hint="Optional: commit the rows against an existing Banking account — leave unbound to pair them later from Banking settings"
+        >
+          <Select
+            value={item.accountId === null ? "unbound" : String(item.accountId)}
+            onValueChange={(value) =>
+              onAccountSelectionChange(value === "unbound" ? null : Number(value))
+            }
+            disabled={busy || accounts.length === 0}
+          >
+            <SelectTrigger
+              id={`csv-bind-${item.key}`}
+              className="w-full max-w-md"
+              aria-label="Bind the committed rows to a Banking account"
+            >
+              <SelectValue placeholder="Unbound (pair later)" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="unbound">Unbound (pair later)</SelectItem>
+              {accounts.map((account) => (
+                <SelectItem key={account.id} value={String(account.id)}>
+                  {accountDisplayName(account)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </Field>
 
         <div className="flex flex-wrap gap-2">

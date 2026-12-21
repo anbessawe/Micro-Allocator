@@ -74,12 +74,17 @@ function stubApiGet(overrides: Record<string, unknown> = {}) {
       : Promise.resolve(responses[path])) as typeof api.get);
 }
 
-/** Wait for all three card titles (the cards fetch asynchronously). */
+/** Wait for all three cards to finish loading (the cards fetch
+ *  asynchronously; the titles render while their bodies are still empty, so
+ *  also wait for the alias card's row content before asserting on it). */
 async function waitForAllCards() {
   await waitFor(() => {
     expect(screen.getByText("Categories")).toBeInTheDocument();
     expect(screen.getByText("Merchant rules")).toBeInTheDocument();
     expect(screen.getByText("Bank-category mappings")).toBeInTheDocument();
+    expect(
+      screen.queryByText("No bank-category mappings yet"),
+    ).not.toBeInTheDocument();
   });
 }
 

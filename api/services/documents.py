@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 
 from api.config import get_settings
 from api.database import money, parse_decimal
-from api.models import Account, DocumentImport, LedgerEntry, MortgageStatement, TaxDocument
+from api.models import Account, DocumentImport, LedgerEntry, MortgageStatement, TaxDocument, Transaction
 from api.schemas import (
     AccountResponse,
     DocumentCommitRequest,
@@ -1419,6 +1419,8 @@ def _commit_bank(
     skipped_duplicates = 0
     batch_ids: List[int] = []
     group_account_ids = _resolve_group_account_ids(db, fields, account_ids, warnings)
+    transfer_names = imports_service._transfer_categories(db)
+    fresh_legs: List[Transaction] = []
     for account, group in _bank_account_groups(fields):
         group_rows = [row for _index, row in group]
         preview = imports_service.preview_import(
@@ -1463,6 +1465,21 @@ def _commit_bank(
         skipped_duplicates += result.skipped_duplicates
         if result.batch_id is not None:
             batch_ids.append(result.batch_id)
+        fresh_legs.extend(
+            db.get(Transaction, transaction_id)
+            for transaction_id in result.transaction_ids
+        )
+    # S2 cross-group pairing: a combined statement's transfer legs (e.g.
+    # NFCU "Transfer From Shares" + "Transfer To Checking") land in
+    # separate per-account commits, so pair the flushed legs here — the
+    # caller's commit persists the Transfer rows with everything else.
+    transfer_legs = [
+        leg
+        for leg in fresh_legs
+        if leg is not None and leg.category in transfer_names
+    ]
+    if transfer_legs:
+        imports_service.pair_legs(db, transfer_legs)
     return imported, skipped_duplicates, batch_ids
 
 

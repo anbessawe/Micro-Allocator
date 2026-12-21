@@ -6,6 +6,7 @@ import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { DataGrid } from "@/components/grid/DataGrid";
 import {
+  dateFormatter,
   moneyFormatter,
   signedMoneyFormatter,
 } from "@/components/grid/renderers";
@@ -32,6 +33,8 @@ import type {
   AccountActivityPoint,
   AccountActivityResponse,
   AccountsResponse,
+  TransferRow,
+  TransfersResponse,
 } from "@/types";
 
 const activityColumns: ColDef<AccountActivityPoint>[] = [
@@ -40,6 +43,14 @@ const activityColumns: ColDef<AccountActivityPoint>[] = [
   { field: "outflow", headerName: "Money out", valueFormatter: moneyFormatter },
   { field: "net", headerName: "Net", valueFormatter: signedMoneyFormatter },
   { field: "transaction_count", headerName: "Transactions", maxWidth: 130 },
+];
+
+const transferColumns: ColDef<TransferRow>[] = [
+  { field: "transfer_date", headerName: "Date", maxWidth: 150, valueFormatter: dateFormatter },
+  { field: "from_label", headerName: "From", minWidth: 170 },
+  { field: "to_label", headerName: "To", minWidth: 170 },
+  { field: "amount", headerName: "Amount", valueFormatter: moneyFormatter },
+  { field: "note", headerName: "Note", minWidth: 200 },
 ];
 
 const accountColumns: ColDef<Account>[] = [
@@ -133,6 +144,65 @@ function ActivityCard({ account }: { account: Account }) {
   );
 }
 
+function TransfersCard() {
+  const transfers = useAsyncData<TransfersResponse>(
+    () => api.get<TransfersResponse>("/api/accounts/transfers"),
+    [],
+  );
+  const data = transfers.data;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Transfers</CardTitle>
+        <CardDescription>
+          Money moved between your own accounts — card payments and internal
+          transfers. Counted once in net worth; never income or a payment.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {transfers.loading && !data && (
+          <LoadingState label="Loading the transfer ledger…" />
+        )}
+        {transfers.error && (
+          <ErrorState message={transfers.error} onRetry={transfers.reload} />
+        )}
+        {data && (
+          <>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <StatCard
+                label="Transfers"
+                value={String(data.transfer_count)}
+                icon={<Landmark className="size-4" />}
+                hint="One row per inter-account move"
+              />
+              <StatCard
+                label="Total moved"
+                value={formatMoney(data.total_transfers)}
+              />
+            </div>
+            {data.transfers.length > 0 ? (
+              <DataGrid<TransferRow>
+                rowData={data.transfers}
+                columnDefs={transferColumns}
+                height={Math.min(
+                  320,
+                  Math.max(140, 92 + data.transfers.length * 40),
+                )}
+                getRowId={({ data: row }) => String(row.id)}
+              />
+            ) : (
+              <EmptyState
+                title="No transfers yet"
+                description="Import a card payment (Payment/Credit rows) or a combined statement with internal transfer legs to build the ledger."
+              />
+            )}
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 export function BankingReportTab() {
   const accountsState = useAsyncData<AccountsResponse>(
     () => api.get<AccountsResponse>("/api/accounts"),
@@ -201,6 +271,8 @@ export function BankingReportTab() {
               hint="Transactions linked to an account"
             />
           </div>
+
+          <TransfersCard />
 
           <Card>
             <CardHeader>

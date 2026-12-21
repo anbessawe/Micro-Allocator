@@ -124,6 +124,11 @@ class FinancialCategory(Base):
     name: Mapped[str] = mapped_column(String(80), unique=True, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     is_income: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    #: S2 third sign class (§5.1/D2): a transfer category accepts EITHER
+    #: sign (inter-account money movement) and is excluded from the
+    #: Incomes/Payments reports and Overall flows. Mutually exclusive
+    #: with ``is_income`` (a transfer category is never an income one).
+    is_transfer: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     parent_category: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
@@ -162,6 +167,47 @@ class Transaction(Base):
     account_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("accounts.id"), nullable=True, index=True
     )
+    #: S2 (§5.1/D2): the transfer row this leg belongs to; NULL for every
+    #: non-transfer transaction. A paired transfer links two legs here.
+    transfer_pair_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("transfers.id"), nullable=True, index=True
+    )
+    #: S2 leg direction within a transfer pair: ``"inflow"`` (money into
+    #: the leg's account), ``"outflow"`` or ``"transfer"`` (single-leg /
+    #: unpaired transfer rows). NULL for non-transfer transactions.
+    direction: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class Transfer(Base):
+    """One inter-account money movement (S2 / §5.1 / D2+D10).
+
+    A transfer is ONE row here plus the pair link on its two transaction
+    legs (``Transaction.transfer_pair_id``). It is excluded from the
+    Incomes/Payments reports and Overall flows and counted once in net
+    worth. ``from_account_id`` is the account the money leaves,
+    ``to_account_id`` the account it enters; either may be NULL while the
+    legs are still unbound (backfilled from Banking settings). Money is
+    Decimal TEXT like every other amount column.
+    """
+
+    __tablename__ = "transfers"
+    __table_args__ = ()
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    from_account_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("accounts.id"), nullable=True, index=True
+    )
+    to_account_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("accounts.id"), nullable=True, index=True
+    )
+    amount: Mapped[object] = mapped_column(MoneyColumn, nullable=False)
+    transfer_date: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+    note: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )

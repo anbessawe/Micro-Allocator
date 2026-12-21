@@ -299,9 +299,9 @@ prompts/parsers are caught per shape.
 
 ## 7. Migration & compatibility
 
-- Additive columns + new tables only; one Alembic revision
-  (`0009_accounts_and_transfers`), `op.batch_alter_table` for SQLite
-  safety (pattern of `0007`).
+- Additive columns + new tables only; Alembic revisions
+  `0009_accounts` (S1) + `0010_transfers` (S2), `op.batch_alter_table`
+  for SQLite safety (pattern of `0007`).
 - Existing transactions get `account_id = NULL` → a **backfill slice**
   maps known account labels (from `ImportBatch.account` + batch sources)
   onto `accounts` rows; anything unmatched surfaces in Banking settings as
@@ -325,7 +325,8 @@ Backfill (unbound-transaction assignment UI) rides with S1/S2.
 
 ## 9. Verification per slice
 
-Baseline: 299 backend / 367 frontend tests after S1 (`2d18b81`). Every slice:
+Baseline: 304 backend / 367 frontend tests after S2 (S1 `2d18b81`:
+299 backend). Every slice:
 `pytest tests/ -q`, `npx tsc --noEmit && npx vitest run && npm run build`,
 migration head assertion updated, README route/IA table updated,
 `architecturalnotes.md` §12 record appended. Real-file smoke: import the
@@ -399,3 +400,38 @@ migration head assertion updated, README route/IA table updated,
   tests (286 + 13 new), 367 frontend tests, `tsc --noEmit` clean,
   `npm run build` green. Deferred to S2: CSV-path frontend `account_id`
   binding (commits carry the account label only).
+- 2026-12-21: **S2 shipped (transfers — the S2 commit on `main`,
+  unpushed; do not push without the user).** Backend: `Transfer` model +
+  migration `0010_transfers` (`transfers` table +
+  `transactions.transfer_pair_id`/`direction` +
+  `financial_categories.is_transfer`; additive only, money TEXT, autogenerate
+  compare clean); seeded `Transfers` category (`is_transfer=True`) +
+  `Payment/Credit → Transfers` alias (kv_state, idempotent seed); third
+  sign class wired everywhere — `resolve_bank_category`/`_suggest_category`
+  (transfer targets sign-agnostic), built-in `TRANSFER_PATTERNS` detection
+  (`payment to card`, `autopay`, `mobile pymt`, `transfer from/to`,
+  `credit(-)travel reward`), `commit_import` + `create_transaction` accept
+  either sign for transfer categories, `_validate_recurring_category`
+  rejects them, `delete_category` replacements inherit `is_transfer`;
+  pairing: `_plan_transfer_pairs` (same-date/opposite-sign/equal-amount legs
+  within one commit → one `Transfer` row, legs stamped
+  `transfer_pair_id` + `direction`; surplus legs get `direction="transfer"`)
+  and `pair_legs` (cross-group same-sign legs for combined statements,
+  called from `_commit_bank`); `revert_import_batch` deletes a batch's pair;
+  `delete_account` nulls a transfer side; exclusions from
+  income/payment/overall reports, monthly buckets, `_category_baselines`,
+  `budget_status`, `_decimal_totals`/`_realized_actual` and
+  `get_tracker_summary`; `GET /api/accounts/transfers` ledger
+  (`TransferRow`/`TransfersResponse`, display labels, `partially_bound`).
+  Frontend: `Category.is_transfer` + `Transaction.direction` types,
+  `TransfersResponse`/`TransferRow`, transfer badge in CategoriesCard,
+  `signCompatibleNames` includes transfers, `CsvQueueItem.accountId` +
+  commit-body `account_id` (the S1 deferral) + hub account-binding Select,
+  `TransfersCard` in the Banking report tab, settings tabs exclude
+  transfers. Golden fixtures: Capital One template 306 new-category rows +
+  17 `Payment/Credit` rows → Transfers (mapped), NFCU combined legs pair
+  cross-commit into one Transfer (from = checking, to = savings, note =
+  "Transfer From Shares"). Tests: +5 backend (`test_api_accounts.py`
+  transfers-ledger suite), fixture assertions updated; **304 backend / 367
+  frontend tests green** (tsc clean, build green). S6 (investments/401k)
+  still awaits the W-2 template + investment statements (D7/D12).

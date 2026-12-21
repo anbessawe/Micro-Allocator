@@ -1,4 +1,4 @@
-"""Accounts endpoints: CRUD, matching and per-account activity (S1)."""
+"""Accounts endpoints: CRUD, matching, activity and the transfer ledger (S1+S2)."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from api.schemas import (
     AccountResponse,
     AccountUpdate,
     AccountsResponse,
+    TransfersResponse,
 )
 from api.services import accounts as accounts_service
 
@@ -85,6 +86,14 @@ def get_account_activity(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
+
+
+@router.get("/transfers", response_model=TransfersResponse)
+def list_transfers(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> TransfersResponse:
+    """The transfer ledger: one row per inter-account move (S2 / D2)."""
+    return accounts_service.transfers_ledger(db)
 
 
 @router.get("/{account_id}", response_model=AccountResponse)

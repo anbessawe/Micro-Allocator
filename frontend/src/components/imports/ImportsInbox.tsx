@@ -61,6 +61,7 @@ import type {
 } from "@/lib/importQueue";
 import { useAsyncData } from "@/lib/hooks";
 import type {
+  AccountsResponse,
   Category,
   DocumentCommitResult,
   DocumentKind,
@@ -183,6 +184,11 @@ export function ImportsInbox() {
     [],
   );
 
+  const accounts = useAsyncData(
+    () => api.get<AccountsResponse>("/api/accounts"),
+    [],
+  );
+
   /* ------------------------------ queue patching ----------------------------- */
 
   const patchItem = useCallback(
@@ -255,6 +261,7 @@ export function ImportsInbox() {
           status: "queued" as const,
           pipeline: "csv",
           account: defaultCsvAccount(entry.path),
+          accountId: null,
           preview: null,
           overrides: {},
           commitResult: null,
@@ -560,6 +567,14 @@ export function ImportsInbox() {
     patchCsvItem(key, (item) => ({ ...item, account }));
   }
 
+  /** S2: bind the CSV's committed rows to one Banking account (null = unbound). */
+  function handleCsvAccountSelectionChange(
+    key: string,
+    accountId: number | null,
+  ): void {
+    patchCsvItem(key, (item) => ({ ...item, accountId }));
+  }
+
   function handleCsvOverride(key: string, line: number, category: string): void {
     patchCsvItem(key, (item) => ({
       ...item,
@@ -637,6 +652,7 @@ export function ImportsInbox() {
       const rows = buildCommitRows(item.preview, item.overrides);
       const result = await api.post<ImportCommitResult>("/api/imports/commit", {
         account: item.account.trim(),
+        account_id: item.accountId,
         filename: payload.filename,
         rows,
       });
@@ -751,6 +767,7 @@ export function ImportsInbox() {
       const rows = buildCommitRows(item.preview, {});
       const result = await api.post<ImportCommitResult>("/api/imports/commit", {
         account: item.account.trim(),
+        account_id: item.accountId,
         filename: payload.filename,
         rows,
       });
@@ -915,9 +932,13 @@ export function ImportsInbox() {
                   key={item.key}
                   item={csvItem}
                   categories={categories.data ?? []}
+                  accounts={accounts.data?.accounts ?? []}
                   busy={inBulkCommit}
                   onAccountChange={(account) =>
                     handleCsvAccountChange(item.key, account)
+                  }
+                  onAccountSelectionChange={(accountId) =>
+                    handleCsvAccountSelectionChange(item.key, accountId)
                   }
                   onPreview={() => void previewCsv(csvItem)}
                   onOverride={(line, category) =>

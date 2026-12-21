@@ -18,12 +18,14 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
-from api.models import Account, ImportBatch, Transaction
+from api.models import Account, ImportBatch, Transaction, Transfer
 from api.schemas import (
     AccountActivityPoint,
     AccountActivityResponse,
     AccountCreate,
     AccountUpdate,
+    TransferRow,
+    TransfersResponse,
 )
 
 ZERO = Decimal("0.00")
@@ -203,7 +205,12 @@ def update_account(
 
 
 def delete_account(db: Session, account_id: int) -> bool:
-    """Delete one account, unbinding its transactions; ``False`` missing."""
+    """Delete one account, unbinding its transactions; ``False`` missing.
+
+    S2: a transfer that referenced this account keeps its legs but loses
+    the deleted side (``from_account_id``/``to_account_id`` become ``None``
+    — the row survives so the pair link stays intact for the backfill).
+    """
     account = db.get(Account, account_id)
     if account is None:
         return False
@@ -212,6 +219,17 @@ def delete_account(db: Session, account_id: int) -> bool:
     ).all()
     for transaction in transactions:
         transaction.account_id = None
+    transfers = db.scalars(
+        select(Transfer).where(
+            (Transfer.from_account_id == account_id)
+            | (Transfer.to_account_id == account_id)
+        )
+    ).all()
+    for transfer in transfers:
+        if transfer.from_account_id == account_id:
+            transfer.from_account_id = None
+        if transfer.to_account_id == account_id:
+            transfer.to_account_id = None
     db.delete(account)
     db.commit()
     return True
@@ -333,3 +351,70 @@ def batch_account_labels(db: Session) -> List[str]:
         if label and label not in labels:
             labels.append(label)
     return labels
+
+
+def _account_label(account: Optional[Account]) -> str:
+    """Display label for a transfer side ("" when the account is missing)."""
+    if account is None:
+        return ""
+    label = _collapse(account.label)
+    if label != "":
+        return label
+    institution = _collapse(account.institution)
+    number = _collapse(account.account_number)
+    if number != "":
+        return f"{institution} {number}" if institution else number
+    return institution
+
+
+def transfers_ledger(db: Session) -> TransfersResponse:
+    """The transfer ledger for the Banking report tab (S2 / §5.1 / D2).
+
+    One row per :class:`~api.models.Transfer` (a pair counts once — D2),
+    newest first. The from/to sides are the account labels of the transfer's
+    ``from_account_id``/``to_account_id`` ("" while a side is unbound —
+    the Banking-settings backfill pairs the surplus legs). ``note`` is the
+    leg description the importer stored; ``partially_bound`` flags a
+    transfer missing either account side.
+    """
+    transfers = list(
+        db.scalars(
+            select(Transfer).order_by(
+                Transfer.transfer_date.desc(), Transfer.id.desc()
+            )
+        ).all()
+    )
+    labels: Dict[int, str] = {
+        account.id: _account_label(account) for account in _list_accounts(db)
+    }
+    total = ZERO
+    rows: List[TransferRow] = []
+    for transfer in transfers:
+        amount = money(
+            parse_decimal(transfer.amount, field="transfers.amount"),
+            field="transfers.amount",
+        )
+        total += amount
+        from_label = labels.get(transfer.from_account_id, "")
+        to_label = labels.get(transfer.to_account_id, "")
+        rows.append(
+            TransferRow(
+                id=transfer.id,
+                transfer_date=transfer.transfer_date,
+                amount=amount,
+                from_account_id=transfer.from_account_id,
+                to_account_id=transfer.to_account_id,
+                from_label=from_label,
+                to_label=to_label,
+                note=_collapse(transfer.note),
+                partially_bound=(
+                    transfer.from_account_id is None
+                    or transfer.to_account_id is None
+                ),
+            )
+        )
+    return TransfersResponse(
+        transfers=rows,
+        total_transfers=money(total, field="transfers.total"),
+        transfer_count=len(rows),
+    )

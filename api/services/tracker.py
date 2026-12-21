@@ -85,6 +85,7 @@ def create_category(db: Session, payload: CategoryCreate) -> FinancialCategory:
         name=name,
         description=payload.description.strip(),
         is_income=bool(payload.is_income),
+        is_transfer=bool(payload.is_transfer),
     )
     db.add(category)
     db.commit()
@@ -196,6 +197,9 @@ def delete_category(
             name=replacement_name,
             description="Rows that haven't been categorized yet",
             is_income=category.is_income,
+            # S2: a transfer category's replacement target inherits the
+            # third sign class so the moved rows stay sign-compatible.
+            is_transfer=category.is_transfer,
         )
         db.add(replacement_category)
         # Flush so the target name exists before rows move onto it.
@@ -229,6 +233,39 @@ def _category_is_income(db: Session, name: str) -> Optional[bool]:
     ).first()
 
 
+def _category_is_transfer(db: Session, name: str) -> bool:
+    """True when the category carries the S2 ``is_transfer`` flag.
+
+    Unknown categories answer ``False`` — callers that need the
+    unknown-vs-payment distinction consult :func:`_category_is_income`
+    (whose ``None`` signals a missing category) first.
+    """
+    return bool(
+        db.scalars(
+            select(FinancialCategory.is_transfer).where(
+                FinancialCategory.name == name
+            )
+        ).first()
+    )
+
+
+def _transfer_categories(db: Session) -> frozenset:
+    """The names of every ``is_transfer`` category (S2 third sign class).
+
+    One query per call: the summary/report aggregations exclude these
+    names from their income/expense buckets (D2 — transfers are
+    inter-account moves, never income or expenses).
+    """
+    return frozenset(
+        str(name)
+        for name in db.scalars(
+            select(FinancialCategory.name).where(
+                FinancialCategory.is_transfer.is_(True)
+            )
+        ).all()
+    )
+
+
 def create_transaction(db: Session, payload: TransactionCreate) -> Transaction:
     description = payload.description.strip()
     category = payload.category.strip()
@@ -239,13 +276,16 @@ def create_transaction(db: Session, payload: TransactionCreate) -> Transaction:
     is_income = _category_is_income(db, category)
     if is_income is None:
         raise ValueError(f"Unknown category: {category}")
+    is_transfer = _category_is_transfer(db, category)
     amount = money(parse_decimal(payload.amount, field="amount"), field="amount")
     if amount == ZERO:
         raise ValueError("Transaction amount must not be zero")
-    if is_income and amount < ZERO:
-        raise ValueError("Income transactions must have a positive amount")
-    if not is_income and amount > ZERO:
-        raise ValueError("Payment transactions must have a negative amount")
+    if not is_transfer:
+        # Transfer categories accept either sign (S2 third sign class).
+        if is_income and amount < ZERO:
+            raise ValueError("Income transactions must have a positive amount")
+        if not is_income and amount > ZERO:
+            raise ValueError("Payment transactions must have a negative amount")
 
     transaction = Transaction(
         date=_normalize_dt(payload.date),
@@ -334,12 +374,17 @@ def get_tracker_summary(
     db: Session, start: datetime, end: datetime
 ) -> Dict[str, Any]:
     transactions = list_transactions(db, start, end)
+    # S2: transfer legs are inter-account moves (D2), never income or
+    # expenses — they leave both buckets regardless of sign.
+    transfers = _transfer_categories(db)
     income_by_category: Dict[str, Decimal] = defaultdict(lambda: ZERO)
     expenses_by_category: Dict[str, Decimal] = defaultdict(lambda: ZERO)
     total_income = ZERO
     total_expenses = ZERO
 
     for transaction in transactions:
+        if transaction.category in transfers:
+            continue
         amount = parse_decimal(transaction.amount, field="transactions.amount")
         if amount > ZERO:
             total_income += amount
@@ -447,6 +492,11 @@ def _validate_recurring_category(db: Session, kind: str, category: str) -> None:
     is_income = _category_is_income(db, category)
     if is_income is None:
         raise ValueError(f"Unknown category: {category}")
+    # A transfer category belongs to neither schedule kind (S2): its rows
+    # are inter-account moves, not recurring income or payments.
+    if _category_is_transfer(db, category):
+        label = "income" if kind == "income" else "payment"
+        raise ValueError(f"Category {category} is not a valid {label} category")
     expected_income = kind == "income"
     if bool(is_income) != expected_income:
         label = "income" if expected_income else "payment"

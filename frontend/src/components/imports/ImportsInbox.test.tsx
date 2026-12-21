@@ -11,6 +11,7 @@ import { ImportsInbox } from "@/components/imports/ImportsInbox";
 import { api } from "@/lib/api";
 import type { EntryLike } from "@/lib/importQueue";
 import type {
+  Account,
   Category,
   DocumentPreview,
   ImportCommitResult,
@@ -175,9 +176,10 @@ function csvCommitResult(): ImportCommitResult {
   };
 }
 
-/** Route the mocked api.get (categories) + api.post (preview) responses. */
+/** Route the mocked api.get (categories + accounts) + api.post responses. */
 function stubApi(options: {
   categories?: Category[] | Error;
+  accounts?: Account[] | Error;
   /** Preview responses keyed by the posted filename. */
   previews?: Record<string, DocumentPreview | Error>;
   defaultPreview?: DocumentPreview;
@@ -188,6 +190,11 @@ function stubApi(options: {
       return options.categories instanceof Error
         ? Promise.reject(options.categories)
         : Promise.resolve(options.categories ?? CATEGORIES);
+    }
+    if (path === "/api/accounts") {
+      return options.accounts instanceof Error
+        ? Promise.reject(options.accounts)
+        : Promise.resolve({ accounts: options.accounts ?? [] });
     }
     return Promise.resolve([]);
   });

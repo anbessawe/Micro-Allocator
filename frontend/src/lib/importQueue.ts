@@ -110,6 +110,9 @@ export interface DocumentQueueItem extends QueueItemBase {
 export interface CsvQueueItem extends QueueItemBase {
   pipeline: "csv";
   account: string;
+  /** S2: the accounts row the committed rows bind to (null = leave
+   *  unbound; the Banking-settings backfill binds it later). */
+  accountId: number | null;
   preview: ImportPreview | null;
   /** Per-line category overrides keyed by the preview row's line number. */
   overrides: Record<number, string>;

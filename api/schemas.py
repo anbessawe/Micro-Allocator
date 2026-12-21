@@ -7,7 +7,13 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 
 def _strict_decimal(value: object, field_name: str = "value") -> Decimal:
@@ -205,6 +211,10 @@ class CategoryResponse(BaseModel):
     name: str
     description: str
     is_income: bool
+    #: S2 third sign class (§5.1/D2): sign-agnostic transfer category,
+    #: excluded from the income/payment reports. Mutually exclusive with
+    #: ``is_income``.
+    is_transfer: bool = False
     parent_category: Optional[str] = None
     #: Exact-name row count across transactions, merchant rules and
     #: recurring entries (attached by the router; 0 for a bare model).
@@ -217,11 +227,20 @@ class CategoryCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     description: str = Field(default="", max_length=200)
     is_income: bool = False
+    #: S2: create a transfer category (sign-agnostic; mutually exclusive
+    #: with ``is_income`` — a transfer category is never an income one).
+    is_transfer: bool = False
 
     @field_validator("name", "description")
     @classmethod
     def _strip_text(cls, value: str) -> str:
         return value.strip()
+
+    @model_validator(mode="after")
+    def _reject_income_and_transfer(self) -> "CategoryCreate":
+        if self.is_income and self.is_transfer:
+            raise ValueError("A category cannot be both income and transfer")
+        return self
 
 
 class CategoryDeleteRequest(BaseModel):
@@ -276,6 +295,12 @@ class TransactionResponse(BaseModel):
     is_child_support: bool
     source: str
     notes: str
+    #: S2 (§5.1/D2): the transfer row this leg belongs to; null for every
+    #: non-transfer transaction.
+    transfer_pair_id: Optional[int] = None
+    #: S2 leg direction within a transfer pair (``inflow``/``outflow``/
+    #: ``transfer``); null for non-transfer transactions.
+    direction: Optional[str] = None
 
 
 class ChildSupportImpact(BaseModel):
@@ -437,6 +462,9 @@ class ImportCommitResult(BaseModel):
     skipped_lines: List[int]
     #: Batch grouping the committed rows (null when nothing was inserted).
     batch_id: Optional[int] = None
+    #: S2: transfer rows created by this commit (paired legs linked via
+    #: ``Transaction.transfer_pair_id``).
+    transfers_created: int = 0
 
 
 class ImportBatchResponse(BaseModel):
@@ -2300,3 +2328,32 @@ class AccountKindGroup(BaseModel):
 
     kind: str
     accounts: List[AccountResponse]
+
+
+class TransferRow(BaseModel):
+    """One inter-account money movement (S2 / §5.1 / D2+D10)."""
+
+    id: int
+    transfer_date: datetime
+    amount: Decimal
+    #: Account the money leaves (null while the leg is unbound).
+    from_account_id: Optional[int] = None
+    #: Account the money enters (null while the leg is unbound).
+    to_account_id: Optional[int] = None
+    #: Display label for the from side ("" when the account is missing).
+    from_label: str = ""
+    #: Display label for the to side ("" when the account is missing).
+    to_label: str = ""
+    #: Human note for the movement (leg description when auto-paired).
+    note: str = ""
+    #: True when one or both legs are still unbound to an account.
+    partially_bound: bool = False
+
+
+class TransfersResponse(BaseModel):
+    """The transfer ledger for the Banking report tab."""
+
+    transfers: List[TransferRow]
+    total_transfers: Decimal
+    #: Number of transfer rows (one per pair, counted once — D2).
+    transfer_count: int

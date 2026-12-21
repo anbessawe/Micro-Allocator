@@ -27,7 +27,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from api import models  # noqa: F401  (register ORM models)
-from api.models import Transaction
+from api.models import Transaction, Transfer
 from tests.support import login as _login
 
 import ai.extract as ai_extract  # noqa: E402
@@ -465,6 +465,22 @@ def test_navy_combined_shape(client: TestClient, monkeypatch) -> None:
         assert by_account[checking["id"]].description == "Transfer From Shares"
         assert by_account[savings["id"]].description == "Transfer To Checking"
         assert str(by_account[checking["id"]].amount) == "6087.02"
+        # S2: the two same-date, equal-amount legs pair across the two
+        # per-account commits into ONE Transfer row (D2/D10).
+        transfers = db.query(Transfer).all()
+        assert len(transfers) == 1
+        transfer = transfers[0]
+        assert str(transfer.amount) == "6087.02"
+        assert transfer.from_account_id == checking["id"]
+        assert transfer.to_account_id == savings["id"]
+        assert transfer.note == "Transfer From Shares"
+        legs = [
+            transaction
+            for transaction in transactions
+            if transaction.transfer_pair_id is not None
+        ]
+        assert len(legs) == 2
+        assert all(leg.transfer_pair_id == transfer.id for leg in legs)
 
     # Same rows, NO binding: the groups still split, rows stay unbound.
     unbound = _commit_bank_statement(
@@ -715,8 +731,13 @@ def test_capital_one_template_csv_shape(client: TestClient) -> None:
     assert body["valid_rows"] == 415
     assert body["invalid_rows"] == 0
     assert body["duplicate_rows"] == 0
-    # The §12.1 resolution: 323 rows propose new bank categories.
-    assert body["new_category_rows"] == 323
+    # The §12.1 resolution: 306 rows propose new bank categories — the
+    # 17 Payment/Credit rows resolve to the seeded Transfers category
+    # through the seeded alias (S2 detection path, D10).
+    assert body["new_category_rows"] == 306
+    transfers = [row for row in rows if row["category"] == "Transfers"]
+    assert len(transfers) == 17
+    assert all(row["category_source"] == "mapped" for row in transfers)
 
     first = rows[0]
     assert first["line"] == 2
@@ -729,7 +750,8 @@ def test_capital_one_template_csv_shape(client: TestClient) -> None:
 
     # Commit the clean rows, bound to the card account: the proposed new
     # bank categories are created with their majority sign and the
-    # sign-conflicting rows commit under the sign-matched fallback.
+    # sign-conflicting rows commit under the sign-matched fallback. The
+    # transfer rows accept the positive Credit sign (third sign class).
     commit = _commit_csv_rows(
         client,
         rows,

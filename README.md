@@ -510,7 +510,7 @@ Health check: `GET /api/health`
 PostgreSQL schemas are managed by Alembic (`alembic/`). `init_db()` runs
 `alembic upgrade head` on startup, serialized by a PostgreSQL advisory lock, and
 stamps databases created before Alembic at the baseline revision
-(`0001_baseline`) before upgrading to head (currently `0009_accounts`).
+(`0001_baseline`) before upgrading to head (currently `0010_transfers`).
 SQLite test/local databases keep using `create_all`, and
 `tests/test_migrations.py` proves the revision matches the ORM models.
 
@@ -628,6 +628,12 @@ cd frontend && npm test && npm run build
 - `GET /api/accounts/activity/{id}` — one account's monthly in/out/net
   series from bound transactions (decimal strings) plus
   `unbound_transaction_count`/`unbound_inflow`/`unbound_outflow` stats.
+- `GET /api/accounts/transfers` — the transfer ledger (S2 / §5.1 / D2):
+  one row per inter-account money movement (migration `0010_transfers`),
+  counted once in net worth and excluded from the income/payment reports.
+  Each row carries the from/to account ids and display labels, the
+  movement amount and note, and `partially_bound` when either leg is
+  still unbound.
 - `POST /api/accounts/bind` — bind an import batch's unbound rows to an
   account (body `{account_id, import_batch_id?}`; returns `{bound,
   account_id}`).
@@ -643,8 +649,19 @@ cd frontend && npm test && npm run build
   (never ledger rows), stamps `reverted_at` and returns
   `{batch_id, reverted}`; 404 on an unknown batch, 400 when already reverted.
   After a revert the same file re-imports cleanly because the dedupe hash
-  multiset no longer blocks it. The Imports → History tab lists batches
+  multiset no longer blocks it. A transfer whose both legs belonged to the
+  batch is deleted with it. The Imports → History tab lists batches
   with a two-step-confirm Revert action.
+- S2 transfers (D2/D10): the seeded `Transfers` category is a third sign
+  class (`FinancialCategory.is_transfer`) — card payments
+  (`Payment/Credit` label resolves to it via a seeded alias), internal
+  transfers and statement `Transfer From`/`Transfer To` legs. Two
+  transfer rows in one commit with the same date, opposite signs and
+  equal amounts become ONE `Transfer` row (migration `0010_transfers`)
+  and each leg carries `transfer_pair_id` + `direction`
+  (`inflow`/`outflow`/`transfer`); a combined statement's same-sign
+  legs pair across the per-account commits. Transfers never enter the
+  income/payment reports or Overall flows.
 - `GET|POST /api/imports/rules`, `PUT|DELETE /api/imports/rules/{id}` —
   merchant pattern → category rules (case-insensitive, priority-ordered).
 - `POST /api/documents/preview`, `POST /api/documents/commit` — §8.2 document

@@ -64,7 +64,7 @@ export function PaymentsSettingsTab() {
     [],
   );
   const paymentCategories = (categories.data ?? []).filter(
-    (category) => !category.is_income,
+    (category) => !category.is_income && !category.is_transfer,
   );
   const categoryNames = paymentCategories.map((category) => category.name);
   // Bumping this remounts the mortgage summary + planner cards, refreshing

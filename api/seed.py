@@ -5,6 +5,11 @@ from __future__ import annotations
 from sqlalchemy.orm import Session
 
 from api.models import FinancialCategory, KVState
+from api.services.imports import category_alias_key
+
+#: KVState key holding the bank-category alias map (shared with the
+#: imports service so the seed and the resolution table agree).
+ALIASES_KEY = "bank_category_aliases"
 
 
 DEFAULT_STATE = {
@@ -45,6 +50,23 @@ DEFAULT_CATEGORIES = [
     ("Uncategorized", "Rows that haven't been categorized yet", False),
 ]
 
+#: S2 (D2/D10) third sign class: inter-account money movement — card
+#: payments, mortgage payments from checking, internal transfers. Seeded
+#: as a transfer category (sign-agnostic; excluded from the income/
+#: payment reports). Kept separate from ``DEFAULT_CATEGORIES`` so the
+#: 3-tuple shape stays untouched.
+TRANSFER_CATEGORY = (
+    "Transfers",
+    "Money moved between your own accounts (card payments, internal transfers)",
+)
+
+#: Seeded bank-category alias: the card issuer's ``Payment/Credit`` label
+#: resolves to the transfer category (alias-keyed ``payment-credit``).
+#: Idempotent — the seed overwrites it when the target changes.
+TRANSFER_ALIASES = (
+    ("Payment/Credit", "Transfers"),
+)
+
 
 def seed_defaults(db: Session) -> None:
     """Insert missing defaults and migrate the child-support classification."""
@@ -68,3 +90,45 @@ def seed_defaults(db: Session) -> None:
             # Keep names/descriptions current; child support is now a payment.
             existing.description = description
             existing.is_income = is_income
+
+    # S2: the Transfers category is a third sign class — never an income
+    # one. Idempotent insert + keep the description current.
+    transfer_name, transfer_description = TRANSFER_CATEGORY
+    transfer = categories_by_name.get(transfer_name)
+    if transfer is None:
+        db.add(
+            FinancialCategory(
+                name=transfer_name,
+                description=transfer_description,
+                is_income=False,
+                is_transfer=True,
+            )
+        )
+    else:
+        transfer.description = transfer_description
+        transfer.is_transfer = True
+    # Flush so the alias seed below can resolve the freshly inserted
+    # transfer category by name (a fresh DB has none until this runs).
+    db.flush()
+
+    # S2: seed the transfer aliases (e.g. Payment/Credit → Transfers) so
+    # the card issuer's payment labels resolve deterministically. The
+    # blob is rewritten every seed (last-writer-wins, deterministic).
+    import json
+
+    alias_row = db.get(KVState, ALIASES_KEY)
+    raw_map = {}
+    if alias_row is not None:
+        try:
+            raw_map = json.loads(alias_row.value)
+        except Exception:
+            raw_map = {}
+    for bank_label, target in TRANSFER_ALIASES:
+        key = category_alias_key(bank_label)
+        if db.query(FinancialCategory.id).filter_by(name=target).first() is not None:
+            raw_map[key] = {"bank_category": bank_label, "category": target}
+    serialized = json.dumps(raw_map, sort_keys=True)
+    if alias_row is None:
+        db.add(KVState(key=ALIASES_KEY, value=serialized))
+    else:
+        alias_row.value = serialized

@@ -104,6 +104,10 @@ export interface Category {
   name: string;
   description: string;
   is_income: boolean;
+  /** S2 third sign class: inter-account money movement (card payments,
+   *  internal transfers). Sign-agnostic; excluded from the income/
+   *  payment reports. Optional so locally-built fixtures stay valid. */
+  is_transfer?: boolean;
   parent_category: string | null;
   /** Exact-name row count summed across transactions, merchant rules and
    *  recurring entries (``GET /api/tracker/categories``; 0 for locally
@@ -121,6 +125,11 @@ export interface Transaction {
   is_child_support: boolean;
   source: string;
   notes: string;
+  /** S2: the Transfer row this leg belongs to (null when unpaired). */
+  transfer_pair_id?: number | null;
+  /** S2: leg direction within a transfer pair (``inflow``/``outflow``/
+   *  ``transfer``); null for non-transfer rows. */
+  direction?: string | null;
 }
 
 export interface ChildSupportImpact {
@@ -996,5 +1005,32 @@ export interface AccountActivityResponse {
 export interface AccountBindResult {
   bound: number;
   account_id: number;
+}
+
+/** One inter-account money movement (S2 / §5.1 / D2+D10). */
+export interface TransferRow {
+  id: number;
+  transfer_date: string;
+  amount: string;
+  /** Account the money leaves (null while the leg is unbound). */
+  from_account_id: number | null;
+  /** Account the money enters (null while the leg is unbound). */
+  to_account_id: number | null;
+  /** Display label for the from side ("" when the account is missing). */
+  from_label: string;
+  /** Display label for the to side ("" when the account is missing). */
+  to_label: string;
+  /** Human note for the movement (leg description when auto-paired). */
+  note: string;
+  /** True when one or both legs are still unbound to an account. */
+  partially_bound: boolean;
+}
+
+/** The transfer ledger for the Banking report tab. */
+export interface TransfersResponse {
+  transfers: TransferRow[];
+  total_transfers: string;
+  /** Number of transfer rows (one per pair, counted once — D2). */
+  transfer_count: number;
 }
 

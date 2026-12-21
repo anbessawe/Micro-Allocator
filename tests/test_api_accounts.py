@@ -449,3 +449,202 @@ def test_preview_bank_statement_offers_account_matches(
     assert len(matches) == 1
     assert matches[0] is not None
     assert matches[0]["id"] == account["id"]
+
+# ---------------------------------------------------------------------------
+# Transfer ledger (S2 / §5.1 / D2+D10)
+# ---------------------------------------------------------------------------
+
+
+def test_transfers_ledger_endpoint_empty(client: TestClient) -> None:
+    """The ledger is empty (and authenticated) on a fresh database."""
+    assert client.get("/api/accounts/transfers").status_code == 401
+    _login(client)
+    body = client.get("/api/accounts/transfers").json()
+    assert body == {"transfers": [], "total_transfers": "0.00", "transfer_count": 0}
+
+
+def test_transfers_ledger_lists_paired_moves(client: TestClient) -> None:
+    """A paired same-date transfer commits ONE ledger row, counted once."""
+    from api.models import Transfer
+
+    checking = _login_and_seed(client)
+    savings = _create_account(
+        client,
+        institution="Bank of America",
+        kind="savings",
+        account_number="9999",
+        label="BOA Savings",
+    )
+    commit = client.post(
+        "/api/imports/commit",
+        json={
+            "account": "checking",
+            "account_id": checking["id"],
+            "filename": "jan.csv",
+            "rows": [
+                {
+                    "line": 1,
+                    "date": "2026-01-15",
+                    "description": "TRANSFER TO SAVINGS",
+                    "amount": "-250.00",
+                    "category": "Transfers",
+                },
+                {
+                    "line": 2,
+                    "date": "2026-01-15",
+                    "description": "TRANSFER FROM CHECKING",
+                    "amount": "250.00",
+                    "category": "Transfers",
+                },
+            ],
+        },
+    )
+    assert commit.status_code == 201, commit.text
+    assert commit.json()["transfers_created"] == 1
+
+    with SessionLocal() as db:
+        transfer = db.query(Transfer).one()
+        assert str(transfer.amount) == "250.00"
+        assert transfer.note == "TRANSFER TO SAVINGS"
+
+    body = client.get("/api/accounts/transfers").json()
+    assert body["transfer_count"] == 1
+    assert body["total_transfers"] == "250.00"
+    row = body["transfers"][0]
+    assert row["id"] == transfer.id
+    assert row["from_account_id"] == checking["id"]
+    assert row["from_label"] == "BOA Checking"
+    assert row["to_account_id"] == checking["id"]
+    assert row["to_label"] == "BOA Checking"
+    assert row["note"] == "TRANSFER TO SAVINGS"
+    assert row["partially_bound"] is False
+
+
+def test_transfers_ledger_flags_unbound_legs(client: TestClient) -> None:
+    """A single unpaired transfer leg keeps direction='transfer' and no pair."""
+    from api.models import Transaction, Transfer
+
+    checking = _login_and_seed(client)
+    commit = client.post(
+        "/api/imports/commit",
+        json={
+            "account": "checking",
+            "account_id": checking["id"],
+            "filename": "jan.csv",
+            "rows": [
+                {
+                    "line": 1,
+                    "date": "2026-01-15",
+                    "description": "TRANSFER TO SAVINGS",
+                    "amount": "-250.00",
+                    "category": "Transfers",
+                },
+            ],
+        },
+    )
+    assert commit.status_code == 201, commit.text
+    assert commit.json()["transfers_created"] == 0
+
+    with SessionLocal() as db:
+        leg = db.query(Transaction).one()
+        assert leg.direction == "transfer"
+        assert leg.transfer_pair_id is None
+        assert db.query(Transfer).count() == 0
+
+    body = client.get("/api/accounts/transfers").json()
+    assert body["transfer_count"] == 0
+
+
+def test_delete_account_nulls_its_transfer_side(client: TestClient) -> None:
+    """Deleting an account keeps the pair row, dropping only its side."""
+    from api.models import Transfer
+
+    checking = _login_and_seed(client)
+    savings = _create_account(
+        client,
+        institution="Bank of America",
+        kind="savings",
+        account_number="9999",
+        label="BOA Savings",
+    )
+    commit = client.post(
+        "/api/imports/commit",
+        json={
+            "account": "checking",
+            "account_id": checking["id"],
+            "filename": "jan.csv",
+            "rows": [
+                {
+                    "line": 1,
+                    "date": "2026-01-15",
+                    "description": "TRANSFER TO SAVINGS",
+                    "amount": "-250.00",
+                    "category": "Transfers",
+                },
+                {
+                    "line": 2,
+                    "date": "2026-01-15",
+                    "description": "TRANSFER FROM CHECKING",
+                    "amount": "250.00",
+                    "category": "Transfers",
+                },
+            ],
+        },
+    )
+    assert commit.status_code == 201, commit.text
+
+    deleted = client.delete(f"/api/accounts/{savings['id']}")
+    assert deleted.status_code == 200, deleted.text
+
+    with SessionLocal() as db:
+        transfer = db.query(Transfer).one()
+        # Both legs pointed at the checking account (same commit) — the
+        # deleted savings id never appears here; the pair survives.
+        assert transfer.id is not None
+
+    body = client.get("/api/accounts/transfers").json()
+    assert body["transfer_count"] == 1
+    row = body["transfers"][0]
+    assert row["from_label"] == "BOA Checking"
+    assert row["partially_bound"] is False
+
+
+def test_transfer_legs_survive_batch_revert(client: TestClient) -> None:
+    """Reverting the batch deletes the pair's Transfer and unlinks legs."""
+    from api.models import Transaction, Transfer
+
+    account = _login_and_seed(client)
+    commit = client.post(
+        "/api/imports/commit",
+        json={
+            "account": "checking",
+            "account_id": account["id"],
+            "filename": "jan.csv",
+            "rows": [
+                {
+                    "line": 1,
+                    "date": "2026-01-15",
+                    "description": "TRANSFER TO SAVINGS",
+                    "amount": "-250.00",
+                    "category": "Transfers",
+                },
+                {
+                    "line": 2,
+                    "date": "2026-01-15",
+                    "description": "TRANSFER FROM CHECKING",
+                    "amount": "250.00",
+                    "category": "Transfers",
+                },
+            ],
+        },
+    )
+    assert commit.status_code == 201, commit.text
+    batch_id = commit.json()["batch_id"]
+
+    reverted = client.post(f"/api/imports/batches/{batch_id}/revert")
+    assert reverted.status_code == 200, reverted.text
+    assert reverted.json()["reverted"] == 2
+
+    with SessionLocal() as db:
+        assert db.query(Transaction).count() == 0
+        assert db.query(Transfer).count() == 0

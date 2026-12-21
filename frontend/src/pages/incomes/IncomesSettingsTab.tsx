@@ -54,7 +54,7 @@ export function IncomesSettingsTab() {
     [],
   );
   const incomeCategories = (categories.data ?? []).filter(
-    (category) => category.is_income,
+    (category) => category.is_income && !category.is_transfer,
   );
   // ``signCompatibleNames`` also sorts alphabetically; the Select lists the
   // categories in server order, so the plain filter+map stays.

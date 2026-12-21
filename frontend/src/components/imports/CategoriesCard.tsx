@@ -27,6 +27,12 @@ import {
 } from "@/lib/importQueue";
 import type { Category } from "@/types";
 
+/** Human label for a category's sign class (S2: three classes). */
+function categoryKindLabel(category: Category): string {
+  if (category.is_transfer) return "transfer";
+  return category.is_income ? "income" : "payment";
+}
+
 export interface CategoriesCardProps {
   /** The page owns the category fetch (``GET /api/tracker/categories``). */
   categories: Category[];
@@ -142,7 +148,7 @@ export function CategoriesCard({ categories, onDeleted }: CategoriesCardProps) {
                       <p className="truncate text-sm font-medium">
                         {category.name}{" "}
                         <span className="text-xs font-normal text-muted-foreground">
-                          · {category.is_income ? "income" : "payment"} ·{" "}
+                          · {categoryKindLabel(category)} ·{" "}
                           {categoryUsageLine(usage)}
                         </span>
                       </p>

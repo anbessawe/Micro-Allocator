@@ -101,6 +101,7 @@ function csvItem(overrides: Partial<CsvQueueItem> = {}): CsvQueueItem {
     error: null,
     pipeline: "csv",
     account: "capital-one-2026",
+    accountId: null,
     preview: null,
     overrides: {},
     commitResult: null,
@@ -110,6 +111,7 @@ function csvItem(overrides: Partial<CsvQueueItem> = {}): CsvQueueItem {
 
 interface ItemHandlers {
   onAccountChange: (account: string) => void;
+  onAccountSelectionChange: (accountId: number | null) => void;
   onPreview: () => void;
   onOverride: (line: number, category: string) => void;
   onCategoryCreated: (name: string) => void;
@@ -124,6 +126,7 @@ function renderItem(
 ) {
   const handlers: ItemHandlers = {
     onAccountChange: vi.fn(),
+    onAccountSelectionChange: vi.fn(),
     onPreview: vi.fn(),
     onOverride: vi.fn(),
     onCategoryCreated: vi.fn(),

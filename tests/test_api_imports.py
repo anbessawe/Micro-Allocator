@@ -801,8 +801,10 @@ def test_bank_category_resolution_matches_and_new_proposals(client: TestClient) 
     assert amazon["bank_category"] == "Merchandise"
 
     credit = by_description["Payment received. Thank y"]
-    assert credit["category_source"] == "new"
-    assert credit["category"] == "Payment/Credit"
+    # The seeded Payment/Credit → Transfers alias maps it (transfer
+    # targets are sign-agnostic, so the positive row resolves too).
+    assert credit["category_source"] == "mapped"
+    assert credit["category"] == "Transfers"
     assert credit["bank_category"] == "Payment/Credit"
 
     dining = by_description["DINER"]
@@ -821,13 +823,13 @@ def test_bank_category_resolution_matches_and_new_proposals(client: TestClient) 
     assert by_description["INSURANCE"]["category_source"] == "bank"
     assert by_description["INSURANCE"]["category"] == "Insurance"
 
-    # Two new rows: both "Merchandise" (payment) and "Payment/Credit"
-    # (income) need a decision before importing.
-    assert preview["new_category_rows"] == 2
+    # One new row: "Merchandise" (payment) needs a decision before
+    # importing; the seeded Payment/Credit alias already resolves.
+    assert preview["new_category_rows"] == 1
     warnings = [w for w in preview["warnings"] if "new bank category" in w]
     assert len(warnings) == 1
     assert warnings[0] == (
-        "2 row(s) use a new bank category (Merchandise, Payment/Credit) — "
+        "1 row(s) use a new bank category (Merchandise) — "
         "create the category or map it to an existing one before importing."
     )
 
@@ -934,12 +936,19 @@ def test_alias_round_trip_maps_then_unmaps(client: TestClient) -> None:
     )
     assert mapped.status_code == 200, mapped.text
     aliases = mapped.json()["aliases"]
+    # The list includes the seeded Payment/Credit → Transfers alias
+    # (sorted by bank category: "Merchandise" < "Payment/Credit").
     assert aliases == [
         {
             "key": "merchandise",
             "bank_category": "Merchandise",
             "category": "Debt Payments",
-        }
+        },
+        {
+            "key": "payment-credit",
+            "bank_category": "Payment/Credit",
+            "category": "Transfers",
+        },
     ]
 
     after = _preview(client, csv_text)
@@ -950,7 +959,8 @@ def test_alias_round_trip_maps_then_unmaps(client: TestClient) -> None:
     deleted = client.delete("/api/imports/aliases/merchandise")
     assert deleted.status_code == 200, deleted.text
     assert deleted.json() == {"deleted": True}
-    assert client.get("/api/imports/aliases").json() == {"aliases": []}
+    remaining = client.get("/api/imports/aliases").json()
+    assert [entry["key"] for entry in remaining["aliases"]] == ["payment-credit"]
 
     removed = _preview(client, csv_text)
     assert removed["rows"][0]["category_source"] == "new"
@@ -1044,7 +1054,10 @@ def test_alias_routes_validation_and_auth(client: TestClient) -> None:
     assert unknown.status_code == 400, unknown.text
     assert "Unknown category" in unknown.json()["detail"]
 
-    assert client.get("/api/imports/aliases").json() == {"aliases": []}
+    # The seeded Payment/Credit → Transfers alias is already present.
+    assert [
+        entry["key"] for entry in client.get("/api/imports/aliases").json()["aliases"]
+    ] == ["payment-credit"]
     missing = client.delete("/api/imports/aliases/never-saved")
     assert missing.status_code == 404, missing.text
 
@@ -1058,7 +1071,11 @@ def test_alias_routes_validation_and_auth(client: TestClient) -> None:
         json={"bank_category": "Airfare", "category": "Transportation"},
     ).status_code == 200
     listed = client.get("/api/imports/aliases").json()["aliases"]
-    assert [entry["bank_category"] for entry in listed] == ["Airfare", "Zoo"]
+    assert [entry["bank_category"] for entry in listed] == [
+        "Airfare",
+        "Payment/Credit",
+        "Zoo",
+    ]
 
 
 def test_alias_pointing_at_a_deleted_category_is_dropped(
@@ -1082,7 +1099,15 @@ def test_alias_pointing_at_a_deleted_category_is_dropped(
         db.commit()
 
     listed = client.get("/api/imports/aliases").json()["aliases"]
-    assert listed == []
+    # Only the seeded Payment/Credit → Transfers alias survives (its
+    # target still exists); the deleted target dropped Dining.
+    assert listed == [
+        {
+            "key": "payment-credit",
+            "bank_category": "Payment/Credit",
+            "category": "Transfers",
+        }
+    ]
 
     # A row carrying that bank label no longer resolves through the alias.
     preview = _preview(

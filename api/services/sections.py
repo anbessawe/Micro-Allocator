@@ -23,7 +23,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
-from api.models import AppSetting, ForecastSnapshot, LedgerEntry, Transaction
+from api.models import (
+    AppSetting,
+    FinancialCategory,
+    ForecastSnapshot,
+    LedgerEntry,
+    Transaction,
+)
 from api.schemas import (
     CALIBRATION_SECTIONS,
     CalibrationEntry,
@@ -398,6 +404,21 @@ def _transactions(db: Session, start: datetime, end: datetime) -> List[Transacti
     return sorted(rows, key=lambda row: (row.date, row.id))
 
 
+def _transfer_category_names(db: Session) -> frozenset:
+    """The names of every ``is_transfer`` category (S2 third sign class).
+
+    One query per report call: the report functions exclude these names
+    from their income/payment splits (D2 — transfers are inter-account
+    moves, never income or expenses).
+    """
+    rows = db.scalars(
+        select(FinancialCategory.name).where(
+            FinancialCategory.is_transfer.is_(True)
+        )
+    ).all()
+    return frozenset(str(name) for name in rows)
+
+
 def _percent(part: Decimal, total: Decimal) -> Decimal:
     if total <= ZERO:
         return ZERO
@@ -406,17 +427,27 @@ def _percent(part: Decimal, total: Decimal) -> Decimal:
 
 def _split(
     transactions: Iterable[Transaction],
+    transfer_names: Optional[frozenset] = None,
 ) -> Tuple[
     Decimal,
     Dict[str, Decimal],
     Decimal,
     Dict[str, Decimal],
 ]:
+    """Sign-split transactions into income/payment totals.
+
+    ``transfer_names`` (S2) lists the ``is_transfer`` category names to
+    exclude: a transfer row is an inter-account move (D2), never income or
+    a payment, so it leaves neither bucket regardless of its sign.
+    """
+    transfers = transfer_names if transfer_names is not None else frozenset()
     total_income = ZERO
     total_payments = ZERO
     income_by_category: Dict[str, Decimal] = defaultdict(lambda: ZERO)
     payments_by_category: Dict[str, Decimal] = defaultdict(lambda: ZERO)
     for transaction in transactions:
+        if transaction.category in transfers:
+            continue
         amount = parse_decimal(transaction.amount, field="transactions.amount")
         if amount > ZERO:
             total_income += amount
@@ -494,11 +525,14 @@ def _category_baselines(
     start_year, start_month0 = divmod(start_index, 12)
     start = datetime(start_year, start_month0 + 1, 1)
     transactions = _transactions(db, start, datetime.now())
+    transfers = _transfer_category_names(db)
     is_income = kind == "income"
     per_month: Dict[str, Dict[str, Decimal]] = defaultdict(
         lambda: defaultdict(lambda: ZERO)
     )
     for transaction in transactions:
+        if transaction.category in transfers:
+            continue
         amount = parse_decimal(transaction.amount, field="transactions.amount")
         if is_income and amount > ZERO:
             per_month[_month_key(transaction.date)][transaction.category] += amount
@@ -576,7 +610,7 @@ def overall_report(
     start, end = _period(days)
     transactions = _transactions(db, start, end)
     total_income, income_by_category, total_payments, payments_by_category = _split(
-        transactions
+        transactions, _transfer_category_names(db)
     )
     net_cash_flow = money(total_income - total_payments)
     savings_rate = _percent(net_cash_flow, total_income)
@@ -596,7 +630,10 @@ def overall_report(
     net_worth = money(investment_value + free_cash_flow)
 
     monthly: Dict[str, Dict[str, Decimal]] = {}
+    transfers = _transfer_category_names(db)
     for transaction in transactions:
+        if transaction.category in transfers:
+            continue
         key = _month_key(transaction.date)
         bucket = monthly.setdefault(key, {"income": ZERO, "payments": ZERO})
         amount = parse_decimal(transaction.amount, field="transactions.amount")
@@ -683,7 +720,9 @@ def _forecast_series(
     start = datetime(start_year, start_month0 + 1, 1)
     end = datetime.now()
     transactions = _transactions(db, start, end)
-    total_income, _, total_payments, _ = _split(transactions)
+    total_income, _, total_payments, _ = _split(
+        transactions, _transfer_category_names(db)
+    )
     is_income = section == "incomes"
     total = total_income if is_income else total_payments
     average = money(total / Decimal(history_months))
@@ -1939,10 +1978,12 @@ def overall_sensitivity(
 
 def income_report(db: Session, days: int = 90) -> Dict[str, Any]:
     start, end = _period(days)
+    transfers = _transfer_category_names(db)
     transactions = [
         tx
         for tx in _transactions(db, start, end)
-        if parse_decimal(tx.amount, field="transactions.amount") > ZERO
+        if tx.category not in transfers
+        and parse_decimal(tx.amount, field="transactions.amount") > ZERO
     ]
     total_income, income_by_category, _, _ = _split(transactions)
     percentages = {
@@ -1980,10 +2021,12 @@ def income_report(db: Session, days: int = 90) -> Dict[str, Any]:
 def payment_report(db: Session, days: int = 90) -> Dict[str, Any]:
     start, end = _period(days)
     all_transactions = _transactions(db, start, end)
+    transfers = _transfer_category_names(db)
     transactions = [
         tx
         for tx in all_transactions
-        if parse_decimal(tx.amount, field="transactions.amount") < ZERO
+        if tx.category not in transfers
+        and parse_decimal(tx.amount, field="transactions.amount") < ZERO
     ]
     _, _, total_payments, payments_by_category = _split(transactions)
     percentages = {
@@ -2044,9 +2087,12 @@ def budget_status(db: Session, months: int = BUDGET_STATUS_DEFAULT_MONTHS) -> Di
     start_year, start_month0 = divmod(start_index, 12)
     start = datetime(start_year, start_month0 + 1, 1)
     transactions = _transactions(db, start, datetime.now())
+    transfers = _transfer_category_names(db)
 
     totals: Dict[str, Decimal] = defaultdict(lambda: ZERO)
     for transaction in transactions:
+        if transaction.category in transfers:
+            continue
         amount = parse_decimal(transaction.amount, field="transactions.amount")
         if amount < ZERO:
             totals[transaction.category] += -amount
@@ -2716,11 +2762,22 @@ def capture_forecast_snapshots(
     }
 
 
-def _decimal_totals(rows: List[Any]) -> Tuple[Decimal, Decimal]:
-    """(positive income total, absolute negative payments total)."""
+def _decimal_totals(
+    rows: List[Any],
+    transfer_names: Optional[frozenset] = None,
+) -> Tuple[Decimal, Decimal]:
+    """(positive income total, absolute negative payments total).
+
+    ``transfer_names`` (S2) lists the ``is_transfer`` category names to
+    exclude: transfer legs are inter-account moves (D2), never income or
+    payments, so they leave both totals regardless of sign.
+    """
+    transfers = transfer_names if transfer_names is not None else frozenset()
     income = ZERO
     payments = ZERO
     for row in rows:
+        if getattr(row, "category", None) in transfers:
+            continue
         amount = parse_decimal(row.amount, field="transactions.amount")
         if amount > ZERO:
             income += amount
@@ -2736,18 +2793,19 @@ def _realized_actual(
     Realized tracker/ledger actuals for one snapshot month.
 
     incomes/payments compare against tracker transactions (income rows are
-    positive amounts, payment rows their absolute negative amounts); a month
-    with no transactions at all reports ``None`` (not yet realized). The
-    overall net-worth comparison uses the ledger's bucket snapshot — the
-    same point-in-time measure the investment starting value uses — which
-    is reported for every snapshot month (the buckets do not vary by month).
+    positive amounts, payment rows their absolute negative amounts; S2:
+    transfer-category legs are excluded from both totals); a month with no
+    transactions at all reports ``None`` (not yet realized). The overall
+    net-worth comparison uses the ledger's bucket snapshot — the same
+    point-in-time measure the investment starting value uses — which is
+    reported for every snapshot month (the buckets do not vary by month).
     """
     start, end = _snapshot_month_bounds(month)
     if section in ("incomes", "payments"):
         rows = tracker_service.list_transactions(db, start, end)
         if not rows:
             return None
-        income, payments = _decimal_totals(rows)
+        income, payments = _decimal_totals(rows, _transfer_category_names(db))
         return income if section == "incomes" else payments
     # overall: net worth = buckets (principal + unrealized + safe to pocket).
     buckets = ledger_service.get_buckets(db, {})

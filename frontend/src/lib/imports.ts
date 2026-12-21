@@ -185,13 +185,15 @@ export function isIncomeAmount(amount: string): boolean {
   return !amount.trim().startsWith("-");
 }
 
-/** Sign-compatible category names, alphabetical (a commit 400s cross-sign). */
+/** Sign-compatible category names, alphabetical (a commit 400s cross-sign).
+ *  S2: transfer categories (``is_transfer``) are sign-agnostic — they are
+ *  compatible with BOTH signs and join either list. */
 export function signCompatibleNames(
   categories: Category[],
   isIncome: boolean,
 ): string[] {
   return categories
-    .filter((category) => category.is_income === isIncome)
+    .filter((category) => category.is_transfer || category.is_income === isIncome)
     .map((category) => category.name)
     .sort((left, right) => left.localeCompare(right));
 }

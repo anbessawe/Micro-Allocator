@@ -12,7 +12,7 @@ import hashlib
 import io
 import json
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -22,7 +22,14 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
-from api.models import FinancialCategory, ImportBatch, KVState, MerchantRule, Transaction
+from api.models import (
+    FinancialCategory,
+    ImportBatch,
+    KVState,
+    MerchantRule,
+    Transaction,
+    Transfer,
+)
 from api.schemas import (
     MAX_IMPORT_ROWS,
     ImportCommitRequest,
@@ -423,8 +430,137 @@ def delete_category_alias(db: Session, key: str) -> bool:
 
 
 def _category_map(db: Session) -> Dict[str, bool]:
+    """Category name → ``is_income`` flag (the sign-compatibility table).
+
+    Transfer categories (``is_transfer``) carry ``False`` here like the
+    payment categories; the transfer-aware callers (:func:`_suggest_category`,
+    :func:`commit_import`) consult :func:`_transfer_categories` to accept
+    their sign-agnostic rows.
+    """
     rows = db.scalars(select(FinancialCategory)).all()
     return {row.name: bool(row.is_income) for row in rows}
+
+
+def _transfer_categories(db: Session) -> frozenset:
+    """The names of every ``is_transfer`` category (S2 third sign class)."""
+    rows = db.scalars(
+        select(FinancialCategory.name).where(
+            FinancialCategory.is_transfer.is_(True)
+        )
+    ).all()
+    return frozenset(str(name) for name in rows)
+
+
+#: Substrings (compared against the LOWERED description) that mark an
+#: internal money movement (S2 detection path, D10). Matched before the
+#: merchant rules so a payment/transfer description wins over a
+#: coincidental spend merchant. ``"payment to card"`` covers the card
+#: issuer's own payment description; ``"autopay"``/``"mobile pymt"`` the
+#: Capital One family; the transfer patterns the NFCU legs.
+TRANSFER_PATTERNS: Tuple[str, ...] = (
+    "payment to card",
+    "autopay",
+    "mobile pymt",
+    "transfer from",
+    "transfer to",
+    "credit travel reward",
+    "credit-travel reward",
+)
+
+
+def _matches_transfer_pattern(description: str) -> bool:
+    """True when the lowered description contains a transfer pattern."""
+    lowered = description.lower()
+    return any(pattern in lowered for pattern in TRANSFER_PATTERNS)
+
+
+def _resolve_transfer_category(
+    db: Session, categories: Dict[str, bool]
+) -> Optional[str]:
+    """The canonical transfer category name (S2 detection path), or None.
+
+    Prefers a category literally named ``"Transfers"``; otherwise the
+    alphabetically-first ``is_transfer`` category. ``None`` when no
+    transfer category exists yet (fresh DB before seeding refresh).
+    """
+    transfers = sorted(
+        name for name in categories if name.lower() == "transfers"
+    )
+    if transfers:
+        return transfers[0]
+    names = sorted(_transfer_categories(db))
+    return names[0] if names else None
+
+
+def _suggest_category(
+    db: Session,
+    categories: Dict[str, bool],
+    description: str,
+    bank_category: str,
+    amount: Decimal,
+    rules: Optional[Sequence[MerchantRule]] = None,
+    aliases: Optional[Dict[str, str]] = None,
+    transfer_names: Optional[frozenset] = None,
+) -> Tuple[Optional[str], Literal["bank", "mapped", "new", "rule", "fallback"]]:
+    """Suggest a category for a row: bank mapping, merchant rule, fallback.
+
+    Applies the §12.1 resolution table with ``row_is_income = amount > 0``.
+    ``rules`` / ``aliases`` / ``transfer_names`` may be pre-loaded (callers
+    looping over many rows pass one shared set to avoid a per-row query);
+    when ``None`` each is loaded from the database here. An empty
+    ``bank_category`` keeps the unchanged behaviour (merchant rule → sign
+    fallback).
+
+    S2 (D10): a built-in transfer pattern in the description (``PAYMENT TO
+    CARD``, ``AUTOPAY PYMT``, ``TRANSFER FROM``/``TRANSFER TO``, ``CREDIT
+    TRAVEL REWARD``) resolves to the transfer category for EITHER sign —
+    the deterministic detection path for card payments and internal
+    transfers. A merchant rule whose target is a transfer category
+    (``is_transfer``) also matches regardless of sign.
+    """
+    row_is_income = amount > ZERO
+    transfers = _transfer_categories(db) if transfer_names is None else transfer_names
+    transfer_name = _resolve_transfer_category(db, categories)
+    proposed: Optional[str] = None
+    loaded_aliases: Dict[str, str] = (
+        get_category_aliases(db) if aliases is None else aliases
+    )
+    if bank_category:
+        proposed, source = resolve_bank_category(
+            bank_category,
+            categories,
+            loaded_aliases,
+            row_is_income,
+            transfer_names=transfers,
+        )
+        if source != "new":
+            return proposed, source
+    lowered = description.lower()
+    loaded_rules: Sequence[MerchantRule] = (
+        list(db.scalars(select(MerchantRule)).all()) if rules is None else rules
+    )
+    matched = [rule for rule in loaded_rules if rule.pattern in lowered]
+    matched.sort(key=lambda rule: (-rule.priority, -len(rule.pattern), rule.id))
+    for rule in matched:
+        if rule.category in categories:
+            return rule.category, "rule"
+    # Built-in transfer detection (D10): patterns win over the sign
+    # fallback so a card payment is never filed as an expense.
+    if transfer_name is not None and transfer_name in categories:
+        if _matches_transfer_pattern(description):
+            return transfer_name, "rule"
+    if bank_category:
+        # Step 5: the rule did not match; propose the bank label's category.
+        return proposed, "new" if proposed is not None else None
+    fallback_name = "Other Income" if row_is_income else "Other Expenses"
+    if fallback_name in categories:
+        return fallback_name, "fallback"
+    for name in sorted(categories):
+        if name in transfers:
+            continue
+        if categories[name] == row_is_income:
+            return name, "fallback"
+    return None, "fallback"
 
 
 def resolve_bank_category(
@@ -432,6 +568,7 @@ def resolve_bank_category(
     categories: Mapping[str, bool],
     aliases: Mapping[str, str],
     row_is_income: bool,
+    transfer_names: Optional[frozenset] = None,
 ) -> Tuple[str, Literal["bank", "mapped", "new"]]:
     """Resolve a bank-provided category label to an app category (§12.1).
 
@@ -450,8 +587,17 @@ def resolve_bank_category(
        (whitespace-collapsed, truncated to the 80-char name limit) →
        ``"new"`` (step 4, the merchant rule, is applied by the caller
        before this proposal).
+
+    ``transfer_names`` (S2) lists the ``is_transfer`` category names: a
+    transfer target is sign-agnostic, so it satisfies ``compatible`` for
+    either row sign. When the argument is ``None`` the transfer set is
+    empty (the pre-S2 behaviour).
     """
+    transfers = transfer_names if transfer_names is not None else frozenset()
+
     def compatible(name: str) -> bool:
+        if name in transfers:
+            return True
         return categories.get(name) == row_is_income
 
     # Step 1 / 1b: alias lookup; an incompatible or dangling alias is ignored.
@@ -496,55 +642,6 @@ def resolve_bank_category(
     # Step 5: propose a new category named after the bank label.
     proposed = _collapse(bank_category)[:CATEGORY_NAME_MAX_LENGTH]
     return proposed, "new"
-
-
-def _suggest_category(
-    db: Session,
-    categories: Dict[str, bool],
-    description: str,
-    bank_category: str,
-    amount: Decimal,
-    rules: Optional[Sequence[MerchantRule]] = None,
-    aliases: Optional[Dict[str, str]] = None,
-) -> Tuple[Optional[str], Literal["bank", "mapped", "new", "rule", "fallback"]]:
-    """Suggest a category for a row: bank mapping, merchant rule, fallback.
-
-    Applies the §12.1 resolution table with ``row_is_income = amount > 0``.
-    ``rules`` / ``aliases`` may be pre-loaded (callers looping over many rows
-    pass one shared map to avoid a per-row query); when ``None`` each is
-    loaded from the database here. An empty ``bank_category`` keeps the
-    unchanged behaviour (merchant rule → sign fallback).
-    """
-    row_is_income = amount > ZERO
-    proposed: Optional[str] = None
-    loaded_aliases: Dict[str, str] = (
-        get_category_aliases(db) if aliases is None else aliases
-    )
-    if bank_category:
-        proposed, source = resolve_bank_category(
-            bank_category, categories, loaded_aliases, row_is_income
-        )
-        if source != "new":
-            return proposed, source
-    lowered = description.lower()
-    loaded_rules: Sequence[MerchantRule] = (
-        list(db.scalars(select(MerchantRule)).all()) if rules is None else rules
-    )
-    matched = [rule for rule in loaded_rules if rule.pattern in lowered]
-    matched.sort(key=lambda rule: (-rule.priority, -len(rule.pattern), rule.id))
-    for rule in matched:
-        if rule.category in categories:
-            return rule.category, "rule"
-    if bank_category:
-        # Step 5: the rule did not match; propose the bank label's category.
-        return proposed, "new" if proposed is not None else None
-    fallback_name = "Other Income" if row_is_income else "Other Expenses"
-    if fallback_name in categories:
-        return fallback_name, "fallback"
-    for name in sorted(categories):
-        if categories[name] == row_is_income:
-            return name, "fallback"
-    return None, "fallback"
 
 
 def import_hash(
@@ -648,6 +745,8 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
         aliases = get_category_aliases(db)
     except Exception:
         aliases = {}
+    # Transfer-category names load once per preview (S2 detection path).
+    transfers = _transfer_categories(db)
 
     for line_number, values in raw_rows:
         errors: List[str] = []
@@ -679,6 +778,7 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
                 amount,
                 rules=rules,
                 aliases=aliases,
+                transfer_names=transfers,
             )
             row_hash = import_hash(payload.account, day, amount, description)
             hashes.append(row_hash)
@@ -784,9 +884,19 @@ def commit_import(
     ``commit=False`` the rows are only flushed and the caller owns the
     commit (used by the document commit path so the audit row lands in the
     same transaction as the imported rows).
+
+    S2 (D2/D10): rows whose category is a transfer category (``is_transfer``)
+    accept EITHER sign. Two transfer rows in one commit with the same date,
+    opposite signs and equal amounts become ONE
+    :class:`~api.models.Transfer` row: each leg carries the pair's
+    ``transfer_pair_id`` plus its ``direction`` (``inflow`` for the positive
+    leg, ``outflow`` for the negative one). A transfer row with no
+    opposite-sign partner stays unpaired (``direction="transfer"``, no
+    Transfer row yet — the Banking-settings backfill pairs it later).
     """
     source = payload.source.strip() or IMPORT_SOURCE
     categories = _category_map(db)
+    transfer_names = _transfer_categories(db)
     validated: List[Tuple[ImportCommitRow, Decimal, str]] = []
     for row in payload.rows:
         if row.category not in categories:
@@ -794,15 +904,16 @@ def commit_import(
         amount = money(parse_decimal(row.amount, field="amount"), field="amount")
         if amount == ZERO:
             raise ValueError(f"Line {row.line}: amount must not be zero")
-        is_income = categories[row.category]
-        if is_income and amount < ZERO:
-            raise ValueError(
-                f"Line {row.line}: income categories require a positive amount"
-            )
-        if not is_income and amount > ZERO:
-            raise ValueError(
-                f"Line {row.line}: payment categories require a negative amount"
-            )
+        if row.category not in transfer_names:
+            is_income = categories[row.category]
+            if is_income and amount < ZERO:
+                raise ValueError(
+                    f"Line {row.line}: income categories require a positive amount"
+                )
+            if not is_income and amount > ZERO:
+                raise ValueError(
+                    f"Line {row.line}: payment categories require a negative amount"
+                )
         row_hash = import_hash(payload.account, row.date, amount, row.description)
         validated.append((row, amount, row_hash))
 
@@ -838,6 +949,7 @@ def commit_import(
         )
         db.add(batch)
         db.flush()
+    pair_plans = _plan_transfer_pairs(insertable, transfer_names)
     for row, amount, row_hash in insertable:
         transaction = Transaction(
             date=datetime.combine(row.date, time.min),
@@ -851,11 +963,16 @@ def commit_import(
             import_hash=row_hash,
             import_batch_id=batch.id if batch is not None else None,
             account_id=payload.account_id,
+            direction=None,
         )
         db.add(transaction)
         created.append(transaction)
+    for outflow_index, inflow_index in pair_plans:
+        created[outflow_index].direction = "outflow"
+        created[inflow_index].direction = "inflow"
     try:
         db.flush()
+        pair_ids = _link_transfer_pairs(db, created, pair_plans, transfer_names)
         transaction_ids = [transaction.id for transaction in created]
         if commit:
             db.commit()
@@ -868,7 +985,140 @@ def commit_import(
         transaction_ids=transaction_ids,
         skipped_lines=skipped_lines,
         batch_id=batch.id if batch is not None else None,
+        transfers_created=len(pair_ids),
     )
+
+
+def _plan_transfer_pairs(
+    insertable: Sequence[Tuple[ImportCommitRow, Decimal, str]],
+    transfer_names: frozenset,
+) -> List[Tuple[int, int]]:
+    """Pair same-date, opposite-sign, equal-amount transfer legs (S2).
+
+    Returns ``[(outflow_index, inflow_index), ...]`` into ``insertable``
+    (the negative/money-leaves leg first) for every completed pair. Rows
+    are grouped by ``(date, abs(amount))`` among transfer-category rows
+    only, and a negative leg consumes one positive leg of the same key
+    (first match by line number), so the pairing is deterministic.
+    Unpaired transfer rows appear in no pair; :func:`_link_transfer_pairs`
+    stamps them ``direction="transfer"`` after the flush.
+    """
+    positives: Dict[Tuple[date, Decimal], List[int]] = defaultdict(list)
+    negatives: Dict[Tuple[date, Decimal], List[int]] = defaultdict(list)
+    for index, (row, amount, _row_hash) in enumerate(insertable):
+        if row.category not in transfer_names:
+            continue
+        key = (row.date, abs(amount))
+        if amount > ZERO:
+            positives[key].append(index)
+        elif amount < ZERO:
+            negatives[key].append(index)
+    pairs: List[Tuple[int, int]] = []
+    for key in sorted(negatives, key=lambda item: (item[0], item[1])):
+        negative_indexes = sorted(
+            negatives[key], key=lambda index: insertable[index][0].line
+        )
+        positive_indexes = sorted(
+            positives.get(key, []),
+            key=lambda index: insertable[index][0].line,
+        )
+        for order, negative_index in enumerate(negative_indexes):
+            if order < len(positive_indexes):
+                pairs.append((negative_index, positive_indexes[order]))
+    return pairs
+
+
+def pair_legs(
+    db: Session,
+    legs: Sequence[Transaction],
+) -> List[int]:
+    """Pair transfer legs into Transfer rows, whichever commit made them.
+
+    Cross-group variant of :func:`_link_transfer_pairs`'s body (S2): the
+    leg transactions are already flushed and may come from SEPARATE
+    commits (e.g. one NFCU combined statement splits its checking/savings
+    legs into one batch per account). Legs are grouped by
+    ``(date, abs(amount))``: a group with exactly two legs becomes one
+    Transfer (first leg by id = outflow/from, second = inflow/to —
+    deterministic for the same-sign statement legs); a group with a
+    surplus leg leaves the surplus unpaired. Legs already carrying a
+    ``transfer_pair_id`` are skipped (only fresh, unpaired legs are
+    considered). Returns the created Transfer ids.
+    """
+    keys: Dict[Tuple[date, Decimal], List[Transaction]] = defaultdict(list)
+    for transaction in legs:
+        if transaction.transfer_pair_id is not None:
+            continue
+        amount = parse_decimal(transaction.amount, field="transactions.amount")
+        keys[(transaction.date.date(), abs(amount))].append(transaction)
+    transfer_ids: List[int] = []
+    for (_day, _amount), group in keys.items():
+        if len(group) != 2:
+            continue
+        group.sort(key=lambda row: (row.id, row.description or ""))
+        outflow_leg, inflow_leg = group
+        amount = parse_decimal(outflow_leg.amount, field="transactions.amount")
+        transfer = Transfer(
+            from_account_id=outflow_leg.account_id,
+            to_account_id=inflow_leg.account_id,
+            amount=abs(money(amount, field="transactions.amount")),
+            transfer_date=outflow_leg.date,
+            note=outflow_leg.description,
+        )
+        db.add(transfer)
+        db.flush()
+        outflow_leg.transfer_pair_id = transfer.id
+        inflow_leg.transfer_pair_id = transfer.id
+        outflow_leg.direction = "outflow"
+        inflow_leg.direction = "inflow"
+        transfer_ids.append(transfer.id)
+    return transfer_ids
+
+
+def _link_transfer_pairs(
+    db: Session,
+    created: Sequence[Transaction],
+    pair_plans: Sequence[Tuple[int, int]],
+    transfer_names: frozenset,
+) -> List[int]:
+    """Create one Transfer row per completed pair and stamp the legs (S2).
+
+    Runs after the leg transactions are flushed (so their ids exist) and
+    before the caller commits. ``pair_plans`` indexes ``created`` 1:1
+    (``commit_import`` builds both in the same order). A key with a
+    surplus leg (odd count) leaves the surplus unpaired. Unpaired transfer
+    legs are stamped ``direction="transfer"`` so the Banking-settings
+    backfill can complete them later. Returns the created Transfer ids.
+    """
+    transfer_ids: List[int] = []
+    paired_ids: set[int] = set()
+    for outflow_index, inflow_index in pair_plans:
+        outflow_leg = created[outflow_index]
+        inflow_leg = created[inflow_index]
+        paired_ids.add(outflow_leg.id)
+        paired_ids.add(inflow_leg.id)
+        amount = parse_decimal(outflow_leg.amount, field="transactions.amount")
+        transfer = Transfer(
+            from_account_id=outflow_leg.account_id,
+            to_account_id=inflow_leg.account_id,
+            amount=abs(money(amount, field="transactions.amount")),
+            transfer_date=outflow_leg.date,
+            note=outflow_leg.description,
+        )
+        db.add(transfer)
+        db.flush()
+        outflow_leg.transfer_pair_id = transfer.id
+        inflow_leg.transfer_pair_id = transfer.id
+        transfer_ids.append(transfer.id)
+    # Unpaired transfer legs get the neutral ``transfer`` direction.
+    for transaction in created:
+        if (
+            transaction.category in transfer_names
+            and transaction.direction is None
+            and transaction.id not in paired_ids
+        ):
+            transaction.direction = "transfer"
+    return transfer_ids
 
 
 def list_import_batches(db: Session) -> List[ImportBatch]:
@@ -888,6 +1138,11 @@ def revert_import_batch(db: Session, batch_id: int) -> int:
     Returns the number of transactions deleted. Only tracker transactions
     are touched (never ledger rows). Raises ``ValueError`` when the batch is
     missing or was already reverted.
+
+    S2: a transfer whose BOTH legs belonged to the batch is deleted too —
+    the pair only exists because of this import (a leg pair from an older
+    batch survives the revert). The legs' ``transfer_pair_id`` is cleared
+    before the transactions are deleted so the FK stays satisfiable.
     """
     batch = db.get(ImportBatch, batch_id)
     if batch is None:
@@ -897,10 +1152,33 @@ def revert_import_batch(db: Session, batch_id: int) -> int:
     deleted = db.execute(
         select(Transaction).where(Transaction.import_batch_id == batch_id)
     ).scalars().all()
+    # Transfers whose every leg belongs to this batch die with it.
+    transfers_to_delete: Dict[int, Transfer] = {}
+    for transaction in deleted:
+        if transaction.transfer_pair_id is None:
+            continue
+        transfer = db.get(Transfer, transaction.transfer_pair_id)
+        if transfer is None or transfer.id in transfers_to_delete:
+            continue
+        legs = db.scalars(
+            select(Transaction).where(
+                Transaction.transfer_pair_id == transfer.id
+            )
+        ).all()
+        if len(legs) == 2 and all(
+            leg.import_batch_id == batch_id for leg in legs
+        ):
+            transfers_to_delete[transfer.id] = transfer
+    for transaction in deleted:
+        if transaction.transfer_pair_id is not None:
+            transaction.transfer_pair_id = None
+            db.flush()
     count = 0
     for transaction in deleted:
         db.delete(transaction)
         count += 1
+    for transfer in transfers_to_delete.values():
+        db.delete(transfer)
     batch.reverted_at = datetime.now(timezone.utc)
     db.commit()
     return count
