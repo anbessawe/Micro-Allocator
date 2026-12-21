@@ -253,7 +253,9 @@ export function isCadenceValue(raw: string): raw is CadenceValue {
 }
 
 /** True when a money string parses to a value strictly below zero. */
-export function isNegativeMoneyString(raw: string): boolean {
+export function isNegativeMoneyString(
+  raw: string | null | undefined,
+): boolean {
   if (typeof raw !== "string") return false;
   const scaled = decimalToScaled(raw, 2);
   return scaled !== null && scaled < BigInt(0);

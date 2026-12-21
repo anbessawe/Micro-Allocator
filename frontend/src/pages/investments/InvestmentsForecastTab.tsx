@@ -32,6 +32,7 @@ import {
   formatMoney,
   isDecimalInRange,
   isIntegerInRange,
+  isNegativeMoneyString,
   isPositiveDecimal,
   safeErrorMessage,
 } from "@/lib/format";
@@ -639,7 +640,9 @@ function InvestmentsForecastContent({
             value={formatMoney(lastPoint?.projected_value)}
             hint={lastPoint ? `As of ${lastPoint.month}` : undefined}
             tone={
-              lastPoint?.projected_gain.startsWith("-") ? "negative" : "positive"
+              isNegativeMoneyString(lastPoint?.projected_gain)
+                ? "negative"
+                : "positive"
             }
           />
           <StatCard

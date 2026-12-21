@@ -33,7 +33,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { api } from "@/lib/api";
-import { addMoneyStrings, formatMoney, safeErrorMessage } from "@/lib/format";
+import { addMoneyStrings, formatMoney, isNegativeMoneyString, safeErrorMessage } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import type {
@@ -390,7 +390,7 @@ export function InvestmentsReportTab() {
           label="Unrealized"
           value={formatMoney(buckets.unrealized)}
           hint="Market value minus cost basis"
-          tone={buckets.unrealized.startsWith("-") ? "negative" : "neutral"}
+          tone={isNegativeMoneyString(buckets.unrealized) ? "negative" : "neutral"}
         />
         <StatCard
           label="Safe to pocket"

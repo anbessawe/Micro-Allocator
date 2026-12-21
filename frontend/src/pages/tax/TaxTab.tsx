@@ -28,7 +28,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { api } from "@/lib/api";
-import { formatDate, formatMoney, formatSignedMoney, safeErrorMessage, todayIsoDate } from "@/lib/format";
+import { formatDate, formatMoney, formatSignedMoney, isNegativeMoneyString, safeErrorMessage, todayIsoDate } from "@/lib/format";
 import { totalWithholding } from "@/lib/documents";
 import { safeHarborStatusBadge, washCalendarWeeks } from "@/lib/tax";
 import { useAsyncData } from "@/lib/hooks";
@@ -139,7 +139,7 @@ export function TaxTab() {
   if (!data) return null;
 
   const rateLabel = rateToPercentLabel(data.tax_rate);
-  const realizedNegative = data.realized_pnl_total.trim().startsWith("-");
+  const realizedNegative = isNegativeMoneyString(data.realized_pnl_total);
   const nextDue = nextDueDate(data.quarters);
   const yearlyActivity = data.years.some(
     (year) =>

@@ -56,6 +56,8 @@ export function IncomesSettingsTab() {
   const incomeCategories = (categories.data ?? []).filter(
     (category) => category.is_income,
   );
+  // ``signCompatibleNames`` also sorts alphabetically; the Select lists the
+  // categories in server order, so the plain filter+map stays.
   const categoryNames = incomeCategories.map((category) => category.name);
 
   const [form, setForm] = useState({

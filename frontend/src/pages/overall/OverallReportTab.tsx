@@ -34,7 +34,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { api } from "@/lib/api";
-import { formatMoney, formatPercent } from "@/lib/format";
+import { formatMoney, formatPercent, isNegativeMoneyString } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import type { LedgerEntry, MonthlyCashFlowPoint, OverallReport } from "@/types";
@@ -72,7 +72,7 @@ export function OverallReportTab() {
   }
   if (!data) return null;
 
-  const belowTarget = data.savings_rate.startsWith("-");
+  const belowTarget = isNegativeMoneyString(data.savings_rate);
 
   return (
     <div className="space-y-6">
@@ -133,7 +133,7 @@ export function OverallReportTab() {
           value={formatMoney(data.net_worth)}
           hint="Investment value + free cash flow"
           icon={<Landmark className="size-4" />}
-          tone={data.net_worth.startsWith("-") ? "negative" : "neutral"}
+          tone={isNegativeMoneyString(data.net_worth) ? "negative" : "neutral"}
         />
         <StatCard
           label="Investment value"
@@ -152,7 +152,7 @@ export function OverallReportTab() {
           value={formatMoney(data.free_cash_flow)}
           hint={`Resources − payments ${formatMoney(data.total_payments)} − contributions ${formatMoney(data.investment_contributions)}`}
           icon={<PiggyBank className="size-4" />}
-          tone={data.free_cash_flow.startsWith("-") ? "negative" : "positive"}
+          tone={isNegativeMoneyString(data.free_cash_flow) ? "negative" : "positive"}
         />
       </div>
 
@@ -202,7 +202,7 @@ export function OverallReportTab() {
           label="Unrealized P&L"
           value={formatMoney(data.investment_unrealized)}
           hint="Market value minus cost basis"
-          tone={data.investment_unrealized.startsWith("-") ? "negative" : "neutral"}
+          tone={isNegativeMoneyString(data.investment_unrealized) ? "negative" : "neutral"}
         />
       </div>
 

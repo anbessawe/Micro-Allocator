@@ -650,8 +650,15 @@ export function ForecastPlaygroundCard({
                   variant={on ? "default" : "outline"}
                   className="cursor-pointer select-none"
                   onClick={() => toggleOverlay(overlay.key)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      toggleOverlay(overlay.key);
+                    }
+                  }}
                   role="button"
                   aria-pressed={on}
+                  tabIndex={0}
                 >
                   {overlay.label}
                   {overlay.note ? ` (${overlay.note})` : ""}

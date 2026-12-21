@@ -221,6 +221,11 @@ describe("isNegativeMoneyString", () => {
     expect(isNegativeMoneyString("")).toBe(false);
     expect(isNegativeMoneyString("nope")).toBe(false);
   });
+
+  it("treats null and undefined (missing server values) as non-negative", () => {
+    expect(isNegativeMoneyString(null)).toBe(false);
+    expect(isNegativeMoneyString(undefined)).toBe(false);
+  });
 });
 
 describe("calibration helpers", () => {

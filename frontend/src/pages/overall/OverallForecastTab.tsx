@@ -696,7 +696,7 @@ function CalibrationCard() {
                         ) : (
                           <span
                             className={
-                              entry.delta.startsWith("-")
+                              isNegativeMoneyString(entry.delta)
                                 ? "text-red-600"
                                 : "text-emerald-600"
                             }
@@ -827,7 +827,7 @@ function SensitivityCard({ horizon }: { horizon: number }) {
                   Δ {formatMoney(entry.delta)} →{" "}
                   <span
                     className={
-                      entry.net_worth_delta.startsWith("-")
+                      isNegativeMoneyString(entry.net_worth_delta)
                         ? "text-red-600"
                         : "text-emerald-600"
                     }

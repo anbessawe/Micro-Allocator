@@ -87,7 +87,7 @@ export function newCategoryGroups(preview: ImportPreview): NewCategoryGroup[] {
   const grouped = new Map<string, NewCategoryGroup>();
   for (const row of newCategoryRows(preview)) {
     const name = row.category ?? "";
-    const isIncome = !row.amount.startsWith("-");
+    const isIncome = isIncomeAmount(row.amount);
     const key = `${name}\u0000${isIncome ? "income" : "payment"}`;
     let group = grouped.get(key);
     if (group === undefined) {
