@@ -158,3 +158,30 @@ def test_strips_markdown_fences(monkeypatch):
     result = extract.extract_structured("Extract.", _TinyDoc, timeout=1.0)
     assert result.ok
     assert result.value == _TinyDoc(employer="ACME", tax_year=2023)
+
+
+def test_strips_trailing_prose_after_fenced_json(monkeypatch):
+    # The omlx MTP/thinking models wrap JSON in fences AND append notes
+    # after the closing fence (the imports-hub bank-statement failure).
+    monkeypatch.setenv("LLM_HOST", "http://fake:11434")
+    _fake_urlopen(
+        monkeypatch,
+        '```json\n{"employer": "ACME", "tax_year": 2023}\n```\n\n'
+        "Notes:\n- The line items sum to 3,459.37, which with the "
+        "beginning balance gives 4,659.37.\n- Braces in prose {like this} "
+        'and quotes "like this" must not confuse the scanner.',
+    )
+    result = extract.extract_structured("Extract.", _TinyDoc, timeout=1.0)
+    assert result.ok
+    assert result.value == _TinyDoc(employer="ACME", tax_year=2023)
+
+
+def test_first_balanced_json_handles_nested_and_escaped_values():
+    # Braces/brackets inside strings (and escaped quotes) must not end the
+    # value early; the first complete top-level object is returned.
+    found = extract._first_balanced_json(
+        'preamble {"a": {"b": "x}y\\"z"}}, trailing {"second": 1}'
+    )
+    assert found == '{"a": {"b": "x}y\\"z"}}'
+    assert extract._first_balanced_json("no json here") is None
+    assert extract._first_balanced_json('[1, 2], then {"x": 1}') == "[1, 2]"

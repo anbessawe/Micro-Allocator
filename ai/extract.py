@@ -70,13 +70,59 @@ def _extract_content(response: Any) -> str:
 
 
 def _strip_fences(content: str) -> str:
-    """Remove markdown code fences some models wrap JSON in."""
+    """Normalize an LLM reply into bare JSON.
+
+    Some models wrap the JSON in markdown code fences; the MTP/thinking
+    models served by omlx additionally append explanatory prose AFTER the
+    closing fence (e.g. balance-discrepancy notes). Strategy: strip the
+    fences, then take the first balanced top-level JSON value (string- and
+    escape-aware) so trailing prose never reaches the validator. When no
+    balanced value exists the fence-stripped text is returned as-is and the
+    schema validator reports the failure.
+    """
     text = content.strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[-1] if "\n" in text else text[3:]
     if text.endswith("```"):
         text = text[:-3]
-    return text.strip()
+    text = text.strip()
+    extracted = _first_balanced_json(text)
+    return extracted if extracted is not None else text
+
+
+def _first_balanced_json(text: str) -> Optional[str]:
+    """The first balanced top-level ``{...}`` or ``[...]`` value in ``text``.
+
+    Tracks brace/bracket depth while respecting JSON strings and escape
+    sequences; returns the substring of the first complete value, or None
+    when the text holds no balanced value.
+    """
+    start: Optional[int] = None
+    depth = 0
+    in_string = False
+    escaped = False
+    for index, char in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+            continue
+        if char in "{[":
+            if depth == 0:
+                start = index
+            depth += 1
+        elif char in "}]":
+            if depth > 0:
+                depth -= 1
+                if depth == 0 and start is not None:
+                    return text[start : index + 1]
+    return None
 
 
 def _post_chat(payload: Dict[str, Any], timeout: float) -> Any:
