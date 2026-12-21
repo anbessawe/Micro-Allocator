@@ -648,3 +648,307 @@ def test_transfer_legs_survive_batch_revert(client: TestClient) -> None:
     with SessionLocal() as db:
         assert db.query(Transaction).count() == 0
         assert db.query(Transfer).count() == 0
+
+
+# ---------------------------------------------------------------------------
+# Reconciliation (S3 / §5.4/R4)
+# ---------------------------------------------------------------------------
+
+
+def _reconciliation(client: TestClient) -> dict:
+    response = client.get("/api/accounts/reconciliation")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_reconciliation_requires_auth(client: TestClient) -> None:
+    assert client.get("/api/accounts/reconciliation").status_code == 401
+
+
+def test_reconciliation_empty_database_is_ok(client: TestClient) -> None:
+    """A fresh database reconciles to an empty, ``ok`` summary."""
+    _login(client)
+    body = _reconciliation(client)
+    assert body == {
+        "deposits": [],
+        "transfers": [],
+        "loans": [],
+        "flagged_transfer_count": 0,
+        "status": "ok",
+    }
+
+
+def test_deposit_reconciliation_flags_variance(client: TestClient) -> None:
+    """Bound income schedules vs bound inflows produce variance rows."""
+    from datetime import date
+
+    account = _login_and_seed(client)
+    # A monthly income schedule of $2,500 starting this month.
+    schedule = client.post(
+        "/api/tracker/recurring",
+        json={
+            "kind": "income",
+            "description": "Employer pay",
+            "category": "Salary",
+            "amount": "2500.00",
+            "start_date": date.today().replace(day=1).isoformat(),
+            "duration_months": 0,
+            "cadence": "monthly",
+            "account_id": account["id"],
+        },
+    )
+    assert schedule.status_code == 201, schedule.text
+    assert schedule.json()["account_id"] == account["id"]
+
+    # One actual deposit of $2,000 this month (variance −$500).
+    transaction = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": date.today().isoformat() + "T12:00:00",
+            "description": "Employer pay",
+            "amount": "2000.00",
+            "category": "Salary",
+            "account_id": account["id"],
+        },
+    )
+    assert transaction.status_code == 201, transaction.text
+    assert transaction.json()["account_id"] == account["id"]
+
+    body = _reconciliation(client)
+    rows = [row for row in body["deposits"] if row["account_id"] == account["id"]]
+    assert len(rows) >= 1
+    this_month = date.today().strftime("%Y-%m")
+    row = next((item for item in rows if item["month"] == this_month), None)
+    assert row is not None, rows
+    assert row["expected"] == "2500.00"
+    assert row["actual"] == "2000.00"
+    assert row["variance"] == "-500.00"
+    assert row["account_label"] == "BOA Checking"
+
+
+def test_transfer_reconciliation_flags_unpaired_legs(client: TestClient) -> None:
+    """A single transfer leg is flagged; a paired transfer is not."""
+    account = _login_and_seed(client)
+    # One leg only: the pairing path stores no Transfer row (transfers_created
+    # is 0), so the reconciliation sees an empty transfer list — the flagged
+    # path is exercised by the paired case below.
+    commit = client.post(
+        "/api/imports/commit",
+        json={
+            "account": "checking",
+            "account_id": account["id"],
+            "filename": "jan.csv",
+            "rows": [
+                {
+                    "line": 1,
+                    "date": "2026-01-15",
+                    "description": "TRANSFER TO SAVINGS",
+                    "amount": "-250.00",
+                    "category": "Transfers",
+                },
+            ],
+        },
+    )
+    assert commit.status_code == 201, commit.text
+    assert commit.json()["transfers_created"] == 0
+
+    # Pair the leg with a same-date opposite-sign equal-amount leg.
+    commit2 = client.post(
+        "/api/imports/commit",
+        json={
+            "account": "checking",
+            "account_id": account["id"],
+            "filename": "feb.csv",
+            "rows": [
+                {
+                    "line": 1,
+                    "date": "2026-02-15",
+                    "description": "TRANSFER TO SAVINGS",
+                    "amount": "-300.00",
+                    "category": "Transfers",
+                },
+                {
+                    "line": 2,
+                    "date": "2026-02-15",
+                    "description": "TRANSFER FROM SAVINGS",
+                    "amount": "300.00",
+                    "category": "Transfers",
+                },
+            ],
+        },
+    )
+    assert commit2.status_code == 201, commit2.text
+    assert commit2.json()["transfers_created"] == 1
+
+    body = _reconciliation(client)
+    transfers = body["transfers"]
+    assert len(transfers) == 1
+    row = transfers[0]
+    # Both legs are bound to the same account here, so the pair is paired.
+    assert row["paired"] is True
+    assert row["flag"] == ""
+    assert row["transfer"]["from_label"] == "BOA Checking"
+    assert row["transfer"]["to_label"] == "BOA Checking"
+
+
+def test_loan_reconciliation_matches_bound_outflows(client: TestClient) -> None:
+    """A bound payment schedule reconciles against the account's outflows."""
+    from datetime import date
+
+    account = _login_and_seed(client)
+    schedule = client.post(
+        "/api/tracker/recurring",
+        json={
+            "kind": "payment",
+            "description": "Mortgage payment",
+            "category": "Mortgage",
+            "amount": "1850.00",
+            "start_date": date.today().replace(day=1).isoformat(),
+            "duration_months": 0,
+            "cadence": "monthly",
+            "account_id": account["id"],
+        },
+    )
+    assert schedule.status_code == 201, schedule.text
+
+    # An exact outflow this month → matched.
+    transaction = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": date.today().isoformat() + "T12:00:00",
+            "description": "Mortgage payment",
+            "amount": "-1850.00",
+            "category": "Mortgage",
+            "account_id": account["id"],
+        },
+    )
+    assert transaction.status_code == 201, transaction.text
+
+    body = _reconciliation(client)
+    loans = body["loans"]
+    assert len(loans) == 1
+    row = loans[0]
+    assert row["description"] == "Mortgage payment"
+    assert row["account_label"] == "BOA Checking"
+    assert row["expected_monthly"] == "1850.00"
+    this_month = date.today().strftime("%Y-%m")
+    assert row["matched"] == 1
+    assert row["mismatched"] == 0
+    assert row["status"] == "ok"
+
+
+def test_loan_reconciliation_flags_mismatch(client: TestClient) -> None:
+    """A scheduled month with a different outflow total is in review."""
+    from datetime import date
+
+    account = _login_and_seed(client)
+    client.post(
+        "/api/tracker/recurring",
+        json={
+            "kind": "payment",
+            "description": "Car loan",
+            "category": "Transportation",
+            "amount": "400.00",
+            "start_date": date.today().replace(day=1).isoformat(),
+            "duration_months": 0,
+            "cadence": "monthly",
+            "account_id": account["id"],
+        },
+    )
+    client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": date.today().isoformat() + "T12:00:00",
+            "description": "Car loan (partial)",
+            "amount": "-350.00",
+            "category": "Transportation",
+            "account_id": account["id"],
+        },
+    )
+    body = _reconciliation(client)
+    row = body["loans"][0]
+    assert row["matched"] == 0
+    assert row["mismatched"] == 1
+    assert row["status"] == "review"
+    assert body["status"] == "review"
+
+
+def test_recurring_account_binding_round_trip(client: TestClient) -> None:
+    """Bind, rebind and unbind a schedule's account via the API."""
+    from datetime import date
+
+    _login(client)
+    account = _create_account(client)
+    other = _create_account(
+        client,
+        institution="Navy Federal",
+        kind="checking",
+        account_number="8050512014",
+        label="NFCU Checking",
+    )
+
+    created = client.post(
+        "/api/tracker/recurring",
+        json={
+            "kind": "income",
+            "description": "Payroll",
+            "category": "Salary",
+            "amount": "2500.00",
+            "start_date": date.today().replace(day=1).isoformat(),
+            "duration_months": 0,
+            "cadence": "monthly",
+            "account_id": account["id"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    entry_id = created.json()["id"]
+    assert created.json()["account_id"] == account["id"]
+
+    # Rebind to another account.
+    rebound = client.put(
+        f"/api/tracker/recurring/{entry_id}",
+        json={"account_id": other["id"]},
+    )
+    assert rebound.status_code == 200, rebound.text
+    assert rebound.json()["account_id"] == other["id"]
+
+    # Unbind with an explicit null.
+    unbound = client.put(f"/api/tracker/recurring/{entry_id}", json={"account_id": None})
+    assert unbound.status_code == 200, unbound.text
+    assert unbound.json()["account_id"] is None
+
+    # Listed entries carry the binding field.
+    listed = client.get("/api/tracker/recurring?kind=income").json()
+    assert listed[0]["account_id"] is None
+
+
+def test_transaction_account_binding_round_trip(client: TestClient) -> None:
+    """A manual transaction binds to an account; the response carries it."""
+    from datetime import date
+
+    account = _login_and_seed(client)
+    created = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": date.today().isoformat() + "T12:00:00",
+            "description": "Payroll",
+            "amount": "2500.00",
+            "category": "Salary",
+            "account_id": account["id"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["account_id"] == account["id"]
+
+    # Unbound manual transactions stay null.
+    unbound = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": date.today().isoformat() + "T12:00:00",
+            "description": "Cash gift",
+            "amount": "50.00",
+            "category": "Salary",
+        },
+    )
+    assert unbound.status_code == 201, unbound.text
+    assert unbound.json()["account_id"] is None

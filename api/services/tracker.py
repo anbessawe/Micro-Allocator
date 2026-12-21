@@ -298,6 +298,7 @@ def create_transaction(db: Session, payload: TransactionCreate) -> Transaction:
     ),
         source=payload.source.strip() or "Manual",
         notes=payload.notes.strip(),
+        account_id=payload.account_id,
     )
     db.add(transaction)
     db.commit()
@@ -541,6 +542,7 @@ def create_recurring_entry(
         duration_months=int(payload.duration_months),
         cadence=payload.cadence,
         notes=payload.notes.strip(),
+        account_id=payload.account_id,
     )
     db.add(entry)
     db.commit()
@@ -584,6 +586,10 @@ def update_recurring_entry(
         entry.cadence = str(data["cadence"])
     if data.get("notes") is not None:
         entry.notes = data["notes"].strip()
+    if "account_id" in data:
+        # Explicit ``account_id`` key: bind to the given account, or unbind
+        # when the value is null (the Banking-settings backfill surface).
+        entry.account_id = data["account_id"]
     db.commit()
     db.refresh(entry)
     return entry

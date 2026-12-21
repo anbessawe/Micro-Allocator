@@ -17,9 +17,11 @@ from api.schemas import (
     AccountResponse,
     AccountUpdate,
     AccountsResponse,
+    ReconciliationResponse,
     TransfersResponse,
 )
 from api.services import accounts as accounts_service
+from api.services import reconciliation as reconciliation_service
 
 router = APIRouter(prefix="/api/accounts", tags=["accounts"])
 
@@ -94,6 +96,14 @@ def list_transfers(
 ) -> TransfersResponse:
     """The transfer ledger: one row per inter-account move (S2 / D2)."""
     return accounts_service.transfers_ledger(db)
+
+
+@router.get("/reconciliation", response_model=ReconciliationResponse)
+def get_reconciliation(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> ReconciliationResponse:
+    """Deposit/transfer/loan reconciliation summary (S3 / §5.4/R4)."""
+    return reconciliation_service.reconciliation_report(db)
 
 
 @router.get("/{account_id}", response_model=AccountResponse)

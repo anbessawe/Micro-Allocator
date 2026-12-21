@@ -357,7 +357,10 @@ verdict alert and a Capture now button.
   `one_time`). Schedules repeat every N months from their start date; a
   one-time schedule pays only on its start month. When at least one recurring
   schedule exists it takes precedence over the history average and monthly
-  override.
+  override. S3: schedules can bind to an account (`account_id`, nullable —
+  the deposit/loan reconciliation compares bound schedules against the
+  account's bound transactions); manual transactions carry the same
+  optional binding via `POST /api/tracker/transactions`.
 - `monthly_growth_percent` compounds monthly starting from month 1's base value.
 - Forecast what-ifs can override `history_months`, `monthly_growth_percent`,
   `recurring_monthly_income` and the recurring schedule rows (`amount`,
@@ -510,7 +513,7 @@ Health check: `GET /api/health`
 PostgreSQL schemas are managed by Alembic (`alembic/`). `init_db()` runs
 `alembic upgrade head` on startup, serialized by a PostgreSQL advisory lock, and
 stamps databases created before Alembic at the baseline revision
-(`0001_baseline`) before upgrading to head (currently `0010_transfers`).
+(`0001_baseline`) before upgrading to head (currently `0011_account_bindings`).
 SQLite test/local databases keep using `create_all`, and
 `tests/test_migrations.py` proves the revision matches the ORM models.
 
@@ -634,6 +637,12 @@ cd frontend && npm test && npm run build
   Each row carries the from/to account ids and display labels, the
   movement amount and note, and `partially_bound` when either leg is
   still unbound.
+- `GET /api/accounts/reconciliation` — the Banking reconciliation summary
+  (S3 / §5.4/R4; migration `0011_account_bindings`): per-month
+  expected-vs-actual deposit rows over the trailing 24 months, every
+  transfer's leg-accounting status (paired/flagged) and each bound payment
+  schedule's matched/mismatched/unscheduled month counts, with an
+  `ok`/`review` rollup. Deterministic — no LLM.
 - `POST /api/accounts/bind` — bind an import batch's unbound rows to an
   account (body `{account_id, import_batch_id?}`; returns `{bound,
   account_id}`).

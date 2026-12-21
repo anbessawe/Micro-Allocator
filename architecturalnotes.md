@@ -325,8 +325,8 @@ Backfill (unbound-transaction assignment UI) rides with S1/S2.
 
 ## 9. Verification per slice
 
-Baseline: 304 backend / 367 frontend tests after S2 (S1 `2d18b81`:
-299 backend). Every slice:
+Baseline: 312 backend / 371 frontend tests after S3 (S2, committed on
+`main` unpushed: 304 backend). Every slice:
 `pytest tests/ -q`, `npx tsc --noEmit && npx vitest run && npm run build`,
 migration head assertion updated, README route/IA table updated,
 `architecturalnotes.md` §12 record appended. Real-file smoke: import the
@@ -435,3 +435,26 @@ migration head assertion updated, README route/IA table updated,
   transfers-ledger suite), fixture assertions updated; **304 backend / 367
   frontend tests green** (tsc clean, build green). S6 (investments/401k)
   still awaits the W-2 template + investment statements (D7/D12).
+- 2026-12-21: **S3 shipped (reconciliation — the S3 commit on `main`,
+  unpushed; do not push without the user).** Backend: `RecurringEntry.account_id` (nullable FK,
+  migration `0011_account_bindings`, additive; `index=True` dropped so the
+  named `__table_args__` index is the single source) + `TransactionCreate`/
+  `TransactionResponse.account_id` + `RecurringEntryCreate/Update/Response`
+  `account_id` (update unbinds on an explicit null); new
+  `api/services/reconciliation.py` — deposit reconciliation (trailing-24
+  month window; expected = account-bound income schedules via
+  `sections._occurrence_offsets`, actual = bound positive transactions,
+  variance rows sorted month/label), transfer reconciliation (paired = both
+  legs linked + both sides bound; flags for unpaired legs/unbound sides),
+  loan reconciliation (matched/mismatched/unscheduled month counts per
+  bound payment schedule), `GET /api/accounts/reconciliation` route before
+  `/{account_id}`; `ReconciliationResponse`/`DepositReconciliationRow`/
+  `TransferReconciliationRow`/`LoanReconciliationRow` schemas. Frontend:
+  `Transaction.account_id`/`RecurringEntry.account_id` + reconciliation
+  types, `ReconcileCards` in the Banking report tab (three stat cards +
+  deposit/transfer/loan grids + ok/review badge + empty/loading/error
+  states), `RecurringSchedulesCard` account-binding Select on the edit
+  rows and the create form (create/update send `account_id`; suggestions
+  bind null), new `BankingReportTab.test.tsx` (3 tests). Tests: +8 backend
+  (`test_api_accounts.py` reconciliation suite incl. binding round trips);
+  **312 backend / 371 frontend tests green** (tsc clean, build green).

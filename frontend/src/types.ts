@@ -130,6 +130,8 @@ export interface Transaction {
   /** S2: leg direction within a transfer pair (``inflow``/``outflow``/
    *  ``transfer``); null for non-transfer rows. */
   direction?: string | null;
+  /** S3: the account this transaction binds to (null until bound). */
+  account_id?: number | null;
 }
 
 export interface ChildSupportImpact {
@@ -148,6 +150,8 @@ export interface RecurringEntry {
   duration_months: number;
   cadence: CadenceValue;
   notes: string;
+  /** S3: the account this schedule pays into/from (null until bound). */
+  account_id?: number | null;
 }
 
 export interface RecurringSuggestion {
@@ -1034,3 +1038,42 @@ export interface TransfersResponse {
   transfer_count: number;
 }
 
+
+/** One calendar month of expected-vs-actual deposited income (S3). */
+export interface DepositReconciliationRow {
+  month: string;
+  account_id: number | null;
+  account_label: string;
+  expected: string;
+  actual: string;
+  variance: string;
+}
+
+/** One transfer's leg-accounting status (S3). */
+export interface TransferReconciliationRow {
+  transfer: TransferRow;
+  paired: boolean;
+  flag: string;
+}
+
+/** One payment schedule vs the account's bound outflows (S3). */
+export interface LoanReconciliationRow {
+  description: string;
+  category: string;
+  account_label: string;
+  account_id: number | null;
+  expected_monthly: string;
+  matched: number;
+  mismatched: number;
+  unscheduled: number;
+  status: "ok" | "review";
+}
+
+/** The Banking report's reconciliation summary (S3 / §5.4/R4). */
+export interface ReconciliationResponse {
+  deposits: DepositReconciliationRow[];
+  transfers: TransferReconciliationRow[];
+  loans: LoanReconciliationRow[];
+  flagged_transfer_count: number;
+  status: "ok" | "review";
+}

@@ -278,6 +278,7 @@ class RecurringEntry(Base):
     __table_args__ = (
         Index("idx_recurring_kind", "kind"),
         Index("idx_recurring_start", "start_date"),
+        Index("idx_recurring_account_id", "account_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -292,6 +293,12 @@ class RecurringEntry(Base):
     #: ``monthly`` (default), ``quarterly``, ``annual`` or ``one_time``.
     cadence: Mapped[str] = mapped_column(String(16), nullable=False, default="monthly")
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    #: S3 (§5.5/R4): the account this schedule pays into/from — the deposit
+    #: and loan reconciliation compare bound schedules against bound
+    #: transaction rows. NULL until bound (the backfill surface).
+    account_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("accounts.id"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )

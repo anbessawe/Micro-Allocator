@@ -33,7 +33,11 @@ import type {
   AccountActivityPoint,
   AccountActivityResponse,
   AccountsResponse,
+  DepositReconciliationRow,
+  LoanReconciliationRow,
+  ReconciliationResponse,
   TransferRow,
+  TransferReconciliationRow,
   TransfersResponse,
 } from "@/types";
 
@@ -52,6 +56,171 @@ const transferColumns: ColDef<TransferRow>[] = [
   { field: "amount", headerName: "Amount", valueFormatter: moneyFormatter },
   { field: "note", headerName: "Note", minWidth: 200 },
 ];
+
+const depositColumns: ColDef<DepositReconciliationRow>[] = [
+  { field: "month", headerName: "Month", maxWidth: 140 },
+  { field: "account_label", headerName: "Account", minWidth: 170 },
+  { field: "expected", headerName: "Expected", valueFormatter: moneyFormatter },
+  { field: "actual", headerName: "Actual", valueFormatter: moneyFormatter },
+  { field: "variance", headerName: "Variance", valueFormatter: signedMoneyFormatter },
+];
+
+const loanColumns: ColDef<LoanReconciliationRow>[] = [
+  { field: "description", headerName: "Schedule", minWidth: 170 },
+  { field: "account_label", headerName: "Account", minWidth: 170 },
+  { field: "expected_monthly", headerName: "Expected/mo", valueFormatter: moneyFormatter },
+  { field: "matched", headerName: "Matched", maxWidth: 120 },
+  { field: "mismatched", headerName: "Mismatched", maxWidth: 130 },
+  { field: "unscheduled", headerName: "Unscheduled", maxWidth: 130 },
+];
+
+const transferReconciliationColumns: ColDef<TransferReconciliationRow>[] = [
+  {
+    field: "transfer",
+    headerName: "Transfer",
+    minWidth: 200,
+    valueGetter: (params) => {
+      const row = params.data;
+      if (!row) return "";
+      return `${row.transfer.from_label} → ${row.transfer.to_label} · ${formatMoney(row.transfer.amount)}`;
+    },
+  },
+  { field: "transfer", headerName: "Date", maxWidth: 150, valueFormatter: dateFormatter },
+  {
+    field: "paired",
+    headerName: "Status",
+    maxWidth: 130,
+    cellRenderer: (params: { value: boolean }) =>
+      params.value ? "Paired" : "Flagged",
+  },
+  { field: "flag", headerName: "Flag", minWidth: 160 },
+];
+
+function ReconcileCards() {
+  const reconciliation = useAsyncData<ReconciliationResponse>(
+    () => api.get<ReconciliationResponse>("/api/accounts/reconciliation"),
+    [],
+  );
+  const data = reconciliation.data;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          Reconciliation
+          {data && (
+            <Badge variant={data.status === "ok" ? "secondary" : "outline"}>
+              {data.status === "ok" ? "All reconciled" : "Needs review"}
+            </Badge>
+          )}
+        </CardTitle>
+        <CardDescription>
+          Deposit, transfer and loan reconciliation over the last 24 months —
+          expected schedule amounts vs the bound transactions, deterministically
+          (no LLM).
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-6">
+        {reconciliation.loading && !data && (
+          <LoadingState label="Loading reconciliation…" />
+        )}
+        {reconciliation.error && (
+          <ErrorState message={reconciliation.error} onRetry={reconciliation.reload} />
+        )}
+        {data && (
+          <>
+            <div className="grid gap-4 sm:grid-cols-3">
+              <StatCard
+                label="Deposit gaps"
+                value={String(
+                  data.deposits.filter((row) => row.variance !== "0.00").length,
+                )}
+                icon={<Landmark className="size-4" />}
+                hint="Months where deposits differ from the schedule"
+              />
+              <StatCard
+                label="Flagged transfers"
+                value={String(data.flagged_transfer_count)}
+                hint="Transfers missing a leg or an account side"
+              />
+              <StatCard
+                label="Loans in review"
+                value={String(data.loans.filter((row) => row.status === "review").length)}
+                hint="Schedules whose outflows do not match"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <h3 className="text-sm font-semibold">Deposits vs income schedules</h3>
+              {data.deposits.length > 0 ? (
+                <DataGrid<DepositReconciliationRow>
+                  rowData={data.deposits}
+                  columnDefs={depositColumns}
+                  height={Math.min(
+                    280,
+                    Math.max(140, 92 + data.deposits.length * 40),
+                  )}
+                  getRowId={({ data: row }) => `${row.month}-${row.account_label}`}
+                />
+              ) : (
+                <EmptyState
+                  title="No deposit rows yet"
+                  description="Bind an income schedule to an account (Incomes settings) and import deposits to see the variance."
+                />
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <h3 className="text-sm font-semibold">
+                Transfer leg accounting
+                {data.flagged_transfer_count > 0 && (
+                  <Badge variant="outline" className="ml-2">
+                    {data.flagged_transfer_count} flagged
+                  </Badge>
+                )}
+              </h3>
+              {data.transfers.length > 0 ? (
+                <DataGrid<TransferReconciliationRow>
+                  rowData={data.transfers}
+                  columnDefs={transferReconciliationColumns}
+                  height={Math.min(
+                    280,
+                    Math.max(140, 92 + data.transfers.length * 40),
+                  )}
+                  getRowId={({ data: row }) => String(row.transfer.id)}
+                />
+              ) : (
+                <EmptyState
+                  title="No transfers yet"
+                  description="Card payments and internal transfers land here with their leg-accounting status."
+                />
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <h3 className="text-sm font-semibold">Loans vs bound outflows</h3>
+              {data.loans.length > 0 ? (
+                <DataGrid<LoanReconciliationRow>
+                  rowData={data.loans}
+                  columnDefs={loanColumns}
+                  height={Math.min(
+                    280,
+                    Math.max(140, 92 + data.loans.length * 40),
+                  )}
+                  getRowId={({ data: row }) => `${row.account_label}-${row.description}`}
+                />
+              ) : (
+                <EmptyState
+                  title="No bound payment schedules yet"
+                  description="Bind a payment schedule to an account (Payments settings) to reconcile its months."
+                />
+              )}
+            </div>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
 
 const accountColumns: ColDef<Account>[] = [
   {
@@ -273,6 +442,8 @@ export function BankingReportTab() {
           </div>
 
           <TransfersCard />
+
+          <ReconcileCards />
 
           <Card>
             <CardHeader>

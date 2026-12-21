@@ -268,6 +268,9 @@ class TransactionCreate(BaseModel):
     is_child_support: bool = False
     source: str = Field(default="Manual", max_length=40)
     notes: str = Field(default="", max_length=2000)
+    #: S3 (§5.5/R4): the account this manual transaction binds to; NULL
+    #: leaves the row unbound (the backfill surface assigns it later).
+    account_id: Optional[int] = None
 
     @field_validator("amount", mode="before")
     @classmethod
@@ -301,6 +304,9 @@ class TransactionResponse(BaseModel):
     #: S2 leg direction within a transfer pair (``inflow``/``outflow``/
     #: ``transfer``); null for non-transfer transactions.
     direction: Optional[str] = None
+    #: S3 (§5.5/R4): the account this transaction binds to; null until
+    #: bound/backfilled from Banking settings.
+    account_id: Optional[int] = None
 
 
 class ChildSupportImpact(BaseModel):
@@ -581,6 +587,9 @@ class RecurringEntryCreate(BaseModel):
     duration_months: int = Field(default=0, ge=0, le=600)
     cadence: str = Field(default="monthly")
     notes: str = Field(default="", max_length=2000)
+    #: S3 (§5.5/R4): the account this schedule pays into/from; NULL until
+    #: bound from Banking settings.
+    account_id: Optional[int] = None
 
     @field_validator("amount", mode="before")
     @classmethod
@@ -610,6 +619,9 @@ class RecurringEntryUpdate(BaseModel):
     duration_months: Optional[int] = Field(default=None, ge=0, le=600)
     cadence: Optional[str] = None
     notes: Optional[str] = Field(default=None, max_length=2000)
+    #: S3 (§5.5/R4): bind/unbind the schedule's account (``None`` unbinds
+    #: when the key is present; omitted leaves the binding untouched).
+    account_id: Optional[int] = None
 
     @field_validator("amount", mode="before")
     @classmethod
@@ -646,6 +658,9 @@ class RecurringEntryResponse(BaseModel):
     duration_months: int
     cadence: str
     notes: str
+    #: S3 (§5.5/R4): the account this schedule pays into/from; null until
+    #: bound from Banking settings.
+    account_id: Optional[int] = None
 
 
 class RecurringSuggestion(BaseModel):
@@ -2357,3 +2372,81 @@ class TransfersResponse(BaseModel):
     total_transfers: Decimal
     #: Number of transfer rows (one per pair, counted once — D2).
     transfer_count: int
+
+
+# ---------------------------------------------------------------------------
+# S3 reconciliation (§5.4/R4) — deterministic, no LLM
+# ---------------------------------------------------------------------------
+
+
+class DepositReconciliationRow(BaseModel):
+    """One calendar month of expected-vs-actual deposited income (§5.4).
+
+    ``expected`` sums the account-bound recurring INCOME schedules that have
+    an occurrence in the month (cadence-aware, duration-bounded);
+    ``actual`` sums the positive transactions bound to the account. The
+    variance is the gap the user investigates (D5: W-2 gross − allocations
+    ≈ net deposited once the W-2 baseline exists).
+    """
+
+    #: ``YYYY-MM`` calendar month.
+    month: str
+    account_id: Optional[int] = None
+    #: Display label of the reconciled account ("" when unbound).
+    account_label: str = ""
+    expected: Decimal
+    actual: Decimal
+    variance: Decimal
+
+
+class TransferReconciliationRow(BaseModel):
+    """One transfer's leg-accounting status (§5.4 transfer reconciliation).
+
+    ``paired`` is true when both legs of the pair are linked
+    (``transfer_pair_id`` + direction) and both sides are bound to
+    accounts; ``flagged`` marks a transfer missing either — a surplus
+    single leg or an unbound side awaiting the Banking-settings backfill.
+    """
+
+    transfer: TransferRow
+    #: Both legs linked AND both account sides bound.
+    paired: bool
+    #: Human-readable reason the row is flagged ("" when paired).
+    flag: str = ""
+
+
+class LoanReconciliationRow(BaseModel):
+    """One payment schedule vs the account's bound outflows (§5.4).
+
+    ``matched`` counts the schedule's months with at least one bound
+    outflow transaction in the month; ``mismatched`` counts months whose
+    bound outflow total differs from the schedule's expected amount;
+    ``unscheduled`` counts bound outflow months with no schedule behind
+    them. Money travels as decimal strings.
+    """
+
+    #: Display label of the payment schedule (description).
+    description: str
+    category: str
+    #: The account the schedule is bound to ("" when unbound).
+    account_label: str = ""
+    account_id: Optional[int] = None
+    expected_monthly: Decimal
+    matched: int
+    mismatched: int
+    #: Months with bound outflows but no matching schedule occurrence.
+    unscheduled: int
+    #: ``ok`` when every scheduled month matched, ``review`` otherwise.
+    status: Literal["ok", "review"]
+
+
+class ReconciliationResponse(BaseModel):
+    """The Banking report's reconciliation summary (§5.4/R4)."""
+
+    deposits: List[DepositReconciliationRow]
+    transfers: List[TransferReconciliationRow]
+    loans: List[LoanReconciliationRow]
+    #: Number of transfers missing a leg or an account side.
+    flagged_transfer_count: int
+    #: ``ok`` when no transfer is flagged and no loan is in review.
+    status: Literal["ok", "review"]

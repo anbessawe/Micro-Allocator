@@ -36,7 +36,9 @@ import {
 } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { recurringSuggestionEvidence, suggestionToCreatePayload } from "@/lib/recurring";
+import { accountDisplayName } from "@/lib/accounts";
 import type {
+  AccountsResponse,
   RecurringEntry,
   RecurringSuggestion,
   RecurringSuggestionsResponse,
@@ -50,6 +52,8 @@ export interface RecurringDraft {
   duration_months: string;
   cadence: string;
   notes: string;
+  /** S3: account binding ("unbound" = null); optional so fixtures stay safe. */
+  account_id?: string;
 }
 
 function draftFromEntry(entry: RecurringEntry): RecurringDraft {
@@ -61,6 +65,7 @@ function draftFromEntry(entry: RecurringEntry): RecurringDraft {
     duration_months: String(entry.duration_months),
     cadence: entry.cadence,
     notes: entry.notes,
+    account_id: entry.account_id == null ? "unbound" : String(entry.account_id),
   };
 }
 
@@ -99,7 +104,16 @@ function emptyDraft(categoryOptions: string[]): RecurringDraft {
     duration_months: "0",
     cadence: "monthly",
     notes: "",
+    account_id: "unbound",
   };
+}
+
+/** The ``account_id`` payload value for a draft ("unbound" → null). */
+function draftAccountId(draft: RecurringDraft): number | null {
+  if (draft.account_id === undefined || draft.account_id === "unbound") {
+    return null;
+  }
+  return Number(draft.account_id);
 }
 
 export function RecurringSchedulesCard({
@@ -129,6 +143,10 @@ export function RecurringSchedulesCard({
   );
   const [createError, setCreateError] = useState<string | null>(null);
   const [createBusy, setCreateBusy] = useState(false);
+  const accounts = useAsyncData<AccountsResponse>(
+    () => api.get<AccountsResponse>("/api/accounts"),
+    [],
+  );
   const suggestions = useAsyncData(
     () =>
       api.get<RecurringSuggestionsResponse>(
@@ -187,6 +205,7 @@ export function RecurringSchedulesCard({
         duration_months: Number.parseInt(draft.duration_months, 10),
         cadence: draft.cadence,
         notes: draft.notes.trim(),
+        account_id: draftAccountId(draft),
       });
       toast.success(`Recurring ${label} updated`);
       state.reload();
@@ -238,6 +257,7 @@ export function RecurringSchedulesCard({
         duration_months: Number.parseInt(newEntry.duration_months, 10),
         cadence: newEntry.cadence,
         notes: newEntry.notes.trim(),
+        account_id: draftAccountId(newEntry),
       });
       toast.success(`Recurring ${label} added`);
       setNewEntry(emptyDraft(categoryOptions));
@@ -269,6 +289,7 @@ export function RecurringSchedulesCard({
       await api.post<RecurringEntry>("/api/tracker/recurring", {
         ...suggestionToCreatePayload(suggestion),
         kind,
+        account_id: null,
       });
       toast.success(`Suggested ${label} schedule added`);
       setAddedSuggestionKeys((prev) => [...prev, key]);
@@ -564,6 +585,32 @@ export function RecurringSchedulesCard({
                     disabled={busy}
                   />
                 </Field>
+                <Field
+                  label="Account"
+                  htmlFor={`rec-${kind}-${entry.id}-account`}
+                  hint="Reconciles this schedule against the account's bound transactions"
+                  className="md:col-span-2 xl:col-span-2"
+                >
+                  <Select
+                    value={draft.account_id ?? "unbound"}
+                    onValueChange={(value) =>
+                      updateDraft(entry.id, { account_id: value })
+                    }
+                    disabled={busy}
+                  >
+                    <SelectTrigger id={`rec-${kind}-${entry.id}-account`}>
+                      <SelectValue placeholder="Unbound (pair later)" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="unbound">Unbound (pair later)</SelectItem>
+                      {(accounts.data?.accounts ?? []).map((account) => (
+                        <SelectItem key={account.id} value={String(account.id)}>
+                          {accountDisplayName(account)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
               </div>
               <Button
                 type="button"
@@ -707,7 +754,7 @@ export function RecurringSchedulesCard({
             <Field
               label="Notes"
               htmlFor={`rec-${kind}-new-notes`}
-              className="md:col-span-2 xl:col-span-6"
+              className="md:col-span-2 xl:col-span-4"
             >
               <Textarea
                 id={`rec-${kind}-new-notes`}
@@ -721,6 +768,32 @@ export function RecurringSchedulesCard({
                 }
                 disabled={createBusy}
               />
+            </Field>
+            <Field
+              label="Account"
+              htmlFor={`rec-${kind}-new-account`}
+              hint="Reconciles this schedule against the account's bound transactions"
+              className="md:col-span-2 xl:col-span-2"
+            >
+              <Select
+                value={newEntry.account_id ?? "unbound"}
+                onValueChange={(value) =>
+                  setNewEntry((prev) => ({ ...prev, account_id: value }))
+                }
+                disabled={createBusy}
+              >
+                <SelectTrigger id={`rec-${kind}-new-account`}>
+                  <SelectValue placeholder="Unbound (pair later)" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="unbound">Unbound (pair later)</SelectItem>
+                  {(accounts.data?.accounts ?? []).map((account) => (
+                    <SelectItem key={account.id} value={String(account.id)}>
+                      {accountDisplayName(account)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </Field>
           </div>
           <Button

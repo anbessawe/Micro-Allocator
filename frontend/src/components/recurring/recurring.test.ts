@@ -130,6 +130,7 @@ describe("validateRecurringDraft", () => {
       duration_months: "0",
       cadence: "monthly",
       notes: "",
+      account_id: "unbound",
       ...overrides,
     };
   }
@@ -147,5 +148,11 @@ describe("validateRecurringDraft", () => {
     expect(
       validateRecurringDraft(recurringDraft({ cadence: "weekly" }), CATEGORY_OPTIONS),
     ).toBe("Cadence must be monthly, quarterly, annual or one-time.");
+  });
+
+  it("accepts drafts with an account binding (S3)", () => {
+    expect(
+      validateRecurringDraft(recurringDraft({ account_id: "4" }), CATEGORY_OPTIONS),
+    ).toBeNull();
   });
 });

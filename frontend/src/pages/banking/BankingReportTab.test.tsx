@@ -1,0 +1,175 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { BankingReportTab } from "@/pages/banking/BankingReportTab";
+import { api } from "@/lib/api";
+import type {
+  AccountsResponse,
+  ReconciliationResponse,
+} from "@/types";
+
+vi.mock("@/lib/api", () => ({
+  api: {
+    get: vi.fn(),
+    post: vi.fn(),
+    put: vi.fn(),
+    delete: vi.fn(),
+    download: vi.fn(),
+  },
+  login: vi.fn(),
+  logout: vi.fn(),
+}));
+
+const ACCOUNTS: AccountsResponse = {
+  accounts: [
+    {
+      id: 1,
+      institution: "Bank of America",
+      kind: "checking",
+      account_number: "334028955110",
+      label: "BOA Checking",
+      is_asset: true,
+      interest_rate_percent: null,
+      lender: "",
+      loan_number: "",
+      notes: "",
+      transaction_count: 2,
+      created_at: "2026-01-01T00:00:00",
+      updated_at: "2026-01-01T00:00:00",
+    },
+  ],
+};
+
+const RECONCILIATION: ReconciliationResponse = {
+  deposits: [
+    {
+      month: "2026-12",
+      account_id: 1,
+      account_label: "BOA Checking",
+      expected: "2500.00",
+      actual: "2000.00",
+      variance: "-500.00",
+    },
+  ],
+  transfers: [
+    {
+      transfer: {
+        id: 7,
+        transfer_date: "2026-12-15T00:00:00",
+        amount: "300.00",
+        from_account_id: 1,
+        to_account_id: 1,
+        from_label: "BOA Checking",
+        to_label: "BOA Checking",
+        note: "Transfer to savings",
+        partially_bound: false,
+      },
+      paired: true,
+      flag: "",
+    },
+  ],
+  loans: [
+    {
+      description: "Mortgage payment",
+      category: "Mortgage",
+      account_label: "BOA Checking",
+      account_id: 1,
+      expected_monthly: "1850.00",
+      matched: 1,
+      mismatched: 0,
+      unscheduled: 0,
+      status: "ok",
+    },
+  ],
+  flagged_transfer_count: 0,
+  status: "ok",
+};
+
+/**
+ * ``api.get`` stub: per-path resolved payloads, or a rejected promise when
+ * the stubbed value is an Error.
+ */
+function stubApiGet(overrides: Record<string, unknown> = {}) {
+  const responses: Record<string, unknown> = {
+    "/api/accounts": ACCOUNTS,
+    "/api/accounts/reconciliation": RECONCILIATION,
+    ...overrides,
+  };
+  vi.mocked(api.get).mockImplementation(((path: string) =>
+    responses[path] instanceof Error
+      ? Promise.reject(responses[path])
+      : Promise.resolve(responses[path])) as typeof api.get);
+}
+
+describe("BankingReportTab", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("renders the accounts, transfers and reconciliation cards", async () => {
+    stubApiGet();
+    render(<BankingReportTab />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Accounts by type")).toBeInTheDocument();
+      expect(screen.getByText("Transfers")).toBeInTheDocument();
+      expect(screen.getByText("Reconciliation")).toBeInTheDocument();
+    });
+
+    // The reconciliation summary renders the ok badge and the section titles.
+    expect(screen.getByText("All reconciled")).toBeInTheDocument();
+    expect(
+      screen.getByText("Deposits vs income schedules"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Transfer leg accounting")).toBeInTheDocument();
+    expect(screen.getByText("Loans vs bound outflows")).toBeInTheDocument();
+
+    // The transfers card fetched the ledger.
+    expect(api.get).toHaveBeenCalledWith("/api/accounts/transfers");
+    expect(api.get).toHaveBeenCalledWith("/api/accounts/reconciliation");
+  });
+
+  it("flags the reconciliation summary when a transfer is flagged", async () => {
+    stubApiGet({
+      "/api/accounts/reconciliation": {
+        ...RECONCILIATION,
+        flagged_transfer_count: 1,
+        status: "review",
+        transfers: [
+          {
+            transfer: {
+              id: 8,
+              transfer_date: "2026-12-15T00:00:00",
+              amount: "300.00",
+              from_account_id: 1,
+              to_account_id: null,
+              from_label: "BOA Checking",
+              to_label: "",
+              note: "Single leg",
+              partially_bound: true,
+            },
+            paired: false,
+            flag: "An account side is unbound",
+          },
+        ],
+      },
+    });
+    render(<BankingReportTab />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Reconciliation")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Needs review")).toBeInTheDocument();
+    expect(screen.getByText("1 flagged")).toBeInTheDocument();
+  });
+
+  it("shows the error state when the reconciliation fails", async () => {
+    stubApiGet({ "/api/accounts/reconciliation": new Error("Recon blew up") });
+    render(<BankingReportTab />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Something went wrong")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Recon blew up")).toBeInTheDocument();
+  });
+});
