@@ -9,30 +9,12 @@ database.
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
-import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
-from ops.security import hash_password
-
-PASSWORD = "correct horse battery staple"
-os.environ["DATABASE_URL"] = "sqlite+pysqlite:///:memory:"
-os.environ["APP_USERNAME"] = "owner"
-os.environ["APP_PASSWORD_HASH"] = hash_password(
-    PASSWORD, iterations=100_000, salt=b"0123456789abcdef"
-)
-os.environ["SESSION_SECRET"] = "test-session-secret"
-os.environ["ALPACA_PAPER"] = "true"
-os.environ["CONFIG_PATH"] = str(
-    Path(__file__).resolve().parent.parent / "config.yaml"
-)
-
-from api import models  # noqa: E402,F401  (register ORM models)
-from api.database import Base, engine, init_db  # noqa: E402
-from api.main import app  # noqa: E402
-from sqlalchemy import event  # noqa: E402
+from api import models  # noqa: F401  (register ORM models)
+from api.database import engine
+from tests.support import PASSWORD, login as _login
 
 SAMPLE_CSV = (
     "Date,Description,Amount,Balance\n"
@@ -41,21 +23,6 @@ SAMPLE_CSV = (
     "2026-01-21,BAD ROW,not-a-number,3500.00\n"
     "not-a-date,MYSTERY CHARGE,10.00,3510.00\n"
 )
-
-
-@pytest.fixture()
-def client():
-    Base.metadata.drop_all(bind=engine)
-    init_db()
-    with TestClient(app) as test_client:
-        yield test_client
-
-
-def _login(client: TestClient) -> None:
-    response = client.post(
-        "/api/auth/login", json={"username": "owner", "password": PASSWORD}
-    )
-    assert response.status_code == 200, response.text
 
 
 def _preview(

@@ -274,6 +274,76 @@ def test_db_initialization():
         ).fetchone() is not None
 
 
+def test_ast_quantize_rounding():
+    """Every quantize( call in api/ core/ ops/ engines/ scanners/ runner.py
+    must pass an explicit rounding= (the audit found five defaults to
+    ROUND_HALF_EVEN; money must always be ROUND_HALF_UP)."""
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    files: list[str] = []
+    for target in ("api", "core", "ops", "engines", "scanners"):
+        base = os.path.join(root, target)
+        for dirpath, _dirs, names in os.walk(base):
+            if "__pycache__" in dirpath:
+                continue
+            files.extend(
+                os.path.join(dirpath, name)
+                for name in names
+                if name.endswith(".py")
+            )
+    runner_path = os.path.join(root, "runner.py")
+    if os.path.exists(runner_path):
+        files.append(runner_path)
+
+    checked = 0
+    offenders: list[tuple[str, int]] = []
+    for path in sorted(files):
+        with open(path, encoding="utf-8") as handle:
+            tree = ast.parse(handle.read())
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "quantize"
+            ):
+                continue
+            checked += 1
+            keywords = {keyword.arg for keyword in node.keywords}
+            if "rounding" not in keywords:
+                offenders.append((os.path.relpath(path, root), node.lineno))
+    assert not offenders, f"quantize( without rounding=: {offenders}"
+    assert checked > 0, "no quantize( calls found — check the scan paths"
+
+
+def test_scorecard_monthly_series_rounds_half_up():
+    """ops/scorecard quantizes the principal floor with ROUND_HALF_UP.
+
+    A $100.005 deposit through a 100%-core split stores ``100.005`` in
+    the DEPOSIT-ledger total (the residual core amount), so the cumulative
+    principal accumulates to that exact half-cent tie and the series'
+    ``Principal_Floor`` must round UP to 100.01 (a default ROUND_HALF_EVEN
+    quantize would report 100.00).
+    """
+    from ops.scorecard import build_scorecard
+
+    db = VaultDB(":memory:")
+    assert (
+        record_deposit(
+            db,
+            Decimal("100.005"),
+            Decimal("100.00"),
+            "2026-12-17T00:00:00",
+            "ref_half_up",
+            splits={"core": Decimal("1.0")},
+        )
+        is True
+    )
+
+    card = build_scorecard(db, {"VOO": Decimal("100.00")})
+    assert card["df"][0]["Principal_Floor"] == Decimal("100.01")
+    # Sanity: the tie really is a tie — banker's rounding would give 100.00.
+    assert Decimal("100.005").quantize(Decimal("0.01")) == Decimal("100.00")
+
+
 if __name__ == "__main__":
     failures = 0
     for name, func in sorted(globals().items()):

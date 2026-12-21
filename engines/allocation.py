@@ -17,7 +17,7 @@ Strategy toggles (all default to the conservative original behavior):
   tilt core buys toward relative strength instead of fixed weights.
 """
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Dict, Any, Callable, Optional
 from datetime import date
 
@@ -113,7 +113,7 @@ def _buy_core_weights(
 ) -> None:
     """Buy each weighted ticker with its share of ``investable``."""
     for ticker, weight in weights.items():
-        amount = (investable * _dec(weight)).quantize(CENT)
+        amount = (investable * _dec(weight)).quantize(CENT, rounding=ROUND_HALF_UP)
         if amount < min_order:
             continue
         try:
@@ -263,7 +263,9 @@ def run_shield_and_core(
         )
     else:
         if bear_core_dip:
-            dip_amount = (investable * BEAR_CORE_SHARE).quantize(CENT)
+            dip_amount = (investable * BEAR_CORE_SHARE).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
             shield_amount = investable - dip_amount
             weights = _rotated_core_weights(broker, core_weights, cfg)
             summary = (

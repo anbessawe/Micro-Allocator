@@ -883,6 +883,48 @@ def test_delete_category_replacement_collides_with_another(
     assert _category_row(client, "Food & Dining") is not None
 
 
+def test_delete_category_normalization_collision_creates_no_category(
+    client: TestClient,
+) -> None:
+    """A replacement differing only by case/whitespace is rejected BEFORE
+    any replacement category is created — the category list is untouched.
+    """
+    _login(client)
+    before = client.get(CATEGORIES_URL).json()
+    category_id = _category_row(client, "Food & Dining")["id"]
+    response = client.request(
+        "DELETE",
+        f"{CATEGORIES_URL}/{category_id}",
+        json={"replacement": "  FOOD   &   dining "},
+    )
+    assert response.status_code == 400, response.text
+    assert "already exists" in response.json()["detail"]
+    after = client.get(CATEGORIES_URL).json()
+    assert [row["name"] for row in after] == [row["name"] for row in before]
+    assert len(after) == len(before)
+
+
+def test_delete_category_replacement_itself_creates_no_category(
+    client: TestClient,
+) -> None:
+    """The self-replacement rejection also leaves the category list unchanged."""
+    _login(client)
+    before = client.get(CATEGORIES_URL).json()
+    category_id = _category_row(client, "Housing")["id"]
+    response = client.request(
+        "DELETE",
+        f"{CATEGORIES_URL}/{category_id}",
+        json={"replacement": "housing"},
+    )
+    assert response.status_code == 400, response.text
+    # "housing" only differs from "Housing" by case, so the normalized
+    # duplicate check fires first — both rejections precede any creation.
+    assert "already exists" in response.json()["detail"]
+    after = client.get(CATEGORIES_URL).json()
+    assert [row["name"] for row in after] == [row["name"] for row in before]
+    assert len(after) == len(before)
+
+
 def test_delete_category_requires_auth(client: TestClient) -> None:
     response = client.request("DELETE", f"{CATEGORIES_URL}/1")
     assert response.status_code == 401

@@ -375,3 +375,34 @@ def test_income_engine_respects_pending_notional(db):
         db, broker, approve_gate, __import__("datetime").date(2026, 12, 18), cfg
     )
     assert orders == []
+
+
+def test_bear_core_dip_rounds_half_up(db):
+    """BEAR_CORE_SHARE quantizes the dip with ROUND_HALF_UP.
+
+    The ``db`` fixture's $100.00 deposit leaves core cash 65.00, so the
+    dip is ``65.00 × 0.50 = 32.50`` — one cent SHORT of the tie. Adding
+    one more cent of core cash makes investable 65.01 and the dip
+    ``65.01 × 0.50 = 32.505``: an exact half-cent tie that must round UP
+    to 32.51 (ROUND_HALF_EVEN would produce 32.50). The shield leg is the
+    investable amount minus the dip (32.50); of the core-weight shares
+    only VOO's 24.38 clears the 10.00 minimum (QQQ's 8.13 is skipped), so
+    exactly two orders are placed and the SGOV amount proves the tie
+    rounded up.
+    """
+    record_deposit(
+        db,
+        Decimal("0.01"),
+        Decimal("50.00"),
+        "2026-12-18T00:00:00",
+        "ref_half_up_cent",
+        splits={"core": Decimal("1.0")},
+    )
+    broker = FakeBroker(_prices(), spy_price=Decimal("400.00"), spy_sma=Decimal("450.00"))
+    cfg = {**BASE_CFG, "bear_core_dip": True}
+    orders = run_shield_and_core(db, broker, approve_gate, __import__("datetime").date(2026, 12, 18), cfg)
+    assert len(orders) == 2
+    by_ticker = {o[0]: o for o in broker.orders}
+    assert by_ticker["VOO"][2] == Decimal("24.38")
+    assert by_ticker["SGOV"][2] == Decimal("32.50")
+    assert "QQQ" not in by_ticker

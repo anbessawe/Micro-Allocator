@@ -19,6 +19,7 @@ No persistence, no scheduler writes, no new tables.
 
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
@@ -30,6 +31,8 @@ from api.models import DocumentImport
 from api.services import documents as documents_service
 from api.services import sections as sections_service
 from api.services import tracker as tracker_service
+
+logger = logging.getLogger(__name__)
 
 ALERT_SEVERITIES = ("info", "warning", "critical")
 
@@ -144,7 +147,13 @@ def _drift_alerts(db: Session, cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
     for section in sections_service.CALIBRATION_SECTIONS:
         try:
             report = sections_service.calibration_report(db, cfg, section)
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "Calibration report for '%s' failed: %s",
+                section,
+                exc,
+                exc_info=True,
+            )
             continue
         summary = report.get("summary")
         if summary is None:
@@ -222,7 +231,8 @@ def alerts(
     ):
         try:
             collected.append(source())
-        except Exception:
+        except Exception as exc:
+            logger.warning("Alert source failed: %s", exc, exc_info=True)
             collected.append([])
     items: List[Dict[str, Any]] = []
     for group in collected:

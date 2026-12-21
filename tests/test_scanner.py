@@ -62,12 +62,18 @@ def _approve_gate(context_type: str, summary: str):
 
 
 @pytest.fixture()
-def vault(tmp_path):
-    os.environ["DATABASE_URL"] = f"sqlite+pysqlite:///{tmp_path / 'app.db'}"
-    from api.database import SessionLocal, engine, init_db
-    from api.models import KVState  # noqa: F401  (register ORM models)
+def vault():
+    """A SQLAlchemyVaultDB over a freshly reset in-memory app database.
+
+    Reuses the shared in-memory SQLite engine from ``api.database`` (the
+    same one the ``client`` fixture resets) instead of switching the
+    module-level engine to a per-test file: rebinding globals leaked into
+    later test modules and coupled the suite to collection order.
+    """
+    from api.database import Base, SessionLocal, engine, init_db
     from core.db import SQLAlchemyVaultDB
 
+    Base.metadata.drop_all(bind=engine)
     init_db()
     session = SessionLocal()
     db = SQLAlchemyVaultDB(session)
@@ -75,7 +81,6 @@ def vault(tmp_path):
         yield db
     finally:
         session.close()
-        engine.dispose()
 
 
 # ---------------------------------------------------------------------------

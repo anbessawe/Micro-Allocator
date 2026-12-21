@@ -12,6 +12,7 @@ import calendar
 import csv
 import io
 import json
+import logging
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
@@ -55,6 +56,8 @@ from api.schemas import (
 from api.schemas import deflate_values as _deflate_values
 from api.services import ledger as ledger_service
 from api.services import tracker as tracker_service
+
+logger = logging.getLogger(__name__)
 
 CENT = Decimal("0.01")
 ZERO = Decimal("0.00")
@@ -151,8 +154,10 @@ def save_section_settings(db: Session, section: str, payload: BaseModel) -> Any:
     if section in ("incomes", "payments", "overall"):
         try:
             capture_forecast_snapshots(db, {}, sections=[section])
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning(
+                "Forecast snapshot capture failed: %s", exc, exc_info=True
+            )
     return payload
 
 
@@ -2826,7 +2831,7 @@ def calibration_report(
             mean_abs_error_percent=mean_abs,
             verdict=(
                 f"{len(errors)}-month {metric_label} forecast averaged "
-                f"{mean_error.quantize(CENT)}% {direction}"
+                f"{mean_error.quantize(CENT, rounding=ROUND_HALF_UP)}% {direction}"
             ),
         )
     return {

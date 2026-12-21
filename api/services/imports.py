@@ -775,8 +775,16 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
     )
 
 
-def commit_import(db: Session, payload: ImportCommitRequest) -> ImportCommitResult:
-    """Insert approved CSV rows in one transaction, skipping duplicates."""
+def commit_import(
+    db: Session, payload: ImportCommitRequest, *, commit: bool = True
+) -> ImportCommitResult:
+    """Insert approved CSV rows in one transaction, skipping duplicates.
+
+    Commits the inserted rows and the import batch by default; when
+    ``commit=False`` the rows are only flushed and the caller owns the
+    commit (used by the document commit path so the audit row lands in the
+    same transaction as the imported rows).
+    """
     source = payload.source.strip() or IMPORT_SOURCE
     categories = _category_map(db)
     validated: List[Tuple[ImportCommitRow, Decimal, str]] = []
@@ -848,7 +856,8 @@ def commit_import(db: Session, payload: ImportCommitRequest) -> ImportCommitResu
     try:
         db.flush()
         transaction_ids = [transaction.id for transaction in created]
-        db.commit()
+        if commit:
+            db.commit()
     except Exception:
         db.rollback()
         raise

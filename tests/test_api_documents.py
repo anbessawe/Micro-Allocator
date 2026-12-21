@@ -680,6 +680,63 @@ def test_commit_bank_statement_dedupes(client: TestClient, monkeypatch) -> None:
     assert again.json()["skipped_duplicates"] == 2
 
 
+def test_commit_bank_rolls_back_when_the_audit_row_fails(
+    client: TestClient, monkeypatch
+) -> None:
+    """A failed audit insert must roll the imported rows back with it.
+
+    The bank bridge runs ``commit_import`` with ``commit=False``, so the
+    transactions and the ImportBatch are only flushed. When the
+    ``DocumentImport`` audit row then raises, ``commit_document``'s
+    rollback must discard the flushed rows too — leaving no ``Transaction``
+    and no ``ImportBatch`` behind.
+
+    The failure is injected by patching ``DocumentImport.__init__`` so
+    construction raises only when the audit row is built (``status ==
+    "committed"``); the duplicate-check select only reads the class's
+    columns, so it is unaffected. A second client with
+    ``raise_server_exceptions=False`` surfaces the portal-thread exception
+    as a 500 response instead of re-raising through the POST call.
+    """
+    bank = BankStatementFields(
+        account="checking",
+        rows=[
+            BankRow(
+                date="2026-01-15", description="ACME PAYROLL", amount="2500.00"
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    real_document_import = documents_service.DocumentImport
+    real_init = real_document_import.__init__
+
+    def _raising_init(self: object, **kwargs: object) -> None:
+        """Raise only for the audit row; every other use stays real."""
+        if kwargs.get("status") == "committed":
+            raise RuntimeError("audit row exploded")
+        real_init(self, **kwargs)
+
+    monkeypatch.setattr(real_document_import, "__init__", _raising_init)
+    # raise_server_exceptions=False: the app raises inside the portal
+    # worker thread, which surfaces as a 500 response instead of
+    # propagating through the POST call.
+    with TestClient(app, raise_server_exceptions=False) as quiet_client:
+        _login(quiet_client)
+        result = quiet_client.post(
+            "/api/documents/commit", json=_bank_preview_body(bank)
+        )
+    assert result.status_code == 500, result.text
+    assert result.text  # ServerErrorMiddleware's plain-text 500 body.
+
+    # Restore the real constructor, then prove nothing was committed:
+    # the flushed transactions and batch rolled back with the audit row.
+    monkeypatch.setattr(real_document_import, "__init__", real_init)
+    with SessionLocal() as db:
+        assert db.query(models.Transaction).count() == 0
+        assert db.query(models.ImportBatch).count() == 0
+        assert db.query(models.DocumentImport).count() == 0
+
+
 def _bank_preview_body(bank: BankStatementFields) -> dict:
     return {
         "filename": "status-statement.txt",

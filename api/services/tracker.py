@@ -70,7 +70,7 @@ def create_category(db: Session, payload: CategoryCreate) -> FinancialCategory:
     a ``ValueError``. A duplicate against an existing category under the
     trimmed/collapsed/lowercased equality raises ``CategoryConflictError``
     (mapped to 409 by the router). Otherwise the category is inserted and
-    flushed (the caller's transaction commits).
+    this function commits it itself (like every other mutator service).
     """
     name = _collapse_whitespace(payload.name)
     if not name:
@@ -160,10 +160,12 @@ def delete_category(
     for an unknown id. The target name is the trimmed replacement or
     :data:`UNCATEGORIZED_NAME`; when no category has that exact name one is
     created inheriting the DELETED category's ``is_income`` (so the moved
-    rows stay sign-compatible) and flushed inside the transaction. A
-    replacement that is the deleted category itself, or a different
-    existing category under the trimmed/collapsed/lowercased equality, is a
-    ``ValueError`` (the router maps it to 400). Rows on
+    rows stay sign-compatible) and flushed inside the transaction. Both
+    rejections run BEFORE any replacement category is created, so a failed
+    validation never leaves a new row behind. A replacement that is the
+    deleted category itself, or a different existing category under the
+    trimmed/collapsed/lowercased equality, is a ``ValueError`` (the router
+    maps it to 400). Rows on
     ``Transaction``/``MerchantRule``/``RecurringEntry`` whose ``category``
     equals the deleted name EXACTLY are re-pointed at the target.
     """
@@ -180,17 +182,7 @@ def delete_category(
             FinancialCategory.name == replacement_name
         )
     ).first()
-    if replacement_category is None:
-        replacement_category = FinancialCategory(
-            name=replacement_name,
-            description="Rows that haven't been categorized yet",
-            is_income=category.is_income,
-        )
-        db.add(replacement_category)
-        # Flush so the target name exists before rows move onto it (an
-        # uncommitted rollback discards it when the checks below fail).
-        db.flush()
-    if replacement_category.id == category.id:
+    if replacement_category is not None and replacement_category.id == category.id:
         raise ValueError("Replacement category must not be the category being deleted")
     if _category_name_key(replacement_name) == _category_name_key(category.name):
         # A different category under the trimmed/collapsed/lowercased
@@ -198,6 +190,16 @@ def delete_category(
         raise ValueError(
             f"Another category named '{replacement_name}' already exists"
         )
+
+    if replacement_category is None:
+        replacement_category = FinancialCategory(
+            name=replacement_name,
+            description="Rows that haven't been categorized yet",
+            is_income=category.is_income,
+        )
+        db.add(replacement_category)
+        # Flush so the target name exists before rows move onto it.
+        db.flush()
 
     target = replacement_name
     moved = 0

@@ -33,25 +33,36 @@ import runner  # noqa: E402
 def vault(tmp_path):
     """A SQLAlchemyVaultDB over a fresh SQLite file-based app database.
 
-    ``api.database`` builds its engine at import time, so each test must
-    rebind the module-level ``engine``/``SessionLocal`` to its own file —
-    otherwise every test would share the first test's database.
+    ``api.database`` builds its engine at import time, so the fixture
+    rebinds the module-level ``engine``/``SessionLocal`` to its own file —
+    and RESTORES both in ``finally``. Without the restore, later test
+    modules saw an engine pointing at this test's (disposed) temp file and
+    the suite's outcome depended on collection order.
     """
     database_url = f"sqlite+pysqlite:///{tmp_path / 'app.db'}"
+    original_url = os.environ.get("DATABASE_URL")
     os.environ["DATABASE_URL"] = database_url
     import api.database as api_database
     from api.models import KVState  # noqa: F401  (register ORM models)
 
-    api_database.engine = api_database.build_engine(database_url)
-    api_database.SessionLocal.configure(bind=api_database.engine)
-    api_database.init_db(api_database.engine)
+    original_engine = api_database.engine
+    fresh_engine = api_database.build_engine(database_url)
+    api_database.engine = fresh_engine
+    api_database.SessionLocal.configure(bind=fresh_engine)
+    api_database.init_db(fresh_engine)
     session = api_database.SessionLocal()
     db = SQLAlchemyVaultDB(session)
     try:
         yield db
     finally:
         session.close()
-        api_database.engine.dispose()
+        api_database.engine = original_engine
+        api_database.SessionLocal.configure(bind=original_engine)
+        fresh_engine.dispose()
+        if original_url is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = original_url
 
 
 def _args(**overrides) -> argparse.Namespace:

@@ -90,7 +90,9 @@ def _monthly_series(
         series.append(
             {
                 "month": month,
-                "Principal_Floor": cumulative_principal.quantize(CENT),
+                "Principal_Floor": cumulative_principal.quantize(
+                    CENT, rounding=ROUND_HALF_UP
+                ),
                 "Expected_10pct_Target": expected_target,
                 "Blind_VOO_Control": blind_voo,
                 "Actual_After_Tax_Net": actual_after_tax_net,

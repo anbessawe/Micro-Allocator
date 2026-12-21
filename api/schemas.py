@@ -792,10 +792,6 @@ class InvestmentForecastPreviewRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def _coerce_decimal(value: object, field_name: str) -> Decimal:
-    return _strict_decimal(value, field_name)
-
-
 class OverallSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -812,12 +808,12 @@ class OverallSettings(BaseModel):
     @field_validator("savings_target_percent", mode="before")
     @classmethod
     def _validate_target(cls, value: object) -> Decimal:
-        return _coerce_decimal(value, "savings_target_percent")
+        return _strict_decimal(value, "savings_target_percent")
 
     @field_validator("starting_cash", mode="before")
     @classmethod
     def _validate_starting_cash(cls, value: object) -> Decimal:
-        return _coerce_decimal(value, "starting_cash")
+        return _strict_decimal(value, "starting_cash")
 
 
 class InvestmentsSettings(BaseModel):
@@ -876,32 +872,32 @@ class InvestmentsSettings(BaseModel):
     @field_validator("expected_annual_return", mode="before")
     @classmethod
     def _validate_return(cls, value: object) -> Decimal:
-        return _coerce_decimal(value, "expected_annual_return")
+        return _strict_decimal(value, "expected_annual_return")
 
     @field_validator("monthly_deposit", mode="before")
     @classmethod
     def _validate_deposit(cls, value: object) -> Decimal:
-        return _coerce_decimal(value, "monthly_deposit")
+        return _strict_decimal(value, "monthly_deposit")
 
     @field_validator("tax_rate", mode="before")
     @classmethod
     def _validate_tax_rate(cls, value: object) -> Decimal:
-        return _coerce_decimal(value, "tax_rate")
+        return _strict_decimal(value, "tax_rate")
 
     @field_validator("dividend_yield", mode="before")
     @classmethod
     def _validate_dividend_yield(cls, value: object) -> Decimal:
-        return _coerce_decimal(value, "dividend_yield")
+        return _strict_decimal(value, "dividend_yield")
 
     @field_validator("dividend_tax_rate", mode="before")
     @classmethod
     def _validate_dividend_tax_rate(cls, value: object) -> Decimal:
-        return _coerce_decimal(value, "dividend_tax_rate")
+        return _strict_decimal(value, "dividend_tax_rate")
 
     @field_validator("min_order", mode="before")
     @classmethod
     def _validate_min_order(cls, value: object) -> Decimal:
-        return _coerce_decimal(value, "min_order")
+        return _strict_decimal(value, "min_order")
 
     @field_validator("splits", mode="before")
     @classmethod
@@ -914,7 +910,7 @@ class InvestmentsSettings(BaseModel):
             key = str(raw_key).strip().lower()
             if key not in allowed:
                 raise ValueError(f"Unknown engine split: {raw_key}")
-            weight = _coerce_decimal(raw_weight, f"splits.{key}")
+            weight = _strict_decimal(raw_weight, f"splits.{key}")
             if weight < Decimal("0"):
                 raise ValueError("Engine split weights must be non-negative")
             cleaned[key] = weight
@@ -941,7 +937,7 @@ class InvestmentsSettings(BaseModel):
                 raise ValueError("Ticker symbols must not be empty")
             if ticker in cleaned:
                 raise ValueError(f"Duplicate core weight ticker: {ticker}")
-            weight = _coerce_decimal(raw_weight, f"core_weights.{ticker}")
+            weight = _strict_decimal(raw_weight, f"core_weights.{ticker}")
             if weight < Decimal("0"):
                 raise ValueError("Core weights must be non-negative")
             cleaned[ticker] = weight
@@ -1005,7 +1001,7 @@ class InvestmentsSettings(BaseModel):
     @field_validator("rotation_floor", mode="before")
     @classmethod
     def _validate_rotation_floor(cls, value: object) -> Decimal:
-        return _coerce_decimal(value, "rotation_floor")
+        return _strict_decimal(value, "rotation_floor")
 
 
 class IncomesSettings(BaseModel):
@@ -1023,12 +1019,12 @@ class IncomesSettings(BaseModel):
     @field_validator("monthly_growth_percent", mode="before")
     @classmethod
     def _validate_growth(cls, value: object) -> Decimal:
-        return _coerce_decimal(value, "monthly_growth_percent")
+        return _strict_decimal(value, "monthly_growth_percent")
 
     @field_validator("recurring_monthly_income", mode="before")
     @classmethod
     def _validate_recurring(cls, value: object) -> Decimal:
-        return _coerce_decimal(value, "recurring_monthly_income")
+        return _strict_decimal(value, "recurring_monthly_income")
 
 
 class PaymentsSettings(BaseModel):
@@ -1051,12 +1047,12 @@ class PaymentsSettings(BaseModel):
     @field_validator("monthly_inflation_percent", mode="before")
     @classmethod
     def _validate_inflation(cls, value: object) -> Decimal:
-        return _coerce_decimal(value, "monthly_inflation_percent")
+        return _strict_decimal(value, "monthly_inflation_percent")
 
     @field_validator("recurring_monthly_payments", mode="before")
     @classmethod
     def _validate_recurring(cls, value: object) -> Decimal:
-        return _coerce_decimal(value, "recurring_monthly_payments")
+        return _strict_decimal(value, "recurring_monthly_payments")
 
     @field_validator("budget_targets", mode="before")
     @classmethod
@@ -1072,7 +1068,7 @@ class PaymentsSettings(BaseModel):
                 raise ValueError("budget_targets keys must be non-empty")
             if key in cleaned:
                 raise ValueError(f"duplicate budget target for '{key}'")
-            cleaned[key] = _coerce_decimal(raw_value, f"budget_targets.{key}")
+            cleaned[key] = _strict_decimal(raw_value, f"budget_targets.{key}")
         return cleaned
 
     @field_validator("budget_targets")

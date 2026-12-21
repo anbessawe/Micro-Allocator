@@ -617,7 +617,9 @@ def _monthly_series(
         series.append(
             {
                 "month": month,
-                "principal_floor": cumulative_principal.quantize(CENT),
+                "principal_floor": cumulative_principal.quantize(
+                    CENT, rounding=ROUND_HALF_UP
+                ),
                 "expected_target": expected_target,
                 "blind_voo": blind_voo,
                 "actual_after_tax_net": actual_after_tax_net,

@@ -8,52 +8,19 @@ isolated; money still travels exclusively as decimal strings.
 
 from __future__ import annotations
 
-import os
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 
-from ops.security import hash_password
-
-PASSWORD = "correct horse battery staple"
-os.environ["DATABASE_URL"] = "sqlite+pysqlite:///:memory:"
-os.environ["APP_USERNAME"] = "owner"
-os.environ["APP_PASSWORD_HASH"] = hash_password(
-    PASSWORD, iterations=100_000, salt=b"0123456789abcdef"
-)
-os.environ["SESSION_SECRET"] = "test-session-secret"
-os.environ["ALPACA_PAPER"] = "true"
-os.environ["CONFIG_PATH"] = str(
-    Path(__file__).resolve().parent.parent / "config.yaml"
-)
-
-from api import models  # noqa: E402,F401  (register ORM models)
-from api.database import Base, SessionLocal, engine, init_db  # noqa: E402
-from api.main import app  # noqa: E402
-from api.models import WashLock  # noqa: E402
-from api.services import ledger as ledger_service  # noqa: E402
+from api import models  # noqa: F401  (register ORM models)
+from api.database import SessionLocal
+from api.models import WashLock
+from api.services import ledger as ledger_service
+from tests.support import PASSWORD, login as _login
 
 CENT = Decimal("0.01")
 TAX_RATE = Decimal("0.27")
-
-
-@pytest.fixture()
-def client():
-    Base.metadata.drop_all(bind=engine)
-    init_db()
-    with TestClient(app) as test_client:
-        yield test_client
-
-
-def _login(client: TestClient) -> None:
-    response = client.post(
-        "/api/auth/login", json={"username": "owner", "password": PASSWORD}
-    )
-    assert response.status_code == 200, response.text
-    assert response.json()["authenticated"] is True
 
 
 def _money(value: Decimal) -> Decimal:

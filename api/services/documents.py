@@ -15,6 +15,7 @@ import binascii
 import csv
 import hashlib
 import io
+import logging
 import os
 import re
 import subprocess
@@ -39,6 +40,8 @@ from api.schemas import (
     ImportPreviewRequest,
 )
 from api.services import imports as imports_service
+
+logger = logging.getLogger(__name__)
 
 DOCUMENT_KINDS = ("w2", "tax_1099", "mortgage", "bank_statement")
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
@@ -138,7 +141,8 @@ def extract_pdf_text(raw: bytes) -> List[str]:
 
         reader = PdfReader(io.BytesIO(raw))
         return [(page.extract_text() or "") for page in reader.pages]
-    except Exception:
+    except Exception as exc:
+        logger.warning("PDF text extraction failed: %s", exc, exc_info=True)
         return []
 
 
@@ -300,7 +304,8 @@ def ocr_pdf_pages(raw: bytes) -> Tuple[List[str], List[Optional[float]]]:
                     _parse_tesseract_tsv_confidence(output_base + ".tsv")
                 )
             return texts, confidences
-    except Exception:
+    except Exception as exc:
+        logger.warning("OCR of PDF pages failed: %s", exc, exc_info=True)
         return [], []
 
 
@@ -755,7 +760,10 @@ def _fields_payload(
                     {"duplicate": False, "errors": []}
                     for _ in range(rows_count - len(statuses))
                 )
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "Bank rows_status bridge failed: %s", exc, exc_info=True
+            )
             statuses = []
         payload["rows_status"] = statuses[:rows_count]
     return payload
@@ -1013,7 +1021,8 @@ def _ledger_dividend_total(db: Session, tax_year: int) -> Optional[Decimal]:
         entries = db.scalars(
             select(LedgerEntry).where(LedgerEntry.kind == "DIVIDEND")
         ).all()
-    except Exception:
+    except Exception as exc:
+        logger.warning("Ledger dividend query failed: %s", exc, exc_info=True)
         return None
     try:
         total = Decimal("0")
@@ -1022,7 +1031,8 @@ def _ledger_dividend_total(db: Session, tax_year: int) -> Optional[Decimal]:
                 continue
             total += parse_decimal(entry.usd, field="ledger.usd")
         return money(total, field="ledger.usd")
-    except Exception:
+    except Exception as exc:
+        logger.warning("Ledger dividend total failed: %s", exc, exc_info=True)
         return None
 
 
@@ -1183,6 +1193,11 @@ def _commit_bank(
 ) -> Tuple[int, int, Optional[int]]:
     """Feed extracted bank rows through the CSV imports preview/commit path.
 
+    The rows are flushed but NOT committed here: ``commit_import`` runs with
+    ``commit=False`` so the caller (``commit_document``) commits the
+    imported transactions and the new ``DocumentImport`` audit row in one
+    transaction — a failed audit insert rolls the whole thing back.
+
     Returns ``(imported, skipped_duplicates, batch_id)``; the batch id is
     ``None`` when no rows were inserted.
     """
@@ -1219,6 +1234,7 @@ def _commit_bank(
             rows=commit_rows,
             source=imports_service.STATEMENT_IMPORT_SOURCE,
         ),
+        commit=False,
     )
     return result.imported, result.skipped_duplicates, result.batch_id
 
