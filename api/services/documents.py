@@ -32,7 +32,9 @@ from api.config import get_settings
 from api.database import money, parse_decimal
 from api.models import Account, DocumentImport, LedgerEntry, MortgageStatement, TaxDocument, Transaction
 from api.schemas import (
+    AccountCreate,
     AccountResponse,
+    CommittedAccountLabel,
     DocumentCommitRequest,
     DocumentCommitResult,
     DocumentPreview,
@@ -1397,13 +1399,206 @@ def _resolve_group_account_ids(
     return resolved
 
 
+#: Kind keywords scanned (case-insensitive) when parsing a statement account
+#: label into an :class:`AccountCreate` spec (the silent auto-create). The
+#: order matters: the first keyword found wins, so "credit card" is checked
+#: before "card" and "money market" before "savings".
+_ACCOUNT_KIND_KEYWORDS: Tuple[Tuple[str, str], ...] = (
+    ("credit card", "credit_card"),
+    ("credit", "credit_card"),
+    ("savings", "savings"),
+    ("shares", "savings"),
+    ("money market", "savings"),
+    ("checking", "checking"),
+    ("card", "credit_card"),
+    ("mortgage", "mortgage"),
+    ("loan", "mortgage"),
+    ("investment", "investment"),
+    ("brokerage", "investment"),
+    ("401", "investment"),
+)
+
+#: A separator between the institution words and the account kind: a dash
+#: (``EveryDay Checking - 7077096985``), an ``account`` word (``NFCU account
+#: 1234``), or whitespace before a kind keyword (``NFCU EveryDay Checking``).
+_ACCOUNT_SPEC_SPLIT_RE = re.compile(
+    r"\s*(?:[-–—]\s*|account\s+(?:number|#|no\.?|number:|#:)?\s*|\s+)"
+    r"(?=(credit\s+card|credit|savings|shares|money\s+market|checking|card|"
+    r"mortgage|loan|investment|brokerage|401))",
+    re.IGNORECASE,
+)
+
+#: One contiguous digit group of at least four digits (an account number).
+_ACCOUNT_NUMBER_RE = re.compile(r"\d{4,}")
+
+#: One or more digit groups joined by single spaces/dashes — the full
+#: account number as statements print it (``3340 2895 5110`` /
+#: ``4400-6600-2720-2802``). The leading/trailing groups carry 4+ digits so
+#: a short run (a year, ``2026``) never anchors a match.
+_ACCOUNT_NUMBER_RUN_RE = re.compile(r"\d{4,}(?:[ -]\d+)*(?:[ -]\d{4,})?")
+
+
+def _account_spec_from_label(label: str) -> Optional[AccountCreate]:
+    """Parse one statement account label into an account spec (D11).
+
+    Deterministic and fail-safe — returns ``None`` (the label stays unbound)
+    when the label is blank or carries no 4+ digit number. Otherwise:
+
+    - ``account_number``: the FIRST number run (4+ digit groups joined by
+      single spaces/dashes, e.g. ``3340 2895 5110``), digits only.
+    - ``kind``: the first :data:`_ACCOUNT_KIND_KEYWORDS` hit in the label,
+      else ``"other"``.
+    - ``institution``/``label``: the leading text before the kind keyword
+      (or before the number when there is no keyword), whitespace-collapsed;
+      falls back to the whole label when nothing precedes the number.
+      ``label`` is the FULL original label verbatim (capped at 120 chars) so
+      the confirmation panel reads exactly like the statement.
+
+    Example: ``"EveryDay Checking - 7077096985"`` → institution
+    ``"EveryDay"``, kind ``"checking"``, number ``"7077096985"``.
+    """
+    collapsed = " ".join(label.strip().split())
+    if not collapsed:
+        return None
+    numbers = _ACCOUNT_NUMBER_RUN_RE.findall(collapsed)
+    if not numbers:
+        return None
+    number = numbers[0]
+    kind = "other"
+    for keyword, kind_value in _ACCOUNT_KIND_KEYWORDS:
+        if re.search(re.escape(keyword), collapsed, re.IGNORECASE):
+            kind = kind_value
+            break
+    match = _ACCOUNT_SPEC_SPLIT_RE.search(collapsed)
+    if match is not None and match.start() > 0:
+        institution = collapsed[: match.start()]
+    else:
+        # No kind keyword split: strip the number run (and any trailing
+        # separator) so the institution is the text before the number.
+        first = collapsed.find(number)
+        institution = collapsed[:first] if first > 0 else collapsed
+        institution = institution.rstrip(" -–—:#").strip()
+        if not institution:
+            institution = collapsed
+    institution = " ".join(institution.split())[:120]
+    return AccountCreate(
+        institution=institution,
+        kind=kind,  # type: ignore[arg-type]
+        account_number=number,
+        label=collapsed[:120],
+        is_asset=True,
+        notes="Auto-created from an imported statement label.",
+    )
+
+
+def _auto_create_account(
+    db: Session,
+    label: str,
+    warnings: List[str],
+    accounts_service: Any,
+) -> Optional[int]:
+    """Silently create the account a statement label names (D11), fail-safe.
+
+    Returns the new account's id, or ``None`` when the label carries no
+    parsable spec (the rows stay unbound) or creation fails for any reason
+    (one warning, never a failed commit). Existing-account resolution
+    mirrors :func:`_match_account_labels` exactly: first by the label's
+    4+ digit number, then by the whole label as the institution — so a
+    label the preview already matched never duplicates.
+    """
+    spec = _account_spec_from_label(label)
+    if spec is None:
+        return None
+    existing: Optional[Account] = None
+    digits = accounts_service.normalize_account_number(spec.account_number)
+    if len(digits) >= 4:
+        for account in accounts_service.list_accounts(db):
+            if (
+                accounts_service.normalize_account_number(
+                    account.account_number
+                )
+                == digits
+            ):
+                existing = account
+                break
+    if existing is None:
+        # The account service normalizes BOTH sides, so the raw label and
+        # the parsed number need no extra normalization here.
+        existing = accounts_service.find_account(db, spec.institution, spec.account_number)
+    if existing is None:
+        existing = accounts_service.find_account(db, label, "")
+    if existing is not None:
+        return int(existing.id)
+    try:
+        account = accounts_service.create_account(db, spec)
+    except ValueError as exc:
+        warnings.append(
+            f"Auto-create failed for '{label}': {exc} — its rows stay "
+            f"unbound; create the account in Banking settings."
+        )
+        return None
+    warnings.append(f"Auto-created account '{spec.label}' from the statement label.")
+    return int(account.id)
+
+
+class _BankCommitAccumulator:
+    """Mutable counters for one ``_commit_bank`` run.
+
+    ``commit_import`` runs with ``commit=False`` per account group, so the
+    caller (``commit_document``) commits the imported transactions and the
+    new ``DocumentImport`` audit row in one transaction — a failed audit
+    insert rolls the whole thing back.
+    """
+
+    def __init__(self) -> None:
+        self.imported = 0
+        self.skipped_duplicates = 0
+        self.batch_ids: List[int] = []
+        self.fresh_legs: List[Transaction] = []
+
+
+def _commit_bank_group(
+    db: Session,
+    account: str,
+    account_id: Optional[int],
+    commit_rows: List[ImportCommitRow],
+    filename: str,
+    target: _BankCommitAccumulator,
+) -> None:
+    """Feed one account group's rows through the imports commit bridge.
+
+    Split out of :func:`_commit_bank` so the caller can tell whether this
+    group actually inserted rows: a fully-duplicate group must NOT trigger
+    the silent auto-create (its rows already exist under another commit).
+    """
+    result = imports_service.commit_import(
+        db,
+        ImportCommitRequest(
+            account=account,
+            account_id=account_id,
+            filename=filename,
+            rows=commit_rows,
+            source=imports_service.STATEMENT_IMPORT_SOURCE,
+        ),
+        commit=False,
+    )
+    target.imported += result.imported
+    target.skipped_duplicates += result.skipped_duplicates
+    if result.batch_id is not None:
+        target.batch_ids.append(result.batch_id)
+    target.fresh_legs.extend(
+        db.get(Transaction, transaction_id)
+        for transaction_id in result.transaction_ids
+    )
+
+
 def _commit_bank(
     db: Session,
     fields: BankStatementFields,
     filename: str,
     warnings: List[str],
     account_ids: Optional[List[int]] = None,
-) -> Tuple[int, int, List[int]]:
+) -> Tuple[int, int, List[int], List[CommittedAccountLabel]]:
     """Feed extracted bank rows through the CSV imports preview/commit path.
 
     Rows are committed per effective account label: a combined multi-account
@@ -1416,20 +1611,22 @@ def _commit_bank(
     :func:`_resolve_group_account_ids`); each group's rows carry its bound
     account id, and unresolvable bindings leave the rows unbound.
 
-    The rows are flushed but NOT committed here: ``commit_import`` runs with
-    ``commit=False`` so the caller (``commit_document``) commits the
-    imported transactions and the new ``DocumentImport`` audit row in one
-    transaction — a failed audit insert rolls the whole thing back.
+    Silent auto-create (user decision, 2026-12-21): a group whose label
+    matches NO existing account gets one created from the label
+    (:func:`_account_spec_from_label`) and bound immediately — the rows are
+    never left unbound when a deterministic spec exists. A fully-duplicate
+    group (zero inserted rows) never auto-creates. The created/bound rows
+    come back as :class:`CommittedAccountLabel` for the confirmation panel.
 
-    Returns ``(imported, skipped_duplicates, batch_ids)``; the batch ids are
-    empty when no rows were inserted.
+    Returns ``(imported, skipped_duplicates, batch_ids, bound_accounts)``;
+    the batch ids are empty when no rows were inserted.
     """
-    imported = 0
-    skipped_duplicates = 0
-    batch_ids: List[int] = []
+    from api.services import accounts as accounts_service
+
+    accumulator = _BankCommitAccumulator()
     group_account_ids = _resolve_group_account_ids(db, fields, account_ids, warnings)
     transfer_names = imports_service._transfer_categories(db)
-    fresh_legs: List[Transaction] = []
+    bound_accounts: List[CommittedAccountLabel] = []
     for account, group in _bank_account_groups(fields):
         group_rows = [row for _index, row in group]
         preview = imports_service.preview_import(
@@ -1459,37 +1656,40 @@ def _commit_bank(
             )
         if not commit_rows:
             continue
-        result = imports_service.commit_import(
-            db,
-            ImportCommitRequest(
-                account=account,
-                account_id=group_account_ids.get(account),
-                filename=filename,
-                rows=commit_rows,
-                source=imports_service.STATEMENT_IMPORT_SOURCE,
-            ),
-            commit=False,
+        account_id = group_account_ids.get(account)
+        if account_id is None:
+            account_id = _auto_create_account(
+                db, account, warnings, accounts_service
+            )
+        _commit_bank_group(
+            db, account, account_id, commit_rows, filename, accumulator
         )
-        imported += result.imported
-        skipped_duplicates += result.skipped_duplicates
-        if result.batch_id is not None:
-            batch_ids.append(result.batch_id)
-        fresh_legs.extend(
-            db.get(Transaction, transaction_id)
-            for transaction_id in result.transaction_ids
-        )
+        if account_id is not None:
+            account_row = db.get(Account, account_id)
+            if account_row is not None:
+                bound_accounts.append(
+                    CommittedAccountLabel(
+                        label=account,
+                        account=AccountResponse.model_validate(account_row),
+                    )
+                )
     # S2 cross-group pairing: a combined statement's transfer legs (e.g.
     # NFCU "Transfer From Shares" + "Transfer To Checking") land in
     # separate per-account commits, so pair the flushed legs here — the
     # caller's commit persists the Transfer rows with everything else.
     transfer_legs = [
         leg
-        for leg in fresh_legs
+        for leg in accumulator.fresh_legs
         if leg is not None and leg.category in transfer_names
     ]
     if transfer_legs:
         imports_service.pair_legs(db, transfer_legs)
-    return imported, skipped_duplicates, batch_ids
+    return (
+        accumulator.imported,
+        accumulator.skipped_duplicates,
+        accumulator.batch_ids,
+        bound_accounts,
+    )
 
 
 def commit_document(
@@ -1570,6 +1770,7 @@ def commit_document(
     imported = 0
     skipped_duplicates = 0
     batch_ids: List[int] = []
+    bound_accounts: List[CommittedAccountLabel] = []
 
     if kind == "w2":
         assert isinstance(fields_model, W2Fields)
@@ -1584,7 +1785,12 @@ def commit_document(
     else:
         assert isinstance(fields_model, BankStatementFields)
         if fields_model.rows:
-            imported, skipped_duplicates, batch_ids = _commit_bank(
+            (
+                imported,
+                skipped_duplicates,
+                batch_ids,
+                bound_accounts,
+            ) = _commit_bank(
                 db, fields_model, payload.filename, warnings, payload.account_ids
             )
         else:
@@ -1611,6 +1817,7 @@ def commit_document(
         skipped_duplicates=skipped_duplicates,
         batch_id=batch_ids[0] if batch_ids else None,
         batch_ids=batch_ids,
+        bound_accounts=bound_accounts,
         warnings=warnings,
     )
 

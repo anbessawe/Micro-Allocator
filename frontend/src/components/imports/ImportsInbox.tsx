@@ -29,6 +29,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { api } from "@/lib/api";
+import { bankCommitAccountIds, defaultBankSelections } from "@/lib/accounts";
 import {
   commitFieldsFor,
   describeCommit,
@@ -434,6 +435,13 @@ export function ImportsInbox() {
         kind: result.kind,
         preview: result,
         editedFields: editableFieldsFor(result.kind, result.fields),
+        // S1: pre-select every label the preview matched to an existing
+        // account; unmatched labels start unbound (the commit's silent
+        // auto-create binds them, or the user picks one in the review UI).
+        accountSelections: defaultBankSelections(
+          result.account_labels ?? [],
+          result.account_matches ?? [],
+        ),
         error: null,
       }));
     } catch (err) {
@@ -593,7 +601,32 @@ export function ImportsInbox() {
     patchDocumentItem(key, (item) => ({ ...item, tinRevealed: !item.tinRevealed }));
   }
 
+  /** S1: bank-statement account binding update (label → account id or null). */
+  function handleDocumentAccountSelection(
+    key: string,
+    label: string,
+    accountId: number | null,
+  ): void {
+    patchDocumentItem(key, (item) => ({
+      ...item,
+      accountSelections: { ...item.accountSelections, [label]: accountId },
+    }));
+  }
+
   /* -------------------------------- commits ---------------------------------- */
+
+  /** S1: the account ids to send on a bank-statement commit — the user's
+   *  selections over the preview's label order. Empty for non-bank kinds
+   *  (the backend ignores it there). */
+  function commitAccountIdsFor(item: DocumentQueueItem): number[] | undefined {
+    if (item.kind !== "bank_statement" || item.preview === null) return undefined;
+    const ids = bankCommitAccountIds(
+      item.preview.account_labels ?? [],
+      item.preview.account_matches ?? [],
+      item.accountSelections,
+    );
+    return ids.length > 0 ? ids : undefined;
+  }
 
   /** Commit a document item with its EDITED fields (its own Commit button). */
   async function commitDocument(item: DocumentQueueItem): Promise<void> {
@@ -614,6 +647,7 @@ export function ImportsInbox() {
     patchDocumentItem(item.key, (entry) => ({ ...entry, status: "committing", error: null }));
     try {
       const payload = await readPayload(file);
+      const accountIds = commitAccountIdsFor(item);
       const result = await api.post<DocumentCommitResult>(
         "/api/documents/commit",
         {
@@ -623,6 +657,7 @@ export function ImportsInbox() {
           raw_base64: payload.raw_base64,
           kind,
           fields,
+          ...(accountIds !== undefined ? { account_ids: accountIds } : {}),
         },
       );
       toast.success(describeCommit(kind, result));
@@ -632,6 +667,9 @@ export function ImportsInbox() {
         commitResult: result,
         error: null,
       }));
+      // The commit may have auto-created accounts — refresh the account
+      // lists so every select and the confirmation panel see them.
+      accounts.reload();
     } catch (err) {
       patchDocumentItem(item.key, (entry) => ({
         ...entry,
@@ -738,6 +776,9 @@ export function ImportsInbox() {
           raw_base64: payload.raw_base64,
           kind,
           fields,
+          ...(commitAccountIdsFor(item) !== undefined
+            ? { account_ids: commitAccountIdsFor(item) }
+            : {}),
         },
       );
       toast.success(describeCommit(kind, result));
@@ -747,6 +788,9 @@ export function ImportsInbox() {
         commitResult: result,
         error: null,
       }));
+      // The commit may have auto-created accounts — refresh the account
+      // lists so every select and the confirmation panel see them.
+      accounts.reload();
     } catch (err) {
       patchDocumentItem(item.key, (entry) => ({
         ...entry,
@@ -957,6 +1001,10 @@ export function ImportsInbox() {
                 key={item.key}
                 item={documentItem}
                 busy={inBulkCommit}
+                accounts={accounts.data?.accounts ?? []}
+                onAccountSelectionChange={(label, accountId) =>
+                  handleDocumentAccountSelection(item.key, label, accountId)
+                }
                 onChangeKind={(kind) => handleChangeKind(item.key, kind)}
                 onRetry={() => handleRetry(item.key)}
                 onRemove={() => handleRemove(item.key)}

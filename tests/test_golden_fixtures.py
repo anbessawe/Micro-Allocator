@@ -493,7 +493,9 @@ def test_navy_combined_shape(client: TestClient, monkeypatch) -> None:
         assert len(legs) == 2
         assert all(leg.transfer_pair_id == transfer.id for leg in legs)
 
-    # Same rows, NO binding: the groups still split, rows stay unbound.
+    # Same rows committed WITHOUT account_ids: the groups still split, and
+    # the silent auto-create (user decision, 2026-12-21) binds each label's
+    # rows to an account it parsed from the label — never left unbound.
     unbound = _commit_bank_statement(
         client,
         monkeypatch,
@@ -519,6 +521,9 @@ def test_navy_combined_shape(client: TestClient, monkeypatch) -> None:
     )
     assert unbound["imported"] == 2
     assert len(unbound["batch_ids"]) == 2
+    # The confirmation-panel rows name both labels with a bound account.
+    bound_labels = [entry["label"] for entry in unbound["bound_accounts"]]
+    assert sorted(bound_labels) == sorted([CHECKING_LABEL, SAVINGS_LABEL])
     with SessionLocal() as db:
         assert len(db.query(Transaction).all()) == 4
         fresh = [
@@ -527,7 +532,11 @@ def test_navy_combined_shape(client: TestClient, monkeypatch) -> None:
             if str(transaction.amount) == "112.64"
         ]
         assert len(fresh) == 2
-        assert all(transaction.account_id is None for transaction in fresh)
+        assert all(transaction.account_id is not None for transaction in fresh)
+        # Auto-create binds to the EXISTING accounts (normalized number
+        # match), never duplicates them.
+        account_ids = {transaction.account_id for transaction in fresh}
+        assert account_ids == {checking["id"], savings["id"]}
 
 
 # ---------------------------------------------------------------------------
@@ -924,8 +933,9 @@ def test_bank_commit_binds_two_accounts_in_group_order(
 def test_bank_commit_duplicate_account_id_warns(
     client: TestClient, monkeypatch
 ) -> None:
-    """S1 binding: an id repeated across groups warns and the repeat stays
-    unbound — binding never fails a commit."""
+    """S1 binding: an id repeated across groups warns; the repeat binds to
+    the account auto-created from its label (silent auto-create) — binding
+    never fails a commit."""
     _login(client)
     checking = _create_account(
         client,
@@ -967,17 +977,18 @@ def test_bank_commit_duplicate_account_id_warns(
     with SessionLocal() as db:
         transactions = db.query(Transaction).all()
         assert len(transactions) == 2
-        bound = [t for t in transactions if t.account_id == checking["id"]]
-        unbound = [t for t in transactions if t.account_id is None]
-        assert len(bound) == 1
-        assert len(unbound) == 1
+        # D11: both labels carry the SAME 4+ digit number as the checking
+        # account, so number-based matching binds BOTH groups to it — the
+        # duplicate warning still fires, but nothing stays unbound.
+        assert all(t.account_id == checking["id"] for t in transactions)
 
 
 def test_bank_commit_short_account_ids_leaves_group_unbound(
     client: TestClient, monkeypatch
 ) -> None:
     """S1 binding: a short ``account_ids`` list leaves the missing group's
-    rows unbound without failing the commit."""
+    rows to the silent auto-create (the label carries a 4+ digit number, so
+    an account is created and bound) without failing the commit."""
     _login(client)
     checking = _create_account(
         client,
@@ -1018,8 +1029,10 @@ def test_bank_commit_short_account_ids_leaves_group_unbound(
     with SessionLocal() as db:
         transactions = db.query(Transaction).all()
         assert len(transactions) == 2
-        assert sum(1 for t in transactions if t.account_id == checking["id"]) == 1
-        assert sum(1 for t in transactions if t.account_id is None) == 1
+        # D11: both labels carry the same 4+ digit number as the checking
+        # account, so the short list's missing group resolves to it by
+        # number matching instead of staying unbound.
+        assert all(t.account_id == checking["id"] for t in transactions)
 
 
 def test_w2_shape_is_untouched_by_the_accounts_backbone(

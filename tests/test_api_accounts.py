@@ -423,7 +423,124 @@ def test_bank_commit_bad_account_id_warns_and_stays_unbound(
     from api.models import Transaction
 
     with SessionLocal() as db:
+        # The label "checking" carries no 4+ digit number, so the silent
+        # auto-create has no spec to work with — the rows stay unbound.
         assert db.query(Transaction).one().account_id is None
+
+
+# ---------------------------------------------------------------------------
+# Silent auto-create at commit (user decision, 2026-12-21)
+# ---------------------------------------------------------------------------
+
+
+def test_account_spec_from_label_parses_institution_kind_and_number() -> None:
+    """The deterministic label parser: ``"<institution> <kind> - <number>"``
+    splits into institution / kind / digits-only number; a label without a
+    4+ digit number has no spec (the rows stay unbound)."""
+    from api.services.documents import _account_spec_from_label
+
+    spec = _account_spec_from_label("EveryDay Checking - 7077096985")
+    assert spec is not None
+    assert spec.institution == "EveryDay"
+    assert spec.kind == "checking"
+    assert spec.account_number == "7077096985"
+    assert spec.label == "EveryDay Checking - 7077096985"
+
+    spec = _account_spec_from_label("Membership Savings 3097190072")
+    assert spec is not None
+    assert spec.kind == "savings"
+    assert spec.account_number == "3097190072"
+
+    assert _account_spec_from_label("MICHAEL DAMTE HAILE") is None
+    assert _account_spec_from_label("   ") is None
+
+
+def test_bank_commit_silently_auto_creates_unmatched_account(
+    client: TestClient, monkeypatch
+) -> None:
+    """A statement label matching NO existing account gets one created at
+    commit time (institution/kind/number parsed from the label) and its
+    rows bound immediately — the confirmation panel reports it."""
+    from ai import extract as ai_extract
+
+    _login(client)
+    bank = BankStatementFields(
+        account="EveryDay Checking - 7077096985",
+        rows=[
+            BankRow(date="2026-01-15", description="ACME PAYROLL", amount="2500.00"),
+            BankRow(date="2026-01-16", description="COFFEE SHOP", amount="-4.50"),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    commit = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "nfcu.txt",
+            "content_type": "text/plain",
+            "text": "Bank statement",
+            "kind": "bank_statement",
+        },
+    )
+    assert commit.status_code == 201, commit.text
+    body = commit.json()
+    assert body["imported"] == 2
+    assert any(
+        "Auto-created account" in warning for warning in body["warnings"]
+    ), body["warnings"]
+
+    bound = body["bound_accounts"]
+    assert len(bound) == 1
+    assert bound[0]["label"] == "EveryDay Checking - 7077096985"
+    account = bound[0]["account"]
+    assert account["institution"] == "EveryDay"
+    assert account["kind"] == "checking"
+    assert account["account_number"] == "7077096985"
+
+    from api.models import Account, Transaction
+
+    with SessionLocal() as db:
+        assert db.query(Account).count() == 1
+        transactions = db.query(Transaction).all()
+        assert len(transactions) == 2
+        assert all(row.account_id == account["id"] for row in transactions)
+
+
+def test_bank_commit_auto_create_binds_to_existing_account(
+    client: TestClient, monkeypatch
+) -> None:
+    """A label whose number matches an EXISTING account binds to it — the
+    auto-create never duplicates an account the preview already matched."""
+    from ai import extract as ai_extract
+
+    account = _login_and_seed(client)
+    bank = BankStatementFields(
+        account="BOA Checking 3340 2895 5110",
+        rows=[BankRow(date="2026-01-15", description="ACME PAYROLL", amount="2500.00")],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    commit = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "boa.txt",
+            "content_type": "text/plain",
+            "text": "Bank statement",
+            "kind": "bank_statement",
+        },
+    )
+    assert commit.status_code == 201, commit.text
+    body = commit.json()
+    assert not any(
+        "Auto-created account" in warning for warning in body["warnings"]
+    ), body["warnings"]
+    bound = body["bound_accounts"]
+    assert len(bound) == 1
+    assert bound[0]["account"]["id"] == account["id"]
+
+    from api.models import Account
+
+    with SessionLocal() as db:
+        # The seeded account is the only one — no duplicate was created.
+        assert db.query(Account).count() == 1
 
 
 def test_preview_bank_statement_offers_account_matches(

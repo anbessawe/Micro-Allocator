@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DocumentImportItem } from "@/components/imports/DocumentImportItem";
 import type { DocumentQueueItem } from "@/lib/importQueue";
-import type { DocumentKind, DocumentPreview } from "@/types";
+import type { Account, DocumentKind, DocumentPreview } from "@/types";
 
 vi.mock("@/lib/api", () => ({
   api: {
@@ -64,6 +64,26 @@ function documentItem(
     accountSelections: {},
     tinRevealed: false,
     commitResult: null,
+    ...overrides,
+  };
+}
+
+/** A full Account fixture with per-test overrides (S1 binding tests). */
+function accountFixture(overrides: Partial<Account> = {}): Account {
+  return {
+    id: 1,
+    institution: "Navy Federal",
+    kind: "checking",
+    account_number: "7077096985",
+    label: "NFCU EveryDay Checking",
+    is_asset: true,
+    interest_rate_percent: null,
+    lender: "",
+    loan_number: "",
+    notes: "",
+    transaction_count: 0,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
     ...overrides,
   };
 }
@@ -346,9 +366,12 @@ describe("DocumentImportItem — lifecycle states", () => {
   });
 
   it("lists every import batch for a combined multi-account commit", () => {
-    renderReviewed({ kind: "bank_statement" }, {
-      status: "committed",
-      commitResult: {
+    renderReviewed(
+      { kind: "bank_statement", fields: { account: "Navy Federal Checking" } },
+      {
+        kind: "bank_statement",
+        status: "committed",
+        commitResult: {
         status: "committed",
         document_id: null,
         imported: 16,
@@ -367,9 +390,183 @@ describe("DocumentImportItem — lifecycle states", () => {
     expect(screen.queryByText(/batches #3, #4/)).not.toBeNull();
   });
 
+  it("shows the confirmation panel with bound accounts for a bank commit", () => {
+    renderReviewed(
+      {
+        kind: "bank_statement",
+        fields: { account: "Navy Federal Checking" },
+      },
+      {
+        kind: "bank_statement",
+        status: "committed",
+        commitResult: {
+          status: "committed",
+          document_id: null,
+          imported: 16,
+          skipped_duplicates: 0,
+          batch_id: 3,
+          batch_ids: [3],
+          bound_accounts: [
+            {
+              label: "EveryDay Checking - 7077096985",
+              account: accountFixture({
+                id: 5,
+                institution: "EveryDay",
+                kind: "checking",
+                account_number: "7077096985",
+                label: "EveryDay Checking",
+              }),
+            },
+          ],
+          warnings: [],
+        },
+      },
+    );
+    expect(
+      screen.getByText((content) =>
+        content.startsWith("Imported 16 transaction(s)."),
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText((content) =>
+        content.startsWith("Account binding confirmed"),
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("EveryDay Checking - 7077096985"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("EveryDay Checking (7077096985)")).toBeInTheDocument();
+  });
+
+  it("flags auto-created accounts in the confirmation panel", () => {
+    renderReviewed(
+      {
+        kind: "bank_statement",
+        fields: { account: "Navy Federal Checking" },
+      },
+      {
+        kind: "bank_statement",
+        status: "committed",
+        commitResult: {
+          status: "committed",
+          document_id: null,
+          imported: 2,
+          skipped_duplicates: 0,
+          batch_id: 3,
+          batch_ids: [3],
+          bound_accounts: [
+            {
+              label: "Membership Savings - 3097190072",
+              account: accountFixture({
+                id: 6,
+                institution: "Membership",
+                kind: "savings",
+                account_number: "3097190072",
+                label: "Membership Savings - 3097190072",
+              }),
+            },
+          ],
+          warnings: [
+            "Auto-created account 'Membership Savings - 3097190072' from the statement label.",
+          ],
+        },
+      },
+    );
+    expect(screen.getByText("Auto-created")).toBeInTheDocument();
+    expect(
+      screen.getByText(/review and rename them any time in Banking settings/),
+    ).toBeInTheDocument();
+  });
+
   it("removes the item via onRemove", () => {
     const { handlers } = renderReviewed();
     fireEvent.click(screen.getByRole("button", { name: /Remove/i }));
     expect(handlers.onRemove).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("DocumentImportItem — bank statement account binding (S1)", () => {
+  const ACCOUNT = accountFixture({
+    id: 11,
+    institution: "Navy Federal",
+    kind: "checking",
+    account_number: "7077096985",
+    label: "NFCU EveryDay Checking",
+  });
+
+  function bankPreviewWithLabels(): DocumentPreview {
+    return preview({
+      kind: "bank_statement",
+      fields: {
+        account: "Navy Federal Checking",
+        rows: [
+          {
+            date: "2026-01-05",
+            description: "COFFEE SHOP",
+            amount: "-4.50",
+            account: "EveryDay Checking - 7077096985",
+          },
+        ],
+        rows_status: [{ duplicate: false, errors: [] }],
+      },
+      account_labels: ["EveryDay Checking - 7077096985"],
+      account_matches: [ACCOUNT],
+    });
+  }
+
+  function renderBankItem(
+    extra: Partial<DocumentQueueItem> = {},
+    props: Partial<React.ComponentProps<typeof DocumentImportItem>> = {},
+  ) {
+    const handlers: ItemHandlers = {
+      onChangeKind: vi.fn(),
+      onRetry: vi.fn(),
+      onRemove: vi.fn(),
+      onEditedFieldChange: vi.fn(),
+      onToggleTin: vi.fn(),
+      onCommit: vi.fn(),
+    };
+    const item = documentItem({
+      kind: "bank_statement",
+      preview: bankPreviewWithLabels(),
+      editedFields: { account: "Navy Federal Checking" },
+      accountSelections: {},
+      ...extra,
+    });
+    render(
+      <DocumentImportItem
+        item={item}
+        accounts={[ACCOUNT]}
+        onAccountSelectionChange={vi.fn()}
+        {...handlers}
+        {...props}
+      />,
+    );
+    return { item, handlers };
+  }
+
+  it("renders one bind Select per account label", () => {
+    renderBankItem();
+    const select = screen.getByLabelText("EveryDay Checking - 7077096985");
+    expect(select).toBeInTheDocument();
+  });
+
+  it("routes a selection change through onAccountSelectionChange", () => {
+    const onAccountSelectionChange = vi.fn();
+    renderBankItem({}, { onAccountSelectionChange });
+    const select = screen.getByLabelText("EveryDay Checking - 7077096985");
+    fireEvent.click(select);
+    fireEvent.click(screen.getByText("Leave unbound"));
+    expect(onAccountSelectionChange).toHaveBeenCalledWith(
+      "EveryDay Checking - 7077096985",
+      null,
+    );
+  });
+
+  it("hides the binding block when the parent passes no selection handler", () => {
+    renderBankItem({}, { onAccountSelectionChange: undefined });
+    expect(
+      screen.queryByLabelText("EveryDay Checking - 7077096985"),
+    ).toBeNull();
   });
 });

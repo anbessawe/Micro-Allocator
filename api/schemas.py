@@ -2041,6 +2041,15 @@ class DocumentPreview(BaseModel):
     account_matches: List[Optional[AccountResponse]] = []
 
 
+class CommittedAccountLabel(BaseModel):
+    """One account label the commit bound or auto-created (confirmation panel)."""
+
+    #: The statement's effective account label, verbatim.
+    label: str
+    #: The accounts row the label's rows are now bound to.
+    account: AccountResponse
+
+
 class DocumentCommitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -2092,6 +2101,10 @@ class DocumentCommitResult(BaseModel):
     #: Every import batch created by this commit (one per effective account
     #: label; empty for non-bank commits and for all-duplicate commits).
     batch_ids: List[int] = []
+    #: Confirmation-panel rows (bank statements only): one per account label
+    #: whose rows are bound — either to a user-selected/pre-matched account
+    #: or to an account the commit auto-created. Empty when nothing bound.
+    bound_accounts: List[CommittedAccountLabel] = []
     warnings: List[str]
 
 

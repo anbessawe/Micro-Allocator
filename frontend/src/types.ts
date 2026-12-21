@@ -908,6 +908,14 @@ export interface DocumentPreview {
   account_matches?: (Account | null)[];
 }
 
+/** One account label the commit bound or auto-created (confirmation panel). */
+export interface CommittedAccountLabel {
+  /** The statement's effective account label, verbatim. */
+  label: string;
+  /** The accounts row the label's rows are now bound to. */
+  account: Account;
+}
+
 export interface DocumentCommitResult {
   status: "committed";
   document_id: number | null;
@@ -919,6 +927,10 @@ export interface DocumentCommitResult {
    * label on a combined multi-account statement; empty for non-bank
    * commits and all-duplicate commits. */
   batch_ids: number[];
+  /** Confirmation-panel rows (bank statements only): one per account label
+   * whose rows are bound — either to a user-selected/pre-matched account or
+   * to an account the commit auto-created. Empty when nothing bound. */
+  bound_accounts?: CommittedAccountLabel[];
   warnings: string[];
 }
 

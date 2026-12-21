@@ -1,4 +1,12 @@
-import { Eye, EyeOff, RefreshCw, Trash2, TriangleAlert, Upload } from "lucide-react";
+import {
+  Eye,
+  EyeOff,
+  RefreshCw,
+  Trash2,
+  TriangleAlert,
+  Upload,
+  UserPlus,
+} from "lucide-react";
 import type { ColDef, ICellRendererParams } from "ag-grid-community";
 
 import { EmptyState, LoadingState } from "@/components/common/States";
@@ -69,6 +77,80 @@ function commitReference(result: DocumentCommitResult): string {
   }
   if (parts.length === 0) return "";
   return ` (${parts.join(" · ")})`;
+}
+
+/**
+ * The post-commit confirmation panel (user decision, 2026-12-21): what the
+ * commit just did — the imported/skipped counts, every account label the
+ * commit bound (with the account it bound to, flagged when the commit
+ * auto-created it), and the batch/document references. Non-bank kinds keep
+ * the plain one-line summary.
+ */
+function CommitConfirmation({
+  itemKey,
+  kind,
+  result,
+}: {
+  itemKey: string;
+  kind: DocumentKind;
+  result: DocumentCommitResult;
+}) {
+  const bound = result.bound_accounts ?? [];
+  if (kind !== "bank_statement" || bound.length === 0) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        {describeCommit(kind, result)}
+        {commitReference(result)}
+      </p>
+    );
+  }
+  const autoCreated = result.warnings.filter((warning) =>
+    warning.startsWith("Auto-created account "),
+  );
+  return (
+    <div
+      className="space-y-2 rounded-lg border bg-muted/30 p-3"
+      data-testid={`commit-confirmation-${itemKey}`}
+    >
+      <p className="text-sm font-medium">
+        {describeCommit(kind, result)}
+        {commitReference(result)}
+      </p>
+      <p className="text-xs text-muted-foreground">
+        Account binding confirmed — these statement accounts are now linked to
+        their transactions:
+      </p>
+      <ul className="space-y-1">
+        {bound.map((entry) => (
+          <li
+            key={entry.label}
+            className="flex flex-wrap items-center gap-2 text-sm"
+          >
+            <span className="text-muted-foreground">{entry.label}</span>
+            <span aria-hidden>→</span>
+            <span className="font-medium">
+              {accountDisplayName(entry.account)}
+              {entry.account.account_number !== ""
+                ? ` (${entry.account.account_number})`
+                : ""}
+            </span>
+            {autoCreated.some((warning) => warning.includes(`'${entry.label}'`)) && (
+              <Badge variant="secondary">
+                <UserPlus className="size-3" />
+                Auto-created
+              </Badge>
+            )}
+          </li>
+        ))}
+      </ul>
+      {autoCreated.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          Auto-created accounts were parsed from the statement labels —
+          review and rename them any time in Banking settings.
+        </p>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -507,10 +589,11 @@ export function DocumentImportItem({
         )}
 
         {item.commitResult !== null && (
-          <p className="text-sm text-muted-foreground">
-            {describeCommit(preview.kind, item.commitResult)}
-            {commitReference(item.commitResult)}
-          </p>
+          <CommitConfirmation
+            itemKey={item.key}
+            kind={preview.kind}
+            result={item.commitResult}
+          />
         )}
 
         <div className="flex flex-wrap items-center gap-2">
