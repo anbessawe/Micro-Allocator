@@ -10,12 +10,13 @@ from datetime import date, datetime, time, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
 from api.models import (
     FinancialCategory,
+    MerchantRule,
     RecurringEntry,
     Transaction,
 )
@@ -36,6 +37,11 @@ RECURRING_SUGGESTION_DEFAULT_MONTHS = 6
 RECURRING_SUGGESTION_DEFAULT_MIN_OCCURRENCES = 3
 #: Hard cap on returned suggestions, most frequent patterns first.
 RECURRING_SUGGESTION_MAX_SUGGESTIONS = 20
+
+#: Catch-all category the delete-with-replacement flow moves rows into when
+#: no explicit replacement is given (permanently seeded in ``api/seed.py``;
+#: recreated on demand if it was itself deleted).
+UNCATEGORIZED_NAME = "Uncategorized"
 
 
 class CategoryConflictError(ValueError):
@@ -113,6 +119,97 @@ def list_categories(db: Session) -> List[FinancialCategory]:
             )
         ).all()
     )
+
+
+def count_category_usages(db: Session) -> Dict[str, int]:
+    """Exact-name row counts summed across transactions, rules and schedules.
+
+    Categories are exact-name strings everywhere (no trimming or
+    whitespace-collapsing), so the three tables' ``category`` columns are
+    counted as-is and summed per name.
+    """
+    counts: Dict[str, int] = {}
+    for model in (Transaction, MerchantRule, RecurringEntry):
+        column = model.category
+        for name, count in db.execute(
+            select(column, func.count(column)).group_by(column)
+        ).all():
+            counts[str(name)] = counts.get(str(name), 0) + int(count)
+    return counts
+
+
+def category_usage_counts(db: Session) -> List[Dict[str, Any]]:
+    """``list_categories`` ordering plus a per-category ``usage_count``.
+
+    Each entry is ``{"category": FinancialCategory, "usage_count": int}``;
+    names with no rows anywhere report 0.
+    """
+    usages = count_category_usages(db)
+    return [
+        {"category": category, "usage_count": usages.get(category.name, 0)}
+        for category in list_categories(db)
+    ]
+
+
+def delete_category(
+    db: Session, category_id: int, replacement: Optional[str] = None
+) -> Tuple[bool, int, str]:
+    """Delete a category, moving its rows to the replacement target.
+
+    Returns ``(deleted, moved, replacement_name)`` — ``deleted`` is false
+    for an unknown id. The target name is the trimmed replacement or
+    :data:`UNCATEGORIZED_NAME`; when no category has that exact name one is
+    created inheriting the DELETED category's ``is_income`` (so the moved
+    rows stay sign-compatible) and flushed inside the transaction. A
+    replacement that is the deleted category itself, or a different
+    existing category under the trimmed/collapsed/lowercased equality, is a
+    ``ValueError`` (the router maps it to 400). Rows on
+    ``Transaction``/``MerchantRule``/``RecurringEntry`` whose ``category``
+    equals the deleted name EXACTLY are re-pointed at the target.
+    """
+    category = db.get(FinancialCategory, category_id)
+    if category is None:
+        return (False, 0, "")
+
+    replacement_name = (
+        _collapse_whitespace(replacement) if replacement else UNCATEGORIZED_NAME
+    )
+
+    replacement_category: Optional[FinancialCategory] = db.scalars(
+        select(FinancialCategory).where(
+            FinancialCategory.name == replacement_name
+        )
+    ).first()
+    if replacement_category is None:
+        replacement_category = FinancialCategory(
+            name=replacement_name,
+            description="Rows that haven't been categorized yet",
+            is_income=category.is_income,
+        )
+        db.add(replacement_category)
+        # Flush so the target name exists before rows move onto it (an
+        # uncommitted rollback discards it when the checks below fail).
+        db.flush()
+    if replacement_category.id == category.id:
+        raise ValueError("Replacement category must not be the category being deleted")
+    if _category_name_key(replacement_name) == _category_name_key(category.name):
+        # A different category under the trimmed/collapsed/lowercased
+        # equality — e.g. "food & DINING" against the deleted "Food & Dining".
+        raise ValueError(
+            f"Another category named '{replacement_name}' already exists"
+        )
+
+    target = replacement_name
+    moved = 0
+    for model in (Transaction, MerchantRule, RecurringEntry):
+        rows = list(db.scalars(select(model).where(model.category == category.name)))
+        for row in rows:
+            row.category = target
+            moved += 1
+
+    db.delete(category)
+    db.commit()
+    return (True, moved, target)
 
 
 def _category_exists(db: Session, name: str) -> bool:

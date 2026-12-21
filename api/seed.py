@@ -40,6 +40,9 @@ DEFAULT_CATEGORIES = [
     ("Debt Payments", "Credit cards, loans", False),
     ("Taxes", "Federal, state, local taxes", False),
     ("Other Expenses", "Other expenses not categorized", False),
+    # Permanently seeded catch-all: the delete-with-replacement flow moves
+    # rows here when no explicit replacement is chosen (idempotent).
+    ("Uncategorized", "Rows that haven't been categorized yet", False),
 ]
 
 

@@ -12,6 +12,7 @@ from api.auth import require_user
 from api.database import get_db
 from api.schemas import (
     CategoryCreate,
+    CategoryDeleteRequest,
     CategoryResponse,
     MonthlyReportResponse,
     RecurringEntryCreate,
@@ -28,11 +29,27 @@ from api.services import tracker as tracker_service
 router = APIRouter(prefix="/api/tracker", tags=["tracker"])
 
 
+def _category_response(category: object, usage_count: int) -> CategoryResponse:
+    """Validate a category model into its response with usage attached.
+
+    ``CategoryResponse`` uses ``from_attributes=True``; the
+    ``usage_count`` is not a model attribute, so it is set on the validated
+    response before serialization.
+    """
+    response = CategoryResponse.model_validate(category)
+    response.usage_count = usage_count
+    return response
+
+
 @router.get("/categories", response_model=List[CategoryResponse])
 def get_categories(
     db: Session = Depends(get_db), _user: str = Depends(require_user)
 ) -> List[CategoryResponse]:
-    return tracker_service.list_categories(db)
+    entries = tracker_service.category_usage_counts(db)
+    return [
+        _category_response(entry["category"], entry["usage_count"])
+        for entry in entries
+    ]
 
 
 @router.post(
@@ -61,6 +78,36 @@ def create_category(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
     return CategoryResponse.model_validate(category)
+
+
+@router.delete("/categories/{category_id}")
+def delete_category(
+    category_id: int,
+    payload: Optional[CategoryDeleteRequest] = None,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> dict:
+    """Delete a category, moving its rows to the replacement target.
+
+    A missing body (or a null one) means no replacement — the rows move to
+    "Uncategorized". 404 for an unknown id; 400 when the replacement
+    collides with the deleted category itself or with another existing
+    category.
+    """
+    replacement = payload.replacement if payload is not None else None
+    try:
+        deleted, moved, replacement_name = tracker_service.delete_category(
+            db, category_id, replacement
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    if not deleted:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Category not found"
+        )
+    return {"deleted": True, "moved": moved, "replacement": replacement_name}
 
 
 @router.get("/transactions", response_model=List[TransactionResponse])

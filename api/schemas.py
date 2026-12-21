@@ -206,6 +206,9 @@ class CategoryResponse(BaseModel):
     description: str
     is_income: bool
     parent_category: Optional[str] = None
+    #: Exact-name row count across transactions, merchant rules and
+    #: recurring entries (attached by the router; 0 for a bare model).
+    usage_count: int = 0
 
 
 class CategoryCreate(BaseModel):
@@ -219,6 +222,22 @@ class CategoryCreate(BaseModel):
     @classmethod
     def _strip_text(cls, value: str) -> str:
         return value.strip()
+
+
+class CategoryDeleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    #: Target category name for the deleted category's rows; ``None`` (or a
+    #: blank string) means "move them to Uncategorized".
+    replacement: Optional[str] = None
+
+    @field_validator("replacement")
+    @classmethod
+    def _strip_replacement(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped if stripped else None
 
 
 class TransactionCreate(BaseModel):

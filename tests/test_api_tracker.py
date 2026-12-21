@@ -596,3 +596,314 @@ def test_create_category_accepts_a_payment_and_an_income(client: TestClient) -> 
     )
     assert income.status_code == 201, income.text
     assert income.json()["is_income"] is True
+
+# ---------------------------------------------------------------------------
+# Category delete with a replacement (§12.2 rules tab — usage counts + delete)
+# ---------------------------------------------------------------------------
+
+
+CATEGORIES_URL = "/api/tracker/categories"
+
+
+def _add_rule(client: TestClient, *, pattern: str, category: str) -> None:
+    response = client.post(
+        "/api/imports/rules", json={"pattern": pattern, "category": category}
+    )
+    assert response.status_code == 201, response.text
+
+
+def _category_row(client: TestClient, name: str) -> dict | None:
+    listed = client.get(CATEGORIES_URL).json()
+    for row in listed:
+        if row["name"] == name:
+            return row
+    return None
+
+
+def _category_id(client: TestClient, name: str) -> int:
+    row = _category_row(client, name)
+    assert row is not None, f"{name} is not listed"
+    return int(row["id"])
+
+
+def test_categories_list_seeds_uncategorized_with_zero_usage(
+    client: TestClient,
+) -> None:
+    _login(client)
+    row = _category_row(client, "Uncategorized")
+    assert row is not None
+    assert row["is_income"] is False
+    assert row["usage_count"] == 0
+    # Every seeded category carries the usage_count field.
+    listed = client.get(CATEGORIES_URL).json()
+    assert all("usage_count" in item for item in listed)
+
+
+def test_usage_count_sums_transactions_rules_and_recurring(
+    client: TestClient,
+) -> None:
+    _login(client)
+    _add_transaction(
+        client,
+        when=_anchor(0),
+        description="Groceries",
+        amount="-40.00",
+        category="Food & Dining",
+    )
+    _add_transaction(
+        client,
+        when=_anchor(1),
+        description="Restaurant",
+        amount="-65.50",
+        category="Food & Dining",
+    )
+    _add_rule(client, pattern="trader joe's", category="Food & Dining")
+    _add_recurring(
+        client,
+        kind="payment",
+        description="Meal kit",
+        category="Food & Dining",
+        amount="120.00",
+        start_date=_anchor(0),
+    )
+    row = _category_row(client, "Food & Dining")
+    assert row is not None
+    assert row["usage_count"] == 4
+    # Untouched seeded categories report zero.
+    housing = _category_row(client, "Housing")
+    assert housing is not None
+    assert housing["usage_count"] == 0
+
+
+def test_delete_category_unknown_id_is_not_found(client: TestClient) -> None:
+    _login(client)
+    response = client.request("DELETE", f"{CATEGORIES_URL}/99999")
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"] == "Category not found"
+
+
+def test_delete_category_with_explicit_replacement_moves_rows(
+    client: TestClient,
+) -> None:
+    _login(client)
+    _add_transaction(
+        client,
+        when=_anchor(0),
+        description="Card payment",
+        amount="-200.00",
+        category="Debt Payments",
+    )
+    _add_transaction(
+        client,
+        when=_anchor(1),
+        description="Loan payment",
+        amount="-350.25",
+        category="Debt Payments",
+    )
+    _add_rule(client, pattern="discover", category="Debt Payments")
+    _add_recurring(
+        client,
+        kind="payment",
+        description="Auto loan",
+        category="Debt Payments",
+        amount="410.00",
+        start_date=_anchor(0),
+    )
+    # Move the rows to an explicitly named, DIFFERENT category.
+    category_id = _category_id(client, "Debt Payments")
+    response = client.request(
+        "DELETE",
+        f"{CATEGORIES_URL}/{category_id}",
+        json={"replacement": "Housing"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body == {"deleted": True, "moved": 4, "replacement": "Housing"}
+
+    # The category is gone and its rows carry the replacement name.
+    transactions = client.get("/api/tracker/transactions").json()
+    assert len(transactions) == 2
+    assert all(row["category"] == "Housing" for row in transactions)
+    rules = client.get("/api/imports/rules").json()
+    assert [row["category"] for row in rules] == ["Housing"]
+    recurring = client.get("/api/tracker/recurring").json()
+    assert [row["category"] for row in recurring] == ["Housing"]
+
+    # Deleting the same id again 404s; the replacement category remains.
+    again = client.request("DELETE", f"{CATEGORIES_URL}/{category_id}")
+    assert again.status_code == 404
+    row = _category_row(client, "Housing")
+    assert row is not None
+    assert row["usage_count"] == 4
+
+
+def test_delete_category_without_replacement_moves_to_uncategorized(
+    client: TestClient,
+) -> None:
+    _login(client)
+    _add_transaction(
+        client,
+        when=_anchor(0),
+        description="Groceries",
+        amount="-40.00",
+        category="Food & Dining",
+    )
+    _add_recurring(
+        client,
+        kind="payment",
+        description="Meal kit",
+        category="Food & Dining",
+        amount="120.00",
+        start_date=_anchor(0),
+    )
+    category_id = _category_id(client, "Food & Dining")
+    response = client.request("DELETE", f"{CATEGORIES_URL}/{category_id}")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["deleted"] is True
+    assert body["moved"] == 2
+    assert body["replacement"] == "Uncategorized"
+
+    assert _category_row(client, "Food & Dining") is None
+    uncategorized = _category_row(client, "Uncategorized")
+    assert uncategorized is not None
+    assert uncategorized["usage_count"] == 2
+    transactions = client.get("/api/tracker/transactions").json()
+    assert [row["category"] for row in transactions] == ["Uncategorized"]
+    recurring = client.get("/api/tracker/recurring").json()
+    assert [row["category"] for row in recurring] == ["Uncategorized"]
+
+
+def test_delete_category_with_zero_rows(client: TestClient) -> None:
+    _login(client)
+    category_id = _category_id(client, "Taxes")
+    response = client.request("DELETE", f"{CATEGORIES_URL}/{category_id}")
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "deleted": True,
+        "moved": 0,
+        "replacement": "Uncategorized",
+    }
+    assert _category_row(client, "Taxes") is None
+
+
+def test_delete_category_recreates_uncategorized_when_deleted_first(
+    client: TestClient,
+) -> None:
+    _login(client)
+    # Delete the seeded "Uncategorized" first — no replacement means moving
+    # a category's rows to itself, which the service rejects.
+    uncategorized_id = _category_id(client, "Uncategorized")
+    first = client.request(
+        "DELETE", f"{CATEGORIES_URL}/{uncategorized_id}", json={"replacement": "Housing"}
+    )
+    assert first.status_code == 200, first.text
+    assert _category_row(client, "Uncategorized") is None
+
+    _add_transaction(
+        client,
+        when=_anchor(0),
+        description="Groceries",
+        amount="-40.00",
+        category="Food & Dining",
+    )
+    category_id = _category_id(client, "Food & Dining")
+    response = client.request("DELETE", f"{CATEGORIES_URL}/{category_id}")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["moved"] == 1
+    assert body["replacement"] == "Uncategorized"
+
+    recreated = _category_row(client, "Uncategorized")
+    assert recreated is not None
+    assert recreated["is_income"] is False
+    assert recreated["usage_count"] == 1
+
+
+def test_delete_income_category_creates_sign_compatible_uncategorized(
+    client: TestClient,
+) -> None:
+    _login(client)
+    # "Salary" is seeded; remove the seeded catch-all first (no replacement
+    # would move its rows to itself) so the new one must inherit the sign.
+    uncategorized_id = _category_id(client, "Uncategorized")
+    first = client.request(
+        "DELETE", f"{CATEGORIES_URL}/{uncategorized_id}", json={"replacement": "Housing"}
+    )
+    assert first.status_code == 200, first.text
+
+    _add_transaction(
+        client,
+        when=_anchor(0),
+        description="Paycheck",
+        amount="4500.00",
+        category="Salary",
+    )
+    salary_id = _category_id(client, "Salary")
+    response = client.request("DELETE", f"{CATEGORIES_URL}/{salary_id}")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["moved"] == 1
+    assert body["replacement"] == "Uncategorized"
+
+    recreated = _category_row(client, "Uncategorized")
+    assert recreated is not None
+    assert recreated["is_income"] is True
+    assert recreated["usage_count"] == 1
+    transactions = client.get("/api/tracker/transactions").json()
+    assert [row["amount"] for row in transactions] == ["4500.00"]
+    assert [row["category"] for row in transactions] == ["Uncategorized"]
+
+
+def test_delete_category_replacement_is_itself(client: TestClient) -> None:
+    _login(client)
+    category_id = _category_id(client, "Housing")
+    response = client.request(
+        "DELETE", f"{CATEGORIES_URL}/{category_id}", json={"replacement": "Housing"}
+    )
+    assert response.status_code == 400, response.text
+    assert "must not be the category being deleted" in response.json()["detail"]
+    assert _category_row(client, "Housing") is not None
+
+
+def test_delete_category_replacement_collides_with_another(
+    client: TestClient,
+) -> None:
+    _login(client)
+    category_id = _category_id(client, "Food & Dining")
+    # The trimmed/collapsed/lowercased duplicate rule maps to 400.
+    response = client.request(
+        "DELETE",
+        f"{CATEGORIES_URL}/{category_id}",
+        json={"replacement": "  food    &  DINING "},
+    )
+    assert response.status_code == 400, response.text
+    assert "already exists" in response.json()["detail"]
+    # Nothing was deleted by the rejected attempt.
+    assert _category_row(client, "Food & Dining") is not None
+
+
+def test_delete_category_requires_auth(client: TestClient) -> None:
+    response = client.request("DELETE", f"{CATEGORIES_URL}/1")
+    assert response.status_code == 401
+
+
+def test_delete_category_blank_replacement_is_treated_as_absent(
+    client: TestClient,
+) -> None:
+    _login(client)
+    _add_transaction(
+        client,
+        when=_anchor(0),
+        description="Groceries",
+        amount="-40.00",
+        category="Food & Dining",
+    )
+    category_id = _category_id(client, "Food & Dining")
+    response = client.request(
+        "DELETE", f"{CATEGORIES_URL}/{category_id}", json={"replacement": "   "}
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["moved"] == 1
+    assert body["replacement"] == "Uncategorized"
