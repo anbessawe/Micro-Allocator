@@ -1,0 +1,180 @@
+# Codebase map — micro-allocator
+
+> **Why this file exists:** a durable, low-token orientation map so agent
+> sessions stop re-reading the whole tree to find things. Read this FIRST,
+> then open only the files you need. Update it whenever a folder's purpose,
+> a major symbol's location, or the test/deploy commands change.
+>
+> **Companion docs:**
+> - `AGENTS.md` — hard rules (Decimal-only money, core air-gap, VETO fail-safe, paper/live isolation)
+> - `.opencode/rules/` — the same rules in per-topic slices (ai-airgap, financial-ledger)
+> - `architecturalnotes.md` — the rehaul: §0 decision log (D1–D14), §5 target architecture, §8 slice plan, §12 implementation record. **The single source of truth for *why* the code is shaped this way.**
+> - `note.md` — backlog (§11) and slice detail
+> - `specs/*.md` — one spec per shipped feature (imports hub, documents extraction, mortgage planner, …)
+
+Last verified: 2026-12-21 (at `main` ≈ `137ed46`).
+
+---
+
+## 1. Mental model (one paragraph)
+
+Deterministic personal-finance app: **FastAPI + SQLAlchemy + PostgreSQL**
+(`api/`) serving a **React + Vite + Tailwind/shadcn-style UI** (`frontend/`),
+plus a legacy **pure-Python CLI/engine** (`core/` + `runner.py`, `ai/`,
+`scanners/`, `engines/`, `ops/`) that the web app does not depend on. Money is
+`decimal.Decimal` (ROUND_HALF_UP) stored as TEXT everywhere in the ledger. The
+`accounts` backbone (S1) binds every imported transaction to a bank/card/loan
+account; imports are the single upload entry point (§12.2). The LLM (omlx on
+m4-max) only runs lazily inside `api/services/documents.py` extraction — the
+deterministic side never calls it.
+
+---
+
+## 2. Top-level folder map
+
+| Folder | What it is | Read when |
+|---|---|---|
+| `api/` | The FastAPI service: routers, services, schemas, models, auth, config | Any backend work. See §3. |
+| `frontend/` | React SPA (Vite). `src/components`, `src/lib`, `src/pages`, `src/types.ts` | Any UI work. See §4. |
+| `core/` | Deterministic ledger engine (broker/ledger/db). **Air-gapped**: must never import `ai`, `ollama`, `httpx`, `requests`, `edgar` (AST test enforces). | CLI/ledger-engine work only. |
+| `ai/` | Lazy LLM helpers (`extract.py`, `gate.py`) used by the document pipeline | Extraction tuning. |
+| `engines/` | `allocation.py`, `sec_radar.py` — strategy-side engines | Backlog strategy features. |
+| `scanners/` | `watchlist.py` — the watchlist scanner | Scanner work. |
+| `ops/` | `config.py`, `notify.py`, `scorecard.py`, `security.py` — runner-side ops | CLI/ops work. |
+| `alembic/` | DB migrations (`alembic/versions/`) | Schema changes (additive-only policy). |
+| `tests/` | **All** pytest (backend + golden fixtures + AST air-gap test) | Every backend change. See §5. |
+| `specs/` | Per-feature design docs (imports hub, documents extraction, mortgage planner/spec, …) | Before extending a shipped feature. |
+| `fixtures/`, `exports/`, `data/` | Test fixtures, export dumps, SQLite/DB files (`data/paper_ledger.db`, `data/live_ledger.db`) | Rarely. |
+| `runner.py` | CLI entry for the core engine | CLI work. |
+| `docker-compose.prod.yml`, `Dockerfile` | Prod stack (postgres + api + caddy?) | Deploy. See §6. |
+
+---
+
+## 3. `api/` — backend layout
+
+### 3.1 Files
+
+| File | Role |
+|---|---|
+| `main.py` | FastAPI app + router mounting |
+| `models.py` | SQLAlchemy models (money = TEXT): `Account`, `Transaction`, `Transfer`, `ImportBatch`, `RecurringEntry` (table `recurring_entries`), `DocumentImport`, `MortgageStatement`, `TaxDocument`, `LedgerEntry`, `KVState`, `MerchantRule`, `FinancialCategory` |
+| `schemas.py` | ALL pydantic request/response schemas (~2,700 lines). Money arrives as decimal strings (`_strict_decimal` rejects floats). Key anchors below. |
+| `database.py` | Engine/session, `money()`, `parse_decimal()` helpers |
+| `auth.py` | `require_user` dependency (session/password) |
+| `config.py` | Settings (env; `LLM_API_KEY`, `LLM_HOST`, `ALPACA_PAPER`…) |
+| `migrations.py`, `seed.py` | Startup migration runner + seed data |
+
+### 3.2 Routers (`api/routers/`)
+
+| Router | Prefix | Notes |
+|---|---|---|
+| `accounts.py` | `/api/accounts` | CRUD + `/bind`, `/activity/{id}`, `/transfers`, `/reconciliation`, `/forecast` |
+| `documents.py` | `/api/documents` | `/preview`, `/commit`, `/tax-documents`, `/mortgage-statements`, `/mortgage-statements/{id}/schedule-suggestion`, `/payments/mortgage-planner`, DELETE |
+| `imports.py` | `/api/imports` | CSV `/preview`, `/commit`, batch history, merchant rules |
+| `incomes.py`, `sections.py`, `tracker.py`, `scenarios.py`, `dashboard.py` | various | Incomes waterfall/sources/allocations, section targets, recurring entries & tracker, scenarios, dashboard |
+
+### 3.3 Services (`api/services/`) — business logic
+
+| Service | Responsibility | Key symbols |
+|---|---|---|
+| `documents.py` | Document pipeline (PDF/text → LLM extract → validate → commit) | `preview_document`, `commit_document`, `_commit_bank`, `_bank_account_groups` (first-appearance label order), `_resolve_group_account_ids` (account_ids 1:1 alignment, degrades to unbound), `_match_account_labels` (D11 number matching), `suggest_account_label`, `mortgage_schedule_suggestion`, `mortgage_payoff_plan` |
+| `imports.py` | CSV preview/commit/dedupe/merchant rules | `preview_import`, `commit_import`, `_plan_transfer_pairs`, `pair_legs` (cross-group transfer pairing, sign-based), `import_hash` |
+| `accounts.py` | Account CRUD + binding | `create_account` (409 on normalized dup), `normalize_account_number` (digits-only, D11), `find_account`, `bind_transactions`, `account_activity`, `transfers_ledger`, `delete_account` (unbinds, keeps Transfer rows) |
+| `banking.py` | Balance forecasts (S5) | `banking_balance_forecast` |
+| `reconciliation.py` | Deposits/transfers/loans reconciliation (S3) | `reconciliation_report` |
+| `incomes.py` | Sources, allocations, waterfall (S4) | |
+| `ledger.py`, `tax.py`, `tracker.py`, `sections.py`, `scenarios.py`, `alerts.py` | Ledger/tax/recurring/sections/scenarios/alerts | |
+
+### 3.4 Schema anchors (`api/schemas.py`)
+
+| Schema | Line ≈ | Purpose |
+|---|---|---|
+| `AccountCreate` / `AccountUpdate` / `AccountResponse` | 2240/2265/2311 | accounts backbone; `ACCOUNT_KINDS` at 2229 |
+| `AccountMatch` / `AccountBindRequest` / `AccountBindResult` | 2336/2349/2358 | import-path account resolution + bind |
+| `DocumentPreview` (`.account_labels`, `.account_matches`) | 2020 | bank-statement binding preview |
+| `DocumentCommitRequest` (`.account_ids`) / `DocumentCommitResult` | 2044/2081 | commit contract: ids align with `_bank_account_groups` order |
+| `MortgageSuggestionResponse` | 2142 | shape == `RecurringEntryCreate`; POST straight to `/api/tracker/recurring` |
+| `RecurringEntryCreate` | 625 | schedule create payload |
+| `IncomeWaterfallResponse` etc. (S4) | 2503+ | incomes rehaul |
+| `BankingForecastResponse` (S5) | 2647+ | forecast curves |
+
+---
+
+## 4. `frontend/src/` — UI layout
+
+### 4.1 Structure
+
+| Path | Role |
+|---|---|
+| `types.ts` | ALL API types. S1 block starts ≈ line 1015 (`Account`, `AccountKind`, activity, transfers, reconciliation, forecast) |
+| `lib/api.ts` | `api.get/post/put/delete` + auth; the only HTTP layer |
+| `lib/hooks.ts` | `useAsyncData` (the data-fetch pattern everywhere) |
+| `lib/accounts.ts` | **Pure helpers, already unit-tested**: `bankCommitAccountIds` (label→ids for commit), `defaultBankSelections` (preview→selections), `groupAccountsByKind`, `accountDisplayName` |
+| `lib/importQueue.ts` | Queue item types: `DocumentQueueItem.accountSelections` (99), `CsvQueueItem.accountId` (115), `planScan`, `itemKey` |
+| `lib/documents.ts` | `bankRows`, `describeCommit` (297), `mortgageScheduleSeed` (317), `commitFieldsFor`, `editableFieldsFor` |
+| `lib/format.ts` | `safeErrorMessage`, `formatDateTime`, money formatters |
+| `lib/` (others) | `banking.ts`, `budget.ts`, `cashflow.ts`, `incomes.ts`, `mortgage.ts`, `recurring.ts`, `scenarios.ts`, `tax.ts`, `alerts.ts`, `baselines.ts`, `deflate.ts` — each with a co-located `.test.ts` |
+| `components/ui/` | shadcn-style primitives (Button, Card, Select, Alert, Input, Label, Badge…). **No Dialog/Modal primitive exists** — popups are inline panels or sonner toasts |
+| `components/imports/` | `ImportsInbox.tsx` (queue owner, ~980 lines) + `DocumentImportItem.tsx`, `CsvImportItem.tsx` (+ tests) |
+| `components/banking/`, `mortgage/`, `incomes/`, `recurring/`, `section/`, `scenarios/`, `alerts/`, `charts/`, `grid/`, `forms/`, `layout/`, `common/` | Per-section cards; `MortgageSummaryCard.tsx` shows the schedule-seed POST pattern (74–92) |
+| `pages/` | `BankingPage.tsx`, `ImportsPage.tsx`, `IncomesPage.tsx` + per-page tab dirs |
+
+### 4.2 The import flow (most-edited path — know this cold)
+
+1. `ImportsInbox` queues files (`planScan`), runs sequential document previews (`previewDocument` → `POST /api/documents/preview`).
+2. `DocumentImportItem` renders review UI; **bind-Selects exist at 379–446 but render only when the parent passes `accounts` + `onAccountSelectionChange`**.
+3. `commitDocument`/`commitDocumentClean` post `POST /api/documents/commit` — currently **without** `account_ids`; backend contract ready (`DocumentCommitRequest.account_ids`).
+4. Backend `_commit_bank` binds per label group via `_resolve_group_account_ids`; result carries `batch_ids` + warnings.
+5. CSV path is fully wired (`CsvImportItem` → `accountId` → `commit_import`).
+
+---
+
+## 5. Tests & verification commands
+
+| Suite | Command | Baseline |
+|---|---|---|
+| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **329 green** (at `869d6ef`) |
+| Backend (venv alt) | `PY=…/ma-venv/bin/python; $PY -m pytest` | same |
+| Frontend | `cd frontend && npm run test` (vitest) | **405 green** |
+| Frontend build/typecheck | `cd frontend && npm run build` | must pass |
+| Golden fixtures | `tests/test_golden_fixtures.py` — pins the full prod-shaped statement commits incl. `account_ids` alignment/dup/short-list degradation |
+
+Backend test files: `test_api_accounts.py`, `test_api_documents.py`,
+`test_api_imports.py`, `test_api_incomes.py`, `test_api_sections.py`,
+`test_api_tracker.py`, `test_api_tax.py`, `test_api_scenarios.py`,
+`test_golden_fixtures.py`, + conftest/support. Frontend tests are
+co-located `*.test.ts(x)` next to sources.
+
+---
+
+## 6. Prod / deploy
+
+- Remote: `ssh meeks@100.70.66.15 'wsl -d Ubuntu -- bash -lc "…"'` (Tailscale host `100.70.66.15`, repo at `~/micro-allocator`).
+- Deploy: `git pull` + `docker compose -f docker-compose.prod.yml up -d --build`.
+- URL: https://money.cascadeplanner.com · DB via `docker-compose.prod.yml exec -T postgres psql`.
+- Prod DB notes (2026-12-21): 455 transactions (2025-01-01 → 2026-01-22), **all unbound**, 0 accounts, 0 recurring entries, 7 import batches. Reports gated on accounts > 0 look empty until accounts exist.
+- LLM: omlx on m4-max (Tailscale `100.92.57.68:11434`, model `Qwen4-35B-A3B-Uncensored-oQ4e-mtp`, key via `LLM_API_KEY`). Ollama fallbacks are legacy.
+
+---
+
+## 7. Current state / open threads (as of this commit)
+
+- **Shipped:** S1–S5 + pair_legs fix + mortgage-sniff + docs; CI green.
+- **In flight:** import auto-create slice — silent account auto-create at
+  commit for unmatched statement labels + post-commit confirmation panel
+  (wire `accounts`/`onAccountSelectionChange`/`account_ids` into
+  `DocumentImportItem` + `ImportsInbox`; use `bankCommitAccountIds` /
+  `defaultBankSelections`).
+- **Queued:** router `ValueError→400` boilerplate collapse; incomes/forecast
+  latest-tx anchoring fix (offered, unapproved); BankingSettings bind-batch card.
+- **Blocked on user:** S6 (W-2 template + investment statements, D7/D12).
+
+---
+
+## 8. Maintenance rules for this file
+
+1. When a folder's purpose changes → edit §2.
+2. When a new service/router/schema block ships → add a row (§3) — one line, keep it terse.
+3. When a lib helper or component becomes load-bearing → §4.
+4. When the test baseline changes → §5.
+5. Never paste code here; this file is a map, not a narrative (narrative lives in `architecturalnotes.md` §12).
