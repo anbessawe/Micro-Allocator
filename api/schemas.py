@@ -1968,7 +1968,12 @@ class DocumentCommitResult(BaseModel):
     imported: int = 0
     skipped_duplicates: int = 0
     #: Import batch grouping the bank rows (null for non-bank commits).
+    #: A combined multi-account statement commits one batch per account —
+    #: this is the first batch id, kept for backward compatibility.
     batch_id: Optional[int] = None
+    #: Every import batch created by this commit (one per effective account
+    #: label; empty for non-bank commits and for all-duplicate commits).
+    batch_ids: List[int] = []
     warnings: List[str]
 
 

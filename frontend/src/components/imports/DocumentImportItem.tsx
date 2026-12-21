@@ -41,7 +41,31 @@ import type { BankRow } from "@/lib/documents";
 import { formatPercent } from "@/lib/format";
 import type { DocumentQueueItem } from "@/lib/importQueue";
 import { queueStatusLabel } from "@/lib/importQueue";
-import type { DocumentKind } from "@/types";
+import type { DocumentCommitResult, DocumentKind } from "@/types";
+
+/**
+ * "(document #7 · batch #3)" / "(batches #3, #4)" reference for the
+ * committed summary. A combined multi-account bank statement commits one
+ * import batch per account (and has no document row — `document_id` is
+ * null), so the batches show on their own. Empty when there is neither.
+ */
+function commitReference(result: DocumentCommitResult): string {
+  const batchIds =
+    result.batch_ids.length > 0
+      ? result.batch_ids
+      : result.batch_id !== null
+        ? [result.batch_id]
+        : [];
+  const parts: string[] = [];
+  if (result.document_id !== null) parts.push(`document #${result.document_id}`);
+  if (batchIds.length === 1) {
+    parts.push(`batch #${batchIds[0]}`);
+  } else if (batchIds.length > 1) {
+    parts.push(`batches #${batchIds.join(", #")}`);
+  }
+  if (parts.length === 0) return "";
+  return ` (${parts.join(" · ")})`;
+}
 
 /**
  * §11.5b: mask a TIN/EIN with a reveal toggle. Display-only — the stored
@@ -96,6 +120,12 @@ function makeBankPreviewColumnDefs(): ColDef<BankRow>[] {
   return [
     { field: "date", headerName: "Date", maxWidth: 130, valueFormatter: dateFormatter },
     { field: "description", headerName: "Description", minWidth: 180, valueFormatter: textFormatter },
+    {
+      field: "account",
+      headerName: "Account",
+      minWidth: 140,
+      valueFormatter: textFormatter,
+    },
     {
       field: "amount",
       headerName: "Amount",
@@ -181,7 +211,7 @@ export function DocumentImportItem({
   const commitBlocked =
     preview === null ||
     kind === null ||
-    commitFieldsFor(kind, item.editedFields) === null;
+    commitFieldsFor(kind, item.editedFields, preview.fields) === null;
 
   function attemptCommit() {
     if (kind === null) return;
@@ -228,7 +258,8 @@ export function DocumentImportItem({
     }
 
     const editInvalid =
-      kind !== null && commitFieldsFor(kind, item.editedFields) === null;
+      kind !== null &&
+      commitFieldsFor(kind, item.editedFields, preview.fields) === null;
 
     return (
       <div className="space-y-5">
@@ -400,11 +431,7 @@ export function DocumentImportItem({
         {item.commitResult !== null && (
           <p className="text-sm text-muted-foreground">
             {describeCommit(preview.kind, item.commitResult)}
-            {item.commitResult.document_id !== null &&
-              ` (document #${item.commitResult.document_id}` +
-              `${item.commitResult.batch_id !== null
-                ? ` · batch #${item.commitResult.batch_id}`
-                : ""})`}
+            {commitReference(item.commitResult)}
           </p>
         )}
 

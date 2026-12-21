@@ -834,6 +834,10 @@ export interface DocumentCommitResult {
   skipped_duplicates: number;
   /** Import batch grouping the bank rows (null for non-bank commits). */
   batch_id: number | null;
+  /** Every import batch created by this commit — one per effective account
+   * label on a combined multi-account statement; empty for non-bank
+   * commits and all-duplicate commits. */
+  batch_ids: number[];
   warnings: string[];
 }
 

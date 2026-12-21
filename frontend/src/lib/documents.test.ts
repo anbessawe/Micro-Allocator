@@ -233,6 +233,7 @@ describe("bankRows", () => {
         date: "2026-01-15",
         description: "ACME PAYROLL",
         amount: "2500.00",
+        account: "checking",
         duplicate: false,
         errors: [],
       },
@@ -240,10 +241,28 @@ describe("bankRows", () => {
         date: "2026-01-16",
         description: "COFFEE SHOP",
         amount: "-4.50",
+        account: "checking",
         duplicate: false,
         errors: [],
       },
     ]);
+  });
+
+  it("prefers a row's own account label over the statement account", () => {
+    const rows = bankRows({
+      account: "Navy Federal Checking + Savings",
+      rows: [
+        {
+          date: "2026-01-15",
+          description: "Transfer From Shares",
+          amount: "6087.02",
+          account: "EveryDay Checking - 7077096985",
+        },
+        { date: "2026-01-15", description: "Deposit", amount: "3519.08" },
+      ],
+    });
+    expect(rows[0].account).toBe("EveryDay Checking - 7077096985");
+    expect(rows[1].account).toBe("Navy Federal Checking + Savings");
   });
 
   it("surfaces duplicate flags and errors from rows_status", () => {
@@ -316,6 +335,7 @@ describe("bankRows", () => {
         date: "2026-01-15",
         description: "OK",
         amount: "1.00",
+        account: "—",
         duplicate: false,
         errors: [],
       },
@@ -331,6 +351,7 @@ describe("describeCommit", () => {
     imported: 0,
     skipped_duplicates: 0,
     batch_id: null,
+    batch_ids: [],
     warnings: [],
   };
 
@@ -542,6 +563,43 @@ describe("commitFieldsFor", () => {
     });
     expect(w2?.["employer"]).toBe("ACME ROBOTICS INC");
     expect(w2?.["ein"]).toBe("12-3456789");
+  });
+
+  it("carries the preview's bank rows verbatim inside the commit fields", () => {
+    const previewFields = {
+      account: "Navy Federal Checking + Savings",
+      rows: [
+        {
+          date: "2025-12-15",
+          description: "Transfer From Shares",
+          amount: "6087.02",
+          running_balance: "6087.02",
+          account: "EveryDay Checking - 7077096985",
+        },
+        {
+          date: "2025-12-15",
+          description: "Deposit",
+          amount: "3519.08",
+          running_balance: "14379.66",
+          account: "Membership Savings - 3097190072",
+        },
+      ],
+      rows_status: [{ duplicate: false, errors: [] }, { duplicate: false, errors: [] }],
+    };
+    const fields = commitFieldsFor(
+      "bank_statement",
+      { account: "Navy Federal Checking + Savings" },
+      previewFields,
+    );
+    expect(fields).toEqual({
+      account: "Navy Federal Checking + Savings",
+      rows: previewFields.rows,
+    });
+  });
+
+  it("omits rows when the bank preview carries none (legacy payload)", () => {
+    const fields = commitFieldsFor("bank_statement", { account: "checking" }, {});
+    expect(fields).toEqual({ account: "checking" });
   });
 });
 

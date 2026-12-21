@@ -585,7 +585,7 @@ export function ImportsInbox() {
     if (kind === null || item.preview === null) return;
     const file = fileRefs.current.get(item.key);
     if (file === undefined) return;
-    const fields = commitFieldsFor(kind, item.editedFields);
+    const fields = commitFieldsFor(kind, item.editedFields, item.preview.fields);
     if (fields === null) {
       patchDocumentItem(item.key, (entry) => ({
         ...entry,
@@ -702,6 +702,7 @@ export function ImportsInbox() {
       const fields = commitFieldsFor(
         kind,
         editableFieldsFor(kind, item.preview.fields),
+        item.preview.fields,
       );
       if (fields === null) {
         patchDocumentItem(item.key, (entry) => ({

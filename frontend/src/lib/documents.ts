@@ -94,6 +94,9 @@ export interface BankRow {
   date: string;
   description: string;
   amount: string;
+  /** Effective account label: the row's own (combined statements) or the
+   * statement-level account when the row carries none. */
+  account: string;
   /** Per-row duplicate flag from the preview's imports-bridge status. */
   duplicate: boolean;
   /** Per-row parse/validation errors from the preview's imports-bridge status. */
@@ -234,18 +237,21 @@ export function mortgageSummaryRows(fields: Record<string, unknown>): FieldRow[]
 
 /**
  * Bank-statement display rows. The three documented fields
- * (date, description, amount) plus the per-row preview status
- * (``duplicate`` / ``errors``) that rides alongside the rows in
- * ``fields.rows_status``, aligned 1:1 by index. Missing/wrong-typed rows
- * are skipped; amounts stay decimal strings for the grid formatters. When
- * the payload lacks the status (older responses), every row defaults to
- * ``duplicate: false`` / ``errors: []`` — backward compatible.
+ * (date, description, amount) plus the effective account label (the row's
+ * own label on a combined multi-account statement, else the statement-level
+ * ``fields.account``) and the per-row preview status (``duplicate`` /
+ * ``errors``) that rides alongside the rows in ``fields.rows_status``,
+ * aligned 1:1 by index. Missing/wrong-typed rows are skipped; amounts stay
+ * decimal strings for the grid formatters. When the payload lacks the
+ * status (older responses), every row defaults to ``duplicate: false`` /
+ * ``errors: []`` — backward compatible.
  */
 export function bankRows(fields: Record<string, unknown>): BankRow[] {
   const raw = fields["rows"];
   if (!Array.isArray(raw)) return [];
   const rawStatus = fields["rows_status"];
   const statuses = Array.isArray(rawStatus) ? rawStatus : [];
+  const statementAccount = textValue(fields, "account");
   const rows: BankRow[] = [];
   for (const [rawIndex, item] of raw.entries()) {
     if (typeof item !== "object" || item === null) continue;
@@ -254,6 +260,7 @@ export function bankRows(fields: Record<string, unknown>): BankRow[] {
     const description = textValue(record, "description");
     const amount = moneyValue(record, "amount");
     if (date === "" && description === "" && amount === null) continue;
+    const rowAccount = textValue(record, "account");
     // rows_status aligns 1:1 with the raw rows array by index (skipped
     // malformed rows keep the alignment intact — it indexes the payload,
     // not the display list).
@@ -274,6 +281,7 @@ export function bankRows(fields: Record<string, unknown>): BankRow[] {
       date: date || "—",
       description: description || "—",
       amount: amount ?? "—",
+      account: rowAccount || statementAccount || "—",
       duplicate,
       errors,
     });
@@ -468,10 +476,17 @@ export function editableFieldsFor(
  * Decimal boundary validates it — an invalid value there surfaces as a
  * commit error). Returns `null` when a whole-number field is not a plain
  * integer (the caller blocks the commit and shows an inline error).
+ *
+ * Bank statements additionally carry the preview's ``rows`` array verbatim
+ * (``previewFields`` — read from the item's ``preview.fields``): only
+ * ``account`` is editable in the review form, and the backend's edited-
+ * fields contract requires the rows inside ``fields`` — omitting them
+ * commits an empty row list and imports nothing.
  */
 export function commitFieldsFor(
   kind: DocumentKind,
   edited: Record<string, string>,
+  previewFields: Record<string, unknown> = {},
 ): Record<string, unknown> | null {
   const out: Record<string, unknown> = {};
   const integerKeys = new Set(["tax_year", "due_day"]);
@@ -487,6 +502,10 @@ export function commitFieldsFor(
       continue;
     }
     out[key] = raw;
+  }
+  if (kind === "bank_statement") {
+    const rows = previewFields["rows"];
+    if (Array.isArray(rows)) out["rows"] = rows;
   }
   return out;
 }

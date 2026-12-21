@@ -810,6 +810,264 @@ def test_bank_preview_rows_status_flags_unparseable_rows(
     assert statuses[1]["duplicate"] is False
 
 
+def test_bank_row_tolerates_null_cells_from_the_llm() -> None:
+    """A JSON null cell never fails validation.
+
+    The LLM intermittently emits ``amount: null`` for balance-summary rows;
+    that used to raise a Pydantic ValidationError and fail the whole
+    preview. Null cells coerce to "" so ``bank_warnings`` can flag them and
+    the commit skips the row instead.
+    """
+    bank = BankStatementFields.model_validate_json(
+        '{"account": "checking", "rows": ['
+        '{"date": "2026-01-15", "description": "ACME PAYROLL", "amount": "2500.00"},'
+        '{"date": null, "description": "Beginning Balance", "amount": null}'
+        "]}"
+    )
+    assert bank.rows[0].amount == "2500.00"
+    assert bank.rows[1].description == "Beginning Balance"
+    assert bank.rows[1].date == ""
+    assert bank.rows[1].amount == ""
+    assert bank.rows[1].account == ""
+
+
+def test_bank_preview_survives_a_null_amount_row(
+    client: TestClient, monkeypatch
+) -> None:
+    """A null-amount summary row is flagged + skipped, never a 400."""
+    _login(client)
+    bank = BankStatementFields(
+        account="checking",
+        rows=[
+            BankRow(date="2026-01-15", description="ACME PAYROLL", amount="2500.00"),
+            BankRow(date="", description="Beginning Balance", amount=""),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    response = client.post(
+        "/api/documents/preview", json=_bank_preview_body(bank)
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    fields = body["fields"]
+    assert len(fields["rows"]) == 2
+    assert fields["rows_status"][0] == {"duplicate": False, "errors": []}
+    assert fields["rows_status"][1]["errors"]
+    assert any(
+        "Beginning Balance" in warning and "amount" in warning
+        for warning in body["warnings"]
+    ), body["warnings"]
+
+
+def test_bank_commit_fields_from_preview_import_rows(
+    client: TestClient, monkeypatch
+) -> None:
+    """The preview → commit roundtrip (the review UI's edited-fields shape)
+    imports the rows.
+
+    Regression: the review UI posted only ``{"account": ...}`` for a bank
+    statement, so the backend validated an empty ``rows`` list and the
+    commit returned "No transaction rows were found in the statement." with
+    zero transactions. The commit fields must carry the preview's rows.
+    """
+    _login(client)
+    bank = BankStatementFields(
+        account="checking",
+        rows=[
+            BankRow(date="2026-01-15", description="ACME PAYROLL", amount="2500.00"),
+            BankRow(date="2026-01-16", description="COFFEE SHOP", amount="-4.50"),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    preview = client.post(
+        "/api/documents/preview", json=_bank_preview_body(bank)
+    )
+    assert preview.status_code == 200, preview.text
+    preview_fields = preview.json()["fields"]
+    response, calls = _commit_with_fields(
+        client,
+        monkeypatch,
+        kind="bank_statement",
+        text="Bank statement for status testing",
+        filename="status-statement.txt",
+        fields={"account": "Navy Checking", "rows": preview_fields["rows"]},
+    )
+    assert response.status_code == 201, response.text
+    result = response.json()
+    assert result["imported"] == 2
+    assert result["skipped_duplicates"] == 0
+    assert result["batch_id"] is not None
+    assert result["batch_ids"] == [result["batch_id"]]
+    assert calls["count"] == 0
+    with SessionLocal() as db:
+        assert db.query(models.Transaction).count() == 2
+        batch = db.get(models.ImportBatch, result["batch_id"])
+        assert batch is not None
+        assert batch.account == "Navy Checking"
+
+
+def test_commit_edited_bank_cleared_account_is_null(
+    client: TestClient, monkeypatch
+) -> None:
+    """A cleared account field arrives as JSON null and is treated as ""."""
+    _login(client)
+    response, _calls = _commit_with_fields(
+        client,
+        monkeypatch,
+        kind="bank_statement",
+        text="Cleared account statement",
+        filename="cleared-account.txt",
+        fields={
+            "account": None,
+            "rows": [
+                {
+                    "date": "2026-01-15",
+                    "description": "ACME PAYROLL",
+                    "amount": "2500.00",
+                }
+            ],
+        },
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["imported"] == 1
+
+
+def test_commit_combined_statement_splits_accounts_into_batches(
+    client: TestClient, monkeypatch
+) -> None:
+    """Rows labelled per account commit as one import batch per account."""
+    _login(client)
+    checking = "EveryDay Checking - 7077096985"
+    savings = "Membership Savings - 3097190072"
+    bank = BankStatementFields(
+        account="Navy Federal Checking + Savings",
+        rows=[
+            BankRow(
+                date="2025-12-15",
+                description="Transfer From Shares",
+                amount="6087.02",
+                account=checking,
+            ),
+            BankRow(
+                date="2025-12-15",
+                description="Paid To - Capital One Mobile Pmt Chk 5607361",
+                amount="-6087.02",
+                account=checking,
+            ),
+            BankRow(
+                date="2025-12-15",
+                description="Deposit - ACH Paid From 81581 Assurecare Payroll 01Afd1",
+                amount="3519.08",
+                account=savings,
+            ),
+            BankRow(
+                date="2025-12-15",
+                description="Transfer To Checking",
+                amount="-6087.02",
+                account=savings,
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    result = client.post("/api/documents/commit", json=_bank_preview_body(bank))
+    assert result.status_code == 201, result.text
+    body = result.json()
+    assert body["imported"] == 4
+    assert body["skipped_duplicates"] == 0
+    assert len(body["batch_ids"]) == 2
+    assert body["batch_id"] == body["batch_ids"][0]
+    with SessionLocal() as db:
+        batches = [db.get(models.ImportBatch, bid) for bid in body["batch_ids"]]
+        assert [batch.account for batch in batches if batch is not None] == [
+            checking,
+            savings,
+        ]
+        assert [batch.transaction_count for batch in batches if batch is not None] == [2, 2]
+        transactions = db.query(models.Transaction).all()
+        assert len(transactions) == 4
+        # Every transaction is grouped under its own account's batch only.
+        assert {tx.import_batch_id for tx in transactions} == set(body["batch_ids"])
+        assert len({tx.import_hash for tx in transactions}) == 4
+
+
+def test_bank_preview_rows_status_is_per_account(
+    client: TestClient, monkeypatch
+) -> None:
+    """Duplicate flags hash each row against its own effective account.
+
+    A row already recorded under the checking account is a duplicate only
+    for the checking-labelled row — an identical row labelled with the
+    savings account is new.
+    """
+    _login(client)
+    checking = "EveryDay Checking - 7077096985"
+    savings = "Membership Savings - 3097190072"
+    first = BankStatementFields(
+        account=checking,
+        rows=[
+            BankRow(
+                date="2025-12-15",
+                description="Transfer From Shares",
+                amount="6087.02",
+            )
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(first))
+    committed = client.post("/api/documents/commit", json=_bank_preview_body(first))
+    assert committed.status_code == 201, committed.text
+    assert committed.json()["imported"] == 1
+
+    combined = BankStatementFields(
+        account="Navy Federal Checking + Savings",
+        rows=[
+            BankRow(
+                date="2025-12-15",
+                description="Transfer From Shares",
+                amount="6087.02",
+                account=checking,
+            ),
+            BankRow(
+                date="2025-12-15",
+                description="Transfer From Shares",
+                amount="6087.02",
+                account=savings,
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(combined))
+    preview = client.post(
+        "/api/documents/preview", json=_bank_preview_body(combined)
+    )
+    assert preview.status_code == 200, preview.text
+    statuses = preview.json()["fields"]["rows_status"]
+    assert statuses[0] == {"duplicate": True, "errors": []}
+    assert statuses[1] == {"duplicate": False, "errors": []}
+
+
+def test_commit_edited_fields_accept_null_optional_text(
+    client: TestClient, monkeypatch
+) -> None:
+    """Clearing an optional text field (sent as JSON null) still commits."""
+    _login(client)
+    edited = _good_w2().model_dump(mode="json")
+    edited["ein"] = None
+    edited["state"] = None
+    response, _calls = _commit_with_fields(
+        client,
+        monkeypatch,
+        kind="w2",
+        text=W2_TEXT,
+        filename="w2-null-text.txt",
+        fields=edited,
+    )
+    assert response.status_code == 201, response.text
+    from api.database import SessionLocal
+
+    with SessionLocal() as db:
+        document = db.query(models.TaxDocument).one()
+        assert document.ein == ""
+
+
 def test_commit_bank_rows_carry_statement_import_source(
     client: TestClient, monkeypatch
 ) -> None:
@@ -1824,6 +2082,53 @@ def test_suggest_account_label_keyword_line_fallback() -> None:
     )
     label = suggest_account_label("statement.txt", text)
     assert label == "EveryDay Checking"
+
+
+#: The page-1/page-2 lines of a Navy Federal combined statement
+#: (`*_STMSSCM.pdf`) that matter to the account-label fallback: the
+#: deposit-voucher header row, a bare ``Checking`` column heading, a
+#: date-bearing transaction line, and the per-account section headings.
+NAVY_COMBINED_TEXT = (
+    "DEPOSIT VOUCHER\n"
+    "ACCOUNT NUMBER ACCOUNT TYPE AMOUNT ENCLOSED\n"
+    "Summary of your deposit accounts\n"
+    "Statement Period\n"
+    "7077096985            $0.00        $8,829.56\n"
+    "3097190072       $10,860.58       $12,291.48\n"
+    "Checking \n"
+    "Savings \n"
+    "Statement of Account\n"
+    "EveryDay Checking \n"
+    "Membership Savings \n"
+    "12-15 Transfer To Checking\n"
+    "EveryDay Checking - 7077096985 \n"
+    "Membership Savings - 3097190072 \n"
+)
+
+
+def test_suggest_account_label_skips_the_voucher_header_row() -> None:
+    """Navy's deposit-voucher header is not an account line.
+
+    ``ACCOUNT NUMBER ACCOUNT TYPE AMOUNT ENCLOSED`` matches the label
+    pattern's words but carries no number after the label, so it must not
+    become the account label. The keyword scan then prefers the section
+    heading that includes the account number over the bare ``Checking``
+    heading and the date-bearing ``12-15 Transfer To Checking`` row.
+    """
+    label = suggest_account_label("2026-01-11_STMSSCM.pdf", NAVY_COMBINED_TEXT)
+    assert label == "EveryDay Checking - 7077096985"
+
+
+def test_suggest_account_label_voucher_header_alone_falls_back() -> None:
+    """A statement with only the voucher header labels from its filename."""
+    assert (
+        suggest_account_label(
+            "combined.pdf",
+            "ACCOUNT NUMBER ACCOUNT TYPE AMOUNT ENCLOSED\n"
+            "ACCOUNT NUMBER ACCOUNT TYPE AMOUNT ENCLOSED\n",
+        )
+        == "combined"
+    )
 
 
 def test_suggest_account_label_filename_stem_fallback() -> None:

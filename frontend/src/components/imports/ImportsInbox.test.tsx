@@ -214,6 +214,7 @@ function stubApi(options: {
           imported: 1,
           skipped_duplicates: 0,
           batch_id: null,
+          batch_ids: [],
           warnings: [],
         });
       }
@@ -395,6 +396,63 @@ describe("ImportsInbox — CSV items wait for account + Preview", () => {
         account: "capital-one-2026",
       });
     });
+  });
+});
+
+describe("ImportsInbox — bank statement commit payload", () => {
+  it("posts the preview's rows inside the commit fields", async () => {
+    const rows = [
+      {
+        date: "2025-12-15",
+        description: "Transfer From Shares",
+        amount: "6087.02",
+        running_balance: "6087.02",
+        account: "EveryDay Checking - 7077096985",
+      },
+      {
+        date: "2025-12-15",
+        description: "Deposit",
+        amount: "3519.08",
+        running_balance: "14379.66",
+        account: "Membership Savings - 3097190072",
+      },
+    ];
+    const bankPreview = documentPreview({
+      kind: "bank_statement",
+      filename: "2026-01-11_STMSSCM.txt",
+      fields: {
+        account: "Navy Federal Checking + Savings",
+        rows,
+        rows_status: [
+          { duplicate: false, errors: [] },
+          { duplicate: false, errors: [] },
+        ],
+      },
+    });
+    stubApi({ defaultPreview: bankPreview });
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("2026-01-11_STMSSCM.txt", "statement text")]);
+    const commit = await screen.findByRole("button", { name: /^Commit$/i });
+    fireEvent.click(commit);
+    await waitFor(() => {
+      const commits = vi
+        .mocked(api.post)
+        .mock.calls.filter(([path]) => path === "/api/documents/commit");
+      expect(commits).toHaveLength(1);
+    });
+    const commitBody = vi
+      .mocked(api.post)
+      .mock.calls.find(([path]) => path === "/api/documents/commit")?.[1] as {
+        kind?: string;
+        fields?: { account?: string; rows?: unknown };
+      };
+    expect(commitBody["kind"]).toBe("bank_statement");
+    expect(commitBody["fields"]?.["account"]).toBe(
+      "Navy Federal Checking + Savings",
+    );
+    // Regression: the bank commit must carry the rows — sending only the
+    // account made the backend import nothing ("No transaction rows...").
+    expect(commitBody["fields"]?.["rows"]).toEqual(rows);
   });
 });
 

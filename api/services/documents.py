@@ -24,7 +24,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -60,9 +60,17 @@ ACCOUNT_LABEL_MAX_CHARS = 80
 #: Account keywords scanned (case-insensitive) by :func:`suggest_account_label`
 #: when the statement text carries no account-number line.
 _ACCOUNT_KEYWORDS = ("checking", "savings", "credit card", "money market")
-#: Matches an account-number label line: ``Account number:`` / ``Account#`` /
-#: ``Account #`` / ``Account Number:`` (case-insensitive, flexible spacing).
-_ACCOUNT_LINE_RE = re.compile(r"account\s*(?:number|#)\s*:?\s*", re.IGNORECASE)
+#: Matches an account-number label line **followed by digits**:
+#: ``Account number: 1234`` / ``Account# 123456`` / ``Account # 1234`` /
+#: ``Account Number: 3340 2895 5110`` (case-insensitive, flexible spacing).
+#: The trailing digit is required so a table header row such as Navy Federal's
+#: deposit-voucher ``ACCOUNT NUMBER ACCOUNT TYPE AMOUNT ENCLOSED`` is NOT
+#: mistaken for the account line.
+_ACCOUNT_LINE_RE = re.compile(r"account\s*(?:number|#)\s*:?\s*\d", re.IGNORECASE)
+#: A run of at least four digits — used by the keyword scan to prefer an
+#: account line that also carries an account number (``EveryDay Checking -
+#: 7077096985``) over a bare keyword line or an unrelated date-bearing line.
+_ACCOUNT_NUMBER_HINT_RE = re.compile(r"\d{4}")
 #: Tesseract word-confidence (0-100) below which an OCR'd page is flagged for
 #: manual review; pages at or above it are considered confidently recognized.
 _OCR_LOW_CONFIDENCE_THRESHOLD = 60.0
@@ -158,15 +166,20 @@ def _filename_stem(filename: str) -> str:
 def suggest_account_label(filename: str, text: str) -> str:
     """Fallback account label when the extraction left ``account`` blank.
 
-    1. First non-empty line matching an account-number label
-       (``Account number:`` / ``Account#`` / ``Account #`` /
-       ``Account Number:``), whitespace-collapsed, truncated to 80 chars.
+    1. First non-empty line matching an account-number label followed by a
+       digit (``Account number: 1234`` / ``Account# 123456`` / ``Account #``
+       / ``Account Number:``), whitespace-collapsed, truncated to 80 chars.
        Real BOA eStmts carry legal boilerplate ("credit cards stored within
        a digital wallet", "an eligible U.S. checking or savings") above the
-       account line, so the number pattern must win over keyword lines.
+       account line, so the number pattern must win over keyword lines. A
+       table header row (Navy Federal's deposit voucher
+       ``ACCOUNT NUMBER ACCOUNT TYPE AMOUNT ENCLOSED``) carries no number
+       after the label and is skipped.
     2. Else the first non-empty line containing an account keyword from
-       :data:`_ACCOUNT_KEYWORDS` (case-insensitive), whitespace-collapsed,
-       truncated to 80 chars.
+       :data:`_ACCOUNT_KEYWORDS` (case-insensitive). A keyword line that
+       also carries a 4+ digit run (``EveryDay Checking - 7077096985``) wins
+       over a bare keyword line so the label keeps the account number.
+       Whitespace-collapsed, truncated to 80 chars.
     3. Else the filename stem (last path segment, extension stripped)
        truncated to 80 chars; "" when both are empty.
 
@@ -185,15 +198,23 @@ def suggest_account_label(filename: str, text: str) -> str:
             label = _collapse(line)
             if label:
                 return label
+    keyword_fallback = ""
     for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line:
             continue
         lowered = line.lower()
-        if any(keyword in lowered for keyword in _ACCOUNT_KEYWORDS):
-            label = _collapse(line)
-            if label:
-                return label
+        if not any(keyword in lowered for keyword in _ACCOUNT_KEYWORDS):
+            continue
+        label = _collapse(line)
+        if not label:
+            continue
+        if _ACCOUNT_NUMBER_HINT_RE.search(label):
+            return label
+        if not keyword_fallback:
+            keyword_fallback = label
+    if keyword_fallback:
+        return keyword_fallback
     return _collapse(_filename_stem(filename))
 
 
@@ -404,6 +425,12 @@ class W2Fields(BaseModel):
     box17_state_tax: Optional[Decimal] = None
     state: str = ""
 
+    @field_validator("ein", "state", mode="before")
+    @classmethod
+    def _none_to_empty(cls, value: object) -> object:
+        """Accept a cleared optional text field sent as JSON null."""
+        return "" if value is None else value
+
 
 class Tax1099Fields(BaseModel):
     """One Form 1099-INT or 1099-DIV extraction (money as decimals)."""
@@ -425,6 +452,12 @@ class Tax1099Fields(BaseModel):
     #: 1099-DIV box 2a (qualified dividends).
     qualified_dividends: Optional[Decimal] = None
 
+    @field_validator("tin", mode="before")
+    @classmethod
+    def _none_to_empty(cls, value: object) -> object:
+        """Accept a cleared optional text field sent as JSON null."""
+        return "" if value is None else value
+
 
 class MortgageFields(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -441,13 +474,42 @@ class MortgageFields(BaseModel):
     remaining_balance: Optional[Decimal] = None
     interest_rate_percent: Optional[Decimal] = None
 
+    @field_validator("loan_number", mode="before")
+    @classmethod
+    def _none_to_empty(cls, value: object) -> object:
+        """Accept a cleared optional text field sent as JSON null."""
+        return "" if value is None else value
+
 
 class BankRow(BaseModel):
-    date: str
-    description: str
+    """One transaction line extracted from a bank statement.
+
+    ``date`` / ``description`` / ``amount`` / ``account`` coerce a JSON
+    null to the empty string: the LLM intermittently emits ``amount: null``
+    for balance-summary rows, and one such row must never fail the whole
+    extraction. :func:`bank_warnings` flags the empty cells and
+    :func:`_commit_bank` skips the row (with a warning) — no bad row is
+    ever silently imported.
+
+    ``account`` is the row's own account label on a combined multi-account
+    statement (e.g. ``EveryDay Checking - 7077096985``); blank on
+    single-account statements, where the statement-level
+    :attr:`BankStatementFields.account` applies.
+    """
+
+    date: str = ""
+    description: str = ""
     #: Signed decimal string; negative = debit.
-    amount: str
+    amount: str = ""
     running_balance: Optional[str] = None
+    #: Row-level account label (combined statements); "" = statement account.
+    account: str = ""
+
+    @field_validator("date", "description", "amount", "account", mode="before")
+    @classmethod
+    def _none_to_empty(cls, value: object) -> object:
+        """Coerce a JSON null (or non-string cell) to the empty string."""
+        return "" if value is None else value
 
 
 class BankStatementFields(BaseModel):
@@ -455,6 +517,12 @@ class BankStatementFields(BaseModel):
 
     account: str = ""
     rows: List[BankRow] = []
+
+    @field_validator("account", mode="before")
+    @classmethod
+    def _none_to_empty(cls, value: object) -> object:
+        """Accept a cleared account field sent as JSON null."""
+        return "" if value is None else value
 
 
 #: Per-kind fields model, used to validate client-edited commit fields.
@@ -512,13 +580,23 @@ def bank_prompt() -> str:
     return (
         "Extract the bank statement as JSON: the account name and a rows "
         "array with date (ISO), description, amount (signed decimal string; "
-        "negative = debit) and running_balance (or null) for every "
-        "transaction line. On a credit-card statement, purchases/charges "
-        "are NEGATIVE amounts (money out) and payments/credits are "
-        "POSITIVE, matching this negative = debit convention even when the "
-        "statement itself prints purchases unsigned/positive and payments "
-        "negative (its \"Purchases and Adjustments\" / \"Payments and "
-        "Other Credits\" totals show the raw statement sign convention)."
+        "negative = debit), running_balance (or null) and account (or null) "
+        "for every transaction line. Only include real transaction lines in "
+        "rows: skip balance-summary rows (Beginning Balance, Ending Balance, "
+        "Totals, Statement Period). When the statement covers more than one "
+        "account (a combined statement with a section heading per account, "
+        "e.g. \"EveryDay Checking - 7077096985\" and \"Membership Savings - "
+        "3097190072\"), set each row's account to the heading of the section "
+        "the row belongs to and the top-level account to a short combined "
+        "label (e.g. \"Navy Federal Checking + Savings\"); for a "
+        "single-account statement leave the row account null and put the "
+        "account name in the top-level account. On a credit-card statement, "
+        "purchases/charges are NEGATIVE amounts (money out) and "
+        "payments/credits are POSITIVE, matching this negative = debit "
+        "convention even when the statement itself prints purchases "
+        "unsigned/positive and payments negative (its \"Purchases and "
+        "Adjustments\" / \"Payments and Other Credits\" totals show the raw "
+        "statement sign convention)."
     )
 
 
@@ -715,11 +793,47 @@ def _coerce_bank(fields: BankStatementFields) -> BankStatementFields:
                 "date": row.date.strip(),
                 "description": row.description.strip(),
                 "amount": row.amount.strip(),
+                "running_balance": row.running_balance.strip()
+                if row.running_balance is not None
+                else None,
+                "account": row.account.strip(),
             }
         )
         for row in fields.rows
     ]
     return fields.model_copy(update={"account": fields.account.strip(), "rows": rows})
+
+
+def _effective_row_account(row: BankRow, statement_account: str) -> str:
+    """Account label that applies to one bank row.
+
+    A combined multi-account statement labels each row with its own section
+    heading; single-account statements leave ``row.account`` blank and fall
+    back to the statement-level ``account``.
+    """
+    label = row.account.strip()
+    return label if label else statement_account.strip()
+
+
+def _bank_account_groups(
+    fields: BankStatementFields,
+) -> List[Tuple[str, List[Tuple[int, BankRow]]]]:
+    """Group the (capped) rows by effective account label.
+
+    Returns ``[(account, [(row_index, row), ...]), ...]`` in first-appearance
+    order, where ``row_index`` is the row's position in ``fields.rows``. The
+    preview bridge (:func:`_fields_payload`) and the commit
+    (:func:`_commit_bank`) both iterate these groups, so the per-row
+    duplicate flags always match what the commit will insert — the dedupe
+    hash (``import_hash``) includes the account, and a combined statement
+    commits each account as its own import batch.
+    """
+    groups: Dict[str, List[Tuple[int, BankRow]]] = {}
+    statement_account = fields.account.strip()
+    for index, row in enumerate(fields.rows[:MAX_BANK_ROWS]):
+        account = _effective_row_account(row, statement_account)
+        groups.setdefault(account, []).append((index, row))
+    return list(groups.items())
 
 
 def _fields_payload(
@@ -731,41 +845,43 @@ def _fields_payload(
     list aligned 1:1 with ``fields.rows``: the per-row ``duplicate`` flag and
     ``errors`` list computed by the *same* :func:`imports_service.preview_import`
     bridge that ``_commit_bank`` runs at commit time (without committing), so
-    the preview grid can show duplicate/error status before the commit. The
-    bridge may drop or reorder rows in future — when its output is not the same
-    length as ``fields.rows``, the status degrades to empty lists per row
-    (fail-safe, never a wrong alignment).
+    the preview grid can show duplicate/error status before the commit. Rows
+    are bridged per effective account (a combined multi-account statement
+    hashes each row against its own account), and each status is written back
+    at the row's own index. When a bridge run's output is not the same length
+    as its row group, those rows degrade to empty status (fail-safe, never a
+    wrong alignment).
     """
     payload = fields_model.model_dump(mode="json")
     if kind == "bank_statement" and isinstance(payload.get("rows"), list):
         rows_count = len(payload["rows"])
-        statuses: List[Dict[str, Any]] = []
+        empty_status = {"duplicate": False, "errors": []}
+        statuses: List[Dict[str, Any]] = [
+            dict(empty_status) for _ in range(rows_count)
+        ]
         try:
             assert isinstance(fields_model, BankStatementFields)
-            csv_text = _bank_bridge_csv(fields_model)
-            bridge = imports_service.preview_import(
-                db,
-                ImportPreviewRequest(csv_text=csv_text, account=fields_model.account),
-            )
-            aligned = len(bridge.rows) == rows_count
-            for row in bridge.rows:
-                statuses.append(
-                    {
-                        "duplicate": bool(row.duplicate) if aligned else False,
-                        "errors": list(row.errors) if aligned else [],
+            for account, group in _bank_account_groups(fields_model):
+                group_rows = [row for _index, row in group]
+                bridge = imports_service.preview_import(
+                    db,
+                    ImportPreviewRequest(
+                        csv_text=_bank_bridge_csv(group_rows), account=account
+                    ),
+                )
+                if len(bridge.rows) != len(group_rows):
+                    continue
+                for (index, _row), bridged in zip(group, bridge.rows):
+                    statuses[index] = {
+                        "duplicate": bool(bridged.duplicate),
+                        "errors": list(bridged.errors),
                     }
-                )
-            if len(statuses) < rows_count:
-                statuses.extend(
-                    {"duplicate": False, "errors": []}
-                    for _ in range(rows_count - len(statuses))
-                )
         except Exception as exc:
             logger.warning(
                 "Bank rows_status bridge failed: %s", exc, exc_info=True
             )
-            statuses = []
-        payload["rows_status"] = statuses[:rows_count]
+            statuses = [dict(empty_status) for _ in range(rows_count)]
+        payload["rows_status"] = statuses
     return payload
 
 
@@ -1172,16 +1288,18 @@ def _csv_quote(value: str) -> str:
     return value
 
 
-def _bank_bridge_csv(fields: BankStatementFields) -> str:
+def _bank_bridge_csv(rows: List[BankRow]) -> str:
     """Serialize bank-statement rows into the CSV the imports bridge parses.
 
     Shared by the preview path (:func:`_fields_payload`, which surfaces the
     bridge's per-row duplicate/error flags) and the commit path
     (:func:`_commit_bank`), so both always run the exact same rows through
-    :func:`imports_service.preview_import`.
+    :func:`imports_service.preview_import`. The caller passes one effective-
+    account group's rows (already capped at ``MAX_BANK_ROWS`` by
+    :func:`_bank_account_groups`).
     """
     csv_lines = ["Date,Description,Amount"]
-    for row in fields.rows[:MAX_BANK_ROWS]:
+    for row in rows:
         csv_lines.append(
             f"{_csv_quote(row.date)},{_csv_quote(row.description)},{_csv_quote(row.amount)}"
         )
@@ -1190,53 +1308,70 @@ def _bank_bridge_csv(fields: BankStatementFields) -> str:
 
 def _commit_bank(
     db: Session, fields: BankStatementFields, filename: str, warnings: List[str]
-) -> Tuple[int, int, Optional[int]]:
+) -> Tuple[int, int, List[int]]:
     """Feed extracted bank rows through the CSV imports preview/commit path.
+
+    Rows are committed per effective account label: a combined multi-account
+    statement (e.g. a Navy Federal PDF carrying checking + savings) lands as
+    one import batch per account, so the ledger, the dedupe hash and the
+    import history never mix two accounts. Single-account statements are one
+    group, exactly as before.
 
     The rows are flushed but NOT committed here: ``commit_import`` runs with
     ``commit=False`` so the caller (``commit_document``) commits the
     imported transactions and the new ``DocumentImport`` audit row in one
     transaction — a failed audit insert rolls the whole thing back.
 
-    Returns ``(imported, skipped_duplicates, batch_id)``; the batch id is
-    ``None`` when no rows were inserted.
+    Returns ``(imported, skipped_duplicates, batch_ids)``; the batch ids are
+    empty when no rows were inserted.
     """
-    csv_text = _bank_bridge_csv(fields)
-    preview = imports_service.preview_import(
-        db, ImportPreviewRequest(csv_text=csv_text, account=fields.account)
-    )
-    commit_rows: List[ImportCommitRow] = []
-    for row in preview.rows:
-        if row.errors:
-            warnings.append(
-                f"Row {row.line} ({row.description or row.date}) was not "
-                f"imported: {'; '.join(row.errors)}"
-            )
-            continue
-        commit_rows.append(
-            ImportCommitRow(
-                line=row.line,
-                date=row.date,
-                description=row.description,
-                amount=row.amount,
-                category=row.category or "Other Expenses",
-                subcategory="",
-                notes="",
-            )
+    imported = 0
+    skipped_duplicates = 0
+    batch_ids: List[int] = []
+    for account, group in _bank_account_groups(fields):
+        group_rows = [row for _index, row in group]
+        preview = imports_service.preview_import(
+            db,
+            ImportPreviewRequest(
+                csv_text=_bank_bridge_csv(group_rows), account=account
+            ),
         )
-    if not commit_rows:
-        return 0, 0, None
-    result = imports_service.commit_import(
-        db,
-        ImportCommitRequest(
-            account=fields.account,
-            filename=filename,
-            rows=commit_rows,
-            source=imports_service.STATEMENT_IMPORT_SOURCE,
-        ),
-        commit=False,
-    )
-    return result.imported, result.skipped_duplicates, result.batch_id
+        commit_rows: List[ImportCommitRow] = []
+        for row in preview.rows:
+            if row.errors:
+                warnings.append(
+                    f"Row {row.line} ({row.description or row.date}) was not "
+                    f"imported: {'; '.join(row.errors)}"
+                )
+                continue
+            commit_rows.append(
+                ImportCommitRow(
+                    line=row.line,
+                    date=row.date,
+                    description=row.description,
+                    amount=row.amount,
+                    category=row.category or "Other Expenses",
+                    subcategory="",
+                    notes="",
+                )
+            )
+        if not commit_rows:
+            continue
+        result = imports_service.commit_import(
+            db,
+            ImportCommitRequest(
+                account=account,
+                filename=filename,
+                rows=commit_rows,
+                source=imports_service.STATEMENT_IMPORT_SOURCE,
+            ),
+            commit=False,
+        )
+        imported += result.imported
+        skipped_duplicates += result.skipped_duplicates
+        if result.batch_id is not None:
+            batch_ids.append(result.batch_id)
+    return imported, skipped_duplicates, batch_ids
 
 
 def commit_document(
@@ -1316,7 +1451,7 @@ def commit_document(
     document_id: Optional[int] = None
     imported = 0
     skipped_duplicates = 0
-    batch_id: Optional[int] = None
+    batch_ids: List[int] = []
 
     if kind == "w2":
         assert isinstance(fields_model, W2Fields)
@@ -1331,7 +1466,7 @@ def commit_document(
     else:
         assert isinstance(fields_model, BankStatementFields)
         if fields_model.rows:
-            imported, skipped_duplicates, batch_id = _commit_bank(
+            imported, skipped_duplicates, batch_ids = _commit_bank(
                 db, fields_model, payload.filename, warnings
             )
         else:
@@ -1356,8 +1491,9 @@ def commit_document(
         document_id=document_id,
         imported=imported,
         skipped_duplicates=skipped_duplicates,
+        batch_id=batch_ids[0] if batch_ids else None,
+        batch_ids=batch_ids,
         warnings=warnings,
-        batch_id=batch_id,
     )
 
 

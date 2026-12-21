@@ -255,21 +255,30 @@ describe("DocumentImportItem — bank statement rows", () => {
     fields: {
       account: "Checking ····1234",
       rows: [
-        { date: "2026-01-05", description: "COFFEE SHOP", amount: "-4.50" },
+        {
+          date: "2026-01-05",
+          description: "COFFEE SHOP",
+          amount: "-4.50",
+          account: "EveryDay Checking - 7077096985",
+        },
         { date: "2026-01-06", description: "PAYROLL", amount: "3200.00" },
       ],
       rows_status: [{ duplicate: false, errors: [] }, { duplicate: true, errors: [] }],
     },
   });
 
-  it("renders the rows grid with the account field", async () => {
+  it("renders the rows grid with the account field and per-row accounts", async () => {
     renderReviewed(BANK_PREVIEW, {
       kind: "bank_statement",
       editedFields: { account: "Checking ····1234" },
     });
     expect(screen.getByLabelText("Account")).toHaveValue("Checking ····1234");
-    // AG Grid rows render asynchronously.
+    // AG Grid rows render asynchronously. The first row keeps its own
+    // account label; the second falls back to the statement account.
     expect(await screen.findByText("COFFEE SHOP")).toBeInTheDocument();
+    expect(
+      await screen.findByText("EveryDay Checking - 7077096985"),
+    ).toBeInTheDocument();
     expect(await screen.findByText("Duplicate")).toBeInTheDocument();
   });
 });
@@ -315,6 +324,7 @@ describe("DocumentImportItem — lifecycle states", () => {
         imported: 2,
         skipped_duplicates: 1,
         batch_id: 3,
+        batch_ids: [3],
         warnings: [],
       },
     });
@@ -332,6 +342,28 @@ describe("DocumentImportItem — lifecycle states", () => {
     expect(
       screen.queryByRole("button", { name: /^Commit$/i }),
     ).not.toBeInTheDocument();
+  });
+
+  it("lists every import batch for a combined multi-account commit", () => {
+    renderReviewed({ kind: "bank_statement" }, {
+      status: "committed",
+      commitResult: {
+        status: "committed",
+        document_id: null,
+        imported: 16,
+        skipped_duplicates: 0,
+        batch_id: 3,
+        batch_ids: [3, 4],
+        warnings: [],
+      },
+    });
+    expect(
+      screen.getByText((content) =>
+        content.includes("Imported 16 transaction(s)."),
+      ),
+    ).toBeInTheDocument();
+    // Two accounts → two batches, named in the summary.
+    expect(screen.queryByText(/batches #3, #4/)).not.toBeNull();
   });
 
   it("removes the item via onRemove", () => {
