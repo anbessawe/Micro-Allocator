@@ -540,3 +540,34 @@ migration head assertion updated, README route/IA table updated,
   monkeypatched extraction and run everywhere). `d2416c9` pushed; CI green
   (test → publish → deploy ✓); prod runs the S5 image and upgrades the DB
   `0007_tax_documents_form_type` → `0012_income_sources`.
+- 2026-12-21: **Mortgage-sniff fix + prod data re-import.** `sniff_pdf`
+  accepted only `str`, so a combined bank+mortgage PDF list crashed the
+  classifier; it now accepts `List[str] | str` and joins identically
+  (`2cd5c39`, pushed, CI green). The prod DB was then cleaned: the two
+  mis-committed mortgage batches (2/5) reverted via SQL
+  (`DELETE FROM transactions WHERE import_batch_id IN (2,5)` +
+  `reverted_at` stamps; their `document_imports` audit rows deleted) and
+  the two mortgage PDFs re-uploaded as clean batches 9/10 (zero warnings).
+  Prod now holds 455 transactions (2025-01 → 2026-01), 7 import batches
+  (2 reverted), 5 document_imports, 0 accounts/schedules/income sources/
+  merchant rules. Mortgage statements validated: NEWREZ 0580112914
+  2026-12-05 total 1721.52 = 607.09+384.91+729.52, balance 123169.96
+  @3.75%; NFCU 8050512014 2026-12-18 total 2511.13 =
+  828.14+783.75+899.24, balance 198000.00 @4.75%. Planner anchors
+  reproduced on the real statements (NewRez 2033-09/82 pts/$16,459.83;
+  NFCU 2034-10/95 pts/$39,813.24).
+- 2026-12-21: **pair_legs from/to inversion fix (`869d6ef`, pushed).**
+  The cross-commit S2 pairing (`pair_legs`, used by `_commit_bank` for
+  NFCU combined statements split into one batch per account) sorted legs
+  by id and stamped the id-first leg outflow/from — inverted for the prod
+  NFCU pairs where the positive "Transfer From Shares" checking leg
+  (batch 3) has the lower id than the negative "Transfer To Checking"
+  savings leg (batch 4). `pair_legs` now selects the outflow/from leg by
+  SIGN (negative = money leaves, matching `commit_import`'s same-commit
+  convention) with the deterministic id-order fallback for same-sign
+  legs (the golden fixture's both-positive legs keep the old path). New
+  regression test `test_pair_legs_picks_negative_leg_as_outflow` pins
+  both paths; **329 backend tests green**. Prod data swapped to match:
+  the 3 committed pairs' leg directions inverted (311/313/315 → inflow,
+  318/319/323 → outflow) and the Transfer notes re-taken from the new
+  outflow leg ("Transfer To Checking"); prod deployed on `869d6ef`.
