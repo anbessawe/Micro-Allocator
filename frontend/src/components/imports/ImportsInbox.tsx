@@ -7,6 +7,7 @@ import {
   type DragEvent,
 } from "react";
 import {
+  FileText,
   FolderOpen,
   RefreshCw,
   Trash2,
@@ -42,6 +43,7 @@ import {
   csvIsClean,
   defaultCsvAccount,
   documentIsClean,
+  emptyScanHint,
   itemKey,
   MAX_CSV_CHARS,
   missingFromQueue,
@@ -149,6 +151,9 @@ function isCsvPath(path: string): boolean {
  */
 export function ImportsInbox() {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  /** Second hidden input: a flat multi-file pick (no ``webkitdirectory``)
+   *  for users who want individual files instead of a whole folder. */
+  const filePickerRef = useRef<HTMLInputElement>(null);
   /** Keyed File references — queue items carry metadata; retries and the
    *  bulk commit re-read the original File from here. */
   const fileRefs = useRef<Map<string, File>>(new Map());
@@ -298,7 +303,13 @@ export function ImportsInbox() {
     setQueue((prev) => [...prev, ...newItems]);
     queueRef.current = [...queueRef.current, ...newItems];
     setProcessedCount(0);
-    setScanNote(scanSummary(plan, newItems.length));
+    // An entirely empty plan (nothing classifiable) reads better as a hint
+    // than the generic "0 files queued" summary.
+    if (fresh.length === 0 && plan.entries.length === 0) {
+      setScanNote(emptyScanHint());
+    } else {
+      setScanNote(scanSummary(plan, newItems.length));
+    }
     const documentQueue: QueuedFile[] = [];
     for (const item of queued) {
       if (!isCsvPath(item.scan.path)) documentQueue.push(item);
@@ -327,40 +338,51 @@ export function ImportsInbox() {
       fileByPath.set(path, file);
     }
     ingestScan(scanned, fileByPath);
+    // Both inputs share this handler; reset whichever one fired so picking
+    // the same file/folder again re-triggers ``change``.
     if (fileInputRef.current) fileInputRef.current.value = "";
+    if (filePickerRef.current) filePickerRef.current.value = "";
   }
 
   async function handleDrop(event: DragEvent<HTMLDivElement>): Promise<void> {
     event.preventDefault();
     const dataTransfer = event.dataTransfer;
+    // Synthetic events (and some synthetic drops) carry no dataTransfer.
+    if (dataTransfer === null || dataTransfer === undefined) return;
     const scanned: ScanFileLike[] = [];
     const fileByPath = new Map<string, File>();
 
     // Preferred path: walk the dropped entries (folders resolve recursively).
+    const items = dataTransfer.items ?? [];
     const entries: EntryLike[] = [];
-    for (let index = 0; index < dataTransfer.items.length; index += 1) {
-      const item = dataTransfer.items[index];
-      if (item === null) continue;
-      const entry = (
-        item as { webkitGetAsEntry: () => unknown }
-      ).webkitGetAsEntry();
+    for (let index = 0; index < items.length; index += 1) {
+      const item = items[index];
+      if (item === null || item === undefined) continue;
+      let entry: unknown = null;
+      try {
+        entry = (
+          item as { webkitGetAsEntry: () => unknown }
+        ).webkitGetAsEntry();
+      } catch {
+        // A throwing item is skipped — the files fallback covers it.
+        entry = null;
+      }
       if (isEntryLike(entry)) entries.push(entry);
     }
-    if (entries.length > 0) {
-      for (const entry of entries) {
-        const walked = await walkDroppedEntries(entry, "");
-        for (const file of walked) {
-          scanned.push({
-            path: file.path,
-            size: file.file.size,
-            lastModified: file.file.lastModified,
-          });
-          fileByPath.set(file.path, file.file);
-        }
+    for (const entry of entries) {
+      const walked = await walkDroppedEntries(entry, "");
+      for (const file of walked) {
+        scanned.push({
+          path: file.path,
+          size: file.file.size,
+          lastModified: file.file.lastModified,
+        });
+        fileByPath.set(file.path, file.file);
       }
     }
     if (scanned.length === 0) {
-      // Fallback: browsers without entry support (or a plain files drop).
+      // Fallback: no entries resolved (or the walk yielded nothing) — plain
+      // files drop, or a browser without entry support.
       for (let index = 0; index < dataTransfer.files.length; index += 1) {
         const file = dataTransfer.files[index];
         if (file === undefined) continue;
@@ -783,6 +805,14 @@ export function ImportsInbox() {
                 <FolderOpen className="size-3.5" />
                 Select folder
               </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => filePickerRef.current?.click()}
+              >
+                <FileText className="size-3.5" />
+                Select files
+              </Button>
               {queue.length > 0 && (
                 <Button
                   type="button"
@@ -814,6 +844,16 @@ export function ImportsInbox() {
               multiple
               className="sr-only"
               aria-label="Folder or files to import"
+              onChange={handleFolderChange}
+            />
+            {/* Flat multi-file picker: no webkitdirectory, so picks carry
+                their bare names (handleFolderChange falls back to file.name). */}
+            <input
+              ref={filePickerRef}
+              type="file"
+              multiple
+              className="sr-only"
+              aria-label="Files to import"
               onChange={handleFolderChange}
             />
           </div>

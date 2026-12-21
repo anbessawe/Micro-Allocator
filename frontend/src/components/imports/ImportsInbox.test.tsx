@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ImportsInbox } from "@/components/imports/ImportsInbox";
 import { api } from "@/lib/api";
+import type { EntryLike } from "@/lib/importQueue";
 import type {
   Category,
   DocumentPreview,
@@ -36,6 +37,7 @@ const CATEGORIES: Category[] = [
     description: "Groceries, restaurants",
     is_income: false,
     parent_category: null,
+    usage_count: 0,
   },
   {
     id: 2,
@@ -43,6 +45,7 @@ const CATEGORIES: Category[] = [
     description: "Other sources of income",
     is_income: true,
     parent_category: null,
+    usage_count: 0,
   },
 ];
 
@@ -80,9 +83,23 @@ function itemCard(path: string): HTMLElement {
   return card as HTMLElement;
 }
 
+/** The FIRST hidden file input (the folder / webkitdirectory picker). */
 function fileInput(): HTMLInputElement {
-  const input = document.querySelector<HTMLInputElement>('input[type="file"]');
-  if (input === null) throw new Error("No folder input rendered");
+  const inputs = document.querySelectorAll<HTMLInputElement>(
+    'input[type="file"]',
+  );
+  const input = inputs[0];
+  if (input === undefined) throw new Error("No folder input rendered");
+  return input;
+}
+
+/** The SECOND hidden file input (the flat "Select files" picker). */
+function filePickerInput(): HTMLInputElement {
+  const inputs = document.querySelectorAll<HTMLInputElement>(
+    'input[type="file"]',
+  );
+  const input = inputs[1];
+  if (input === undefined) throw new Error("No file-picker input rendered");
   return input;
 }
 
@@ -211,6 +228,11 @@ function stubApi(options: {
 /** Fire the hidden folder input with a list of fake files. */
 function selectFiles(files: File[]): void {
   fireEvent.change(fileInput(), { target: { files } });
+}
+
+/** Fire the hidden flat-file picker (the "Select files" input). */
+function selectFilesOnPicker(files: File[]): void {
+  fireEvent.change(filePickerInput(), { target: { files } });
 }
 
 function dropFiles(files: File[]): void {
@@ -493,6 +515,41 @@ describe("ImportsInbox — remove + clear", () => {
   });
 });
 
+describe("ImportsInbox — file picker input", () => {
+  it("queues files picked through the flat 'Select files' input by bare name", async () => {
+    stubApi({});
+    render(<ImportsInbox />);
+    // The button row exposes both pickers; click the files one and assert
+    // it routes to the SECOND hidden input (index 1, no webkitdirectory).
+    fireEvent.click(screen.getByRole("button", { name: /Select files/i }));
+    expect(filePickerInput().getAttribute("aria-label")).toBe(
+      "Files to import",
+    );
+    expect(fileInput().hasAttribute("webkitdirectory")).toBe(true);
+    expect(filePickerInput().hasAttribute("webkitdirectory")).toBe(false);
+
+    const picked = new File(["picked text"], "picked.txt", {
+      type: "text/plain",
+    });
+    Object.defineProperty(picked, "text", {
+      value: () => Promise.resolve("picked text"),
+    });
+    // A flat pick has no webkitRelativePath — the handler falls back to the
+    // bare name.
+    Object.defineProperty(picked, "webkitRelativePath", { value: "" });
+    selectFilesOnPicker([picked]);
+    await waitFor(() => {
+      expect(screen.getByText("picked.txt")).toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith(
+        "/api/documents/preview",
+        expect.objectContaining({ filename: "picked.txt" }),
+      );
+    });
+  });
+});
+
 describe("ImportsInbox — drag and drop", () => {
   it("queues dropped files via the files fallback", async () => {
     stubApi({});
@@ -508,7 +565,79 @@ describe("ImportsInbox — drag and drop", () => {
       );
     });
   });
+
+  it("walks a dropped folder entry recursively via webkitGetAsEntry", async () => {
+    stubApi({});
+    render(<ImportsInbox />);
+    const inner = fakeFileEntry("inner.txt", "inner text");
+    const directory = fakeDirectoryEntry("dropped", [inner]);
+    const zone = screen.getByText(/Drop statement PDFs/).closest("div");
+    if (zone === null) throw new Error("No drop zone rendered");
+    fireEvent.drop(zone, {
+      dataTransfer: {
+        items: [{ webkitGetAsEntry: () => directory }],
+        files: [],
+      },
+    });
+    // The walk prefixes each child with the directory name.
+    await waitFor(() => {
+      expect(screen.getByText("dropped/inner.txt")).toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith(
+        "/api/documents/preview",
+        expect.objectContaining({ filename: "inner.txt" }),
+      );
+    });
+  });
+
+  it("shows the empty-scan hint when a scan finds nothing importable", async () => {
+    stubApi({});
+    render(<ImportsInbox />);
+    dropFiles([fakeFile("screenshot.png", "pixels", { type: "image/png" })]);
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "No importable files found — statement PDFs, .txt and .csv only.",
+        ),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText("No files queued")).toBeInTheDocument();
+  });
 });
+
+/* ------------------------------ drop-entry fakes --------------------------- */
+
+/** A `webkitGetAsEntry`-shaped FILE entry (jsdom File stubbed for the walk). */
+function fakeFileEntry(name: string, contents: string): EntryLike {
+  const file = fakeFile(name, contents);
+  return {
+    isFile: true,
+    isDirectory: false,
+    name,
+    file: (success) => success(file),
+  };
+}
+
+/** A `webkitGetAsEntry`-shaped DIRECTORY entry (one chunk then empty). */
+function fakeDirectoryEntry(name: string, children: EntryLike[]): EntryLike {
+  let handedOut = false;
+  return {
+    isFile: false,
+    isDirectory: true,
+    name,
+    createReader: () => ({
+      readEntries: (cb) => {
+        if (!handedOut) {
+          handedOut = true;
+          cb([...children]);
+          return;
+        }
+        cb([]);
+      },
+    }),
+  };
+}
 
 describe("ImportsInbox — categories error state", () => {
   it("shows the inline error alert with retry when categories fail", async () => {
