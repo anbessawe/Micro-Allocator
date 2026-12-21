@@ -42,6 +42,7 @@ from api.schemas import (
     MerchantRuleCreate,
     MerchantRuleUpdate,
 )
+from api.services.incomes import delete_allocations_for_transaction as _delete_allocations
 
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
@@ -1175,6 +1176,8 @@ def revert_import_batch(db: Session, batch_id: int) -> int:
             db.flush()
     count = 0
     for transaction in deleted:
+        # S4 (§5.1/R1): allocation rows die with their transaction.
+        _delete_allocations(db, transaction.id)
         db.delete(transaction)
         count += 1
     for transfer in transfers_to_delete.values():

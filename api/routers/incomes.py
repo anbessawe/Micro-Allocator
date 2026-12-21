@@ -1,0 +1,178 @@
+"""Incomes section endpoints — the S4 gross-to-net rehaul (§5.1/D4/D12).
+
+Sources CRUD, the editable allocation vocabulary, and the
+gross-to-net waterfall report. The waterfall is deterministic and
+LLM-free; money travels as decimal strings (Decimal TEXT rule).
+"""
+
+from __future__ import annotations
+
+from typing import List
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.orm import Session
+
+from api.auth import require_user
+from api.database import get_db
+from api.schemas import (
+    AllocationCreate,
+    AllocationVocabularyResponse,
+    IncomeSourceCreate,
+    IncomeSourceResponse,
+    IncomeSourceUpdate,
+    IncomeSourcesResponse,
+    IncomeWaterfallResponse,
+)
+from api.services import incomes as incomes_service
+
+router = APIRouter(prefix="/api/incomes", tags=["incomes"])
+
+
+def _sources_response(entries: List[object]) -> IncomeSourcesResponse:
+    return IncomeSourcesResponse(
+        sources=[
+            IncomeSourceResponse.model_validate(entry) for entry in entries
+        ]
+    )
+
+
+@router.get("/sources", response_model=IncomeSourcesResponse)
+def list_sources(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> IncomeSourcesResponse:
+    """All income sources, alphabetically by name."""
+    return _sources_response(incomes_service.list_sources(db))
+
+
+@router.post(
+    "/sources",
+    response_model=IncomeSourceResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_source(
+    payload: IncomeSourceCreate,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> IncomeSourceResponse:
+    """Create one source; 400 blank name, 409 duplicate name."""
+    try:
+        source = incomes_service.create_source(db, payload.name, payload.kind, payload.notes)
+    except incomes_service.IncomeSourceConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return IncomeSourceResponse.model_validate(source)
+
+
+@router.put("/sources/{source_id}", response_model=IncomeSourceResponse)
+def update_source(
+    source_id: int,
+    payload: IncomeSourceUpdate,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> IncomeSourceResponse:
+    """Rename/re-knock one source; 400 blank, 404 missing, 409 collision."""
+    try:
+        source = incomes_service.update_source(
+            db, source_id, payload.name, payload.kind, payload.notes
+        )
+    except incomes_service.IncomeSourceNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+        ) from exc
+    except incomes_service.IncomeSourceConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return IncomeSourceResponse.model_validate(source)
+
+
+@router.delete("/sources/{source_id}")
+def delete_source(
+    source_id: int,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> dict:
+    """Delete one source; 404 when missing."""
+    if not incomes_service.delete_source(db, source_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Income source not found"
+        )
+    return {"deleted": True}
+
+
+@router.get("/allocations", response_model=AllocationVocabularyResponse)
+def list_allocations(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> AllocationVocabularyResponse:
+    """The editable allocation vocabulary (KVState-backed, D12)."""
+    return AllocationVocabularyResponse(
+        allocations=incomes_service.list_allocations(db)
+    )
+
+
+@router.post("/allocations", response_model=AllocationVocabularyResponse)
+def add_allocation(
+    payload: AllocationCreate,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> AllocationVocabularyResponse:
+    """Append one allocation name; 400 blank, 409 duplicate."""
+    try:
+        values = incomes_service.add_allocation(db, payload.allocation)
+    except ValueError as exc:
+        if "already exists" in str(exc):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+            ) from exc
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return AllocationVocabularyResponse(allocations=values)
+
+
+@router.delete("/allocations/{name}", response_model=AllocationVocabularyResponse)
+def remove_allocation(
+    name: str,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> AllocationVocabularyResponse:
+    """Remove one allocation name; 400 unknown name."""
+    try:
+        values = incomes_service.remove_allocation(db, name)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return AllocationVocabularyResponse(allocations=values)
+
+
+@router.get("/waterfall", response_model=IncomeWaterfallResponse)
+def income_waterfall(
+    days: int = Query(default=90, ge=1, le=3650),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> IncomeWaterfallResponse:
+    """The gross-to-net waterfall report (§5.6 Incomes row, D4/D5/D12)."""
+    data = incomes_service.income_waterfall(db, days)
+    return IncomeWaterfallResponse.model_validate(
+        {
+            **data,
+            "by_source": [
+                {"source": source, "amount": amount}
+                for source, amount in data["by_source"].items()
+            ],
+            "by_allocation": [
+                {"allocation": allocation, "amount": amount}
+                for allocation, amount in data["by_allocation"].items()
+            ],
+        }
+    )

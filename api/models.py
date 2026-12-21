@@ -167,6 +167,13 @@ class Transaction(Base):
     account_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("accounts.id"), nullable=True, index=True
     )
+    #: S4 (§5.1/R1): the income source this deposit belongs to (employer,
+    #: client, person); NULL leaves the deposit ``Unassigned``. A source
+    #: is *where* money came from — distinct from ``category`` (*what
+    #: kind* it is).
+    source_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("income_sources.id"), nullable=True, index=True
+    )
     #: S2 (§5.1/D2): the transfer row this leg belongs to; NULL for every
     #: non-transfer transaction. A paired transfer links two legs here.
     transfer_pair_id: Mapped[Optional[int]] = mapped_column(
@@ -211,6 +218,60 @@ class Transfer(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
+
+
+class IncomeSource(Base):
+    """One income source — the R1/R2 "source" axis (§5.1).
+
+    A source is *where* money came from (employer, client, person); the
+    ``FinancialCategory`` axis stays *what kind* it is. ``kind``
+    discriminates W-2 employers (``w2_employer`` — the D5 gross-baseline
+    carriers) from personal deposits and anything else.
+    """
+
+    __tablename__ = "income_sources"
+    __table_args__ = (
+        Index("uq_income_sources_name", "name", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    #: Display name (employer, client, person); unique, enforced here and
+    #: case-insensitively by the service layer.
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    #: Source kind discriminator (see :data:`api.schemas.INCOME_SOURCE_KINDS`).
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, default="other")
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+
+class IncomeAllocation(Base):
+    """One gross-to-net allocation slice of a transaction (§5.1/R1).
+
+    One row per (transaction, allocation): a paycheck transaction can
+    split into 401k + healthcare + deferred comp + garnishment + taxes
+    + the net deposit. Allocation *names* are the editable
+    ``kv_state["income_allocations"]`` vocabulary (D12); amounts are
+    Decimal TEXT. Rows are deleted together with their transaction.
+    """
+
+    __tablename__ = "income_allocations"
+    __table_args__ = (
+        Index("idx_income_allocations_transaction_id", "transaction_id"),
+        Index("idx_income_allocations_allocation", "allocation"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    transaction_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("transactions.id"), nullable=False
+    )
+    #: Vocabulary member of ``kv_state["income_allocations"]``.
+    allocation: Mapped[str] = mapped_column(String(80), nullable=False)
+    amount: Mapped[object] = mapped_column(MoneyColumn, nullable=False)
 
 
 class ImportBatch(Base):

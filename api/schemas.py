@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import (
     BaseModel,
@@ -271,6 +271,14 @@ class TransactionCreate(BaseModel):
     #: S3 (§5.5/R4): the account this manual transaction binds to; NULL
     #: leaves the row unbound (the backfill surface assigns it later).
     account_id: Optional[int] = None
+    #: S4 (§5.1/R1): the income source this deposit belongs to (employer,
+    #: client, person); NULL leaves it ``Unassigned`` in the waterfall.
+    source_id: Optional[int] = None
+    #: S4 (§5.1/R1): gross-to-net allocation slices — one entry per
+    #: vocabulary allocation (e.g. 401k, Healthcare, Taxes). Only valid on
+    #: income-category transactions; the service validates each name
+    #: against the ``kv_state`` vocabulary.
+    allocations: List[IncomeAllocationEntry] = Field(default_factory=list)
 
     @field_validator("amount", mode="before")
     @classmethod
@@ -307,6 +315,42 @@ class TransactionResponse(BaseModel):
     #: S3 (§5.5/R4): the account this transaction binds to; null until
     #: bound/backfilled from Banking settings.
     account_id: Optional[int] = None
+    #: S4 (§5.1/R1): the income source this deposit belongs to; null
+    #: leaves it ``Unassigned`` in the waterfall.
+    source_id: Optional[int] = None
+
+
+class IncomeAllocationEntry(BaseModel):
+    """One gross-to-net allocation slice on a transaction (§5.1/R1)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Member of the ``kv_state["income_allocations"]`` vocabulary.
+    allocation: str = Field(min_length=1, max_length=80)
+    amount: Decimal = Field(gt=Decimal("0"))
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def _validate_amount(cls, value: object) -> Decimal:
+        parsed = _strict_decimal(value, "amount")
+        if parsed == Decimal("0.00"):
+            raise ValueError("Allocation amount must not be zero")
+        return parsed
+
+    @field_validator("allocation")
+    @classmethod
+    def _strip_allocation(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("Allocation name must not be empty")
+        return trimmed
+
+
+class IncomeAllocationResponse(BaseModel):
+    """One persisted allocation slice (waterfall/report surfaces)."""
+
+    allocation: str
+    amount: Decimal
 
 
 class ChildSupportImpact(BaseModel):
@@ -1638,6 +1682,9 @@ class IncomeReportResponse(BaseModel):
     income_percentages: Dict[str, Decimal]
     monthly: List[IncomeMonthPoint]
     transactions: List[TransactionResponse]
+    #: S4 (§5.1/R1): the persisted gross-to-net allocation slices per
+    #: transaction id (only income transactions carry any).
+    allocations_by_transaction: Dict[int, List[IncomeAllocationResponse]]
 
 
 class IncomeForecastPoint(BaseModel):
@@ -2450,3 +2497,119 @@ class ReconciliationResponse(BaseModel):
     flagged_transfer_count: int
     #: ``ok`` when no transfer is flagged and no loan is in review.
     status: Literal["ok", "review"]
+
+
+# ---------------------------------------------------------------------------
+# S4 — Incomes rehaul: sources, allocation vocabulary, waterfall (§5.1/D4/D12)
+# ---------------------------------------------------------------------------
+
+#: Income source kinds (§5.1): a W-2 employer carries the D5 gross
+#: baseline; ``personal`` covers personal deposits; ``other`` anything else.
+INCOME_SOURCE_KINDS: Tuple[Literal["w2_employer", "personal", "other"], ...] = (
+    "w2_employer",
+    "personal",
+    "other",
+)
+
+
+class IncomeSourceCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=120)
+    kind: Literal["w2_employer", "personal", "other"] = "other"
+    notes: str = Field(default="", max_length=2000)
+
+    @field_validator("name", "notes")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+
+class IncomeSourceUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=120)
+    kind: Literal["w2_employer", "personal", "other"]
+    notes: str = Field(default="", max_length=2000)
+
+    @field_validator("name", "notes")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+
+class IncomeSourceResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    kind: str
+    notes: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class IncomeSourcesResponse(BaseModel):
+    sources: List[IncomeSourceResponse]
+
+
+class AllocationVocabularyResponse(BaseModel):
+    """The editable allocation vocabulary (KVState-backed, D12)."""
+
+    allocations: List[str]
+
+
+class AllocationCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    allocation: str = Field(min_length=1, max_length=80)
+
+    @field_validator("allocation")
+    @classmethod
+    def _strip_allocation(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("Allocation name must not be empty")
+        return trimmed
+
+
+class WaterfallSourceRow(BaseModel):
+    """One income source's aggregated deposits in the waterfall window."""
+
+    source: str
+    amount: Decimal
+
+
+class WaterfallAllocationRow(BaseModel):
+    """One allocation's aggregated slice in the waterfall window."""
+
+    allocation: str
+    amount: Decimal
+
+
+class IncomeWaterfallResponse(BaseModel):
+    """The gross-to-net waterfall report (§5.6 Incomes row).
+
+    ``net_deposits`` is the sum of positive non-transfer income
+    transactions in the window; ``allocated`` the sum of bound
+    allocation slices; ``unallocated`` the remainder (the net deposited
+    part of gross). ``by_source``/``by_allocation`` are the two
+    breakdowns. ``w2_baseline`` is the latest W-2 box-1 gross with
+    ``deposits_vs_gross`` — zero/absent until the W-2 exists (D5/D12).
+    """
+
+    period_start: datetime
+    period_end: datetime
+    net_deposits: Decimal
+    allocated: Decimal
+    unallocated: Decimal
+    by_source: List[WaterfallSourceRow]
+    by_allocation: List[WaterfallAllocationRow]
+    #: Latest W-2 box-1 gross (null until a W-2 document exists).
+    w2_baseline: Optional[Decimal] = None
+    #: The W-2 issuer ("" when no W-2 exists).
+    w2_issuer: str = ""
+    #: The W-2 tax year (null when no W-2 exists).
+    w2_year: Optional[int] = None
+    #: Deposits minus the W-2 gross baseline (null without a W-2).
+    deposits_vs_gross: Optional[Decimal] = None

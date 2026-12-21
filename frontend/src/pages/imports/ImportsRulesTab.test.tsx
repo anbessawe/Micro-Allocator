@@ -76,19 +76,24 @@ function stubApiGet(overrides: Record<string, unknown> = {}) {
 
 /** Wait for all three cards to finish loading (the cards fetch
  *  asynchronously; the titles render while their bodies are still empty, so
- *  also wait for each card's row content before asserting on it). */
+ *  also wait for each card's row content before asserting on it). Under
+ *  parallel-suite load the fetches can exceed the default timeout, so give
+ *  the row-content assertions a generous window. */
 async function waitForAllCards() {
-  await waitFor(() => {
-    expect(screen.getByText("Categories")).toBeInTheDocument();
-    expect(screen.getByText("Merchant rules")).toBeInTheDocument();
-    expect(screen.getByText("Bank-category mappings")).toBeInTheDocument();
-    expect(
-      screen.queryByText("No bank-category mappings yet"),
-    ).not.toBeInTheDocument();
-    expect(screen.queryByText("No merchant rules yet")).not.toBeInTheDocument();
-    expect(screen.getByText("Debit Card Purchase")).toBeInTheDocument();
-    expect(screen.getAllByText(/uber/i).length).toBeGreaterThan(0);
-  });
+  await waitFor(
+    () => {
+      expect(screen.getByText("Categories")).toBeInTheDocument();
+      expect(screen.getByText("Merchant rules")).toBeInTheDocument();
+      expect(screen.getByText("Bank-category mappings")).toBeInTheDocument();
+      expect(
+        screen.queryByText("No bank-category mappings yet"),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText("No merchant rules yet")).not.toBeInTheDocument();
+      expect(screen.getByText("Debit Card Purchase")).toBeInTheDocument();
+      expect(screen.getAllByText(/uber/i).length).toBeGreaterThan(0);
+    },
+    { timeout: 4000 },
+  );
 }
 
 beforeEach(() => {

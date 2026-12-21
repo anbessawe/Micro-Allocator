@@ -4,6 +4,10 @@ import { toast } from "sonner";
 
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { Field } from "@/components/forms/Field";
+import {
+  AllocationVocabularyCard,
+  IncomeSourcesCard,
+} from "@/components/incomes/IncomeSourcesCard";
 import { RecurringSchedulesCard } from "@/components/recurring/RecurringSchedulesCard";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -259,6 +263,10 @@ export function IncomesSettingsTab() {
         kind="income"
         categoryOptions={categoryNames}
       />
+
+      <IncomeSourcesCard />
+
+      <AllocationVocabularyCard />
 
       <IncomesSettingsForm
         initial={state.data}

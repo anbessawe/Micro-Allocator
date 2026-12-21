@@ -132,6 +132,8 @@ export interface Transaction {
   direction?: string | null;
   /** S3: the account this transaction binds to (null until bound). */
   account_id?: number | null;
+  /** S4: the income source this deposit belongs to (null → Unassigned). */
+  source_id?: number | null;
 }
 
 export interface ChildSupportImpact {
@@ -666,6 +668,66 @@ export interface IncomeReport {
   income_percentages: Record<string, string>;
   monthly: IncomeMonthPoint[];
   transactions: Transaction[];
+  /** S4: persisted gross-to-net allocation slices per transaction id. */
+  allocations_by_transaction: Record<string, IncomeAllocationSlice[]>;
+}
+
+/* ------------------------------- Incomes S4 ------------------------------- */
+
+/** One gross-to-net allocation slice on a transaction (§5.1/R1). */
+export interface IncomeAllocationSlice {
+  allocation: string;
+  amount: string;
+}
+
+/** An income source — the R1/R2 "source" axis (§5.1). */
+export interface IncomeSource {
+  id: number;
+  name: string;
+  kind: "w2_employer" | "personal" | "other";
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface IncomeSourcesResponse {
+  sources: IncomeSource[];
+}
+
+/** The editable allocation vocabulary (KVState-backed, D12). */
+export interface AllocationVocabularyResponse {
+  allocations: string[];
+}
+
+/** One income source's aggregated deposits in the waterfall window. */
+export interface WaterfallSourceRow {
+  source: string;
+  amount: string;
+}
+
+/** One allocation's aggregated slice in the waterfall window. */
+export interface WaterfallAllocationRow {
+  allocation: string;
+  amount: string;
+}
+
+/** The gross-to-net waterfall report (§5.6 Incomes row, D4/D5/D12). */
+export interface IncomeWaterfallResponse {
+  period_start: string;
+  period_end: string;
+  net_deposits: string;
+  allocated: string;
+  unallocated: string;
+  by_source: WaterfallSourceRow[];
+  by_allocation: WaterfallAllocationRow[];
+  /** Latest W-2 box-1 gross (null until a W-2 document exists). */
+  w2_baseline: string | null;
+  /** The W-2 issuer ("" when no W-2 exists). */
+  w2_issuer: string;
+  /** The W-2 tax year (null when no W-2 exists). */
+  w2_year: number | null;
+  /** Deposits minus the W-2 gross baseline (null without a W-2). */
+  deposits_vs_gross: string | null;
 }
 
 export interface IncomeForecastPoint {

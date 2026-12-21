@@ -7,6 +7,7 @@ import { CategoryBreakdownCard } from "@/components/common/CategoryBreakdown";
 import { PeriodSelect } from "@/components/common/PeriodSelect";
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
+import { IncomeWaterfallCard } from "@/components/incomes/IncomeWaterfallCard";
 import { DataGrid } from "@/components/grid/DataGrid";
 import {
   DeleteActionCell,
@@ -136,6 +137,8 @@ export function IncomesReportTab() {
 
       {data && (
         <>
+          <IncomeWaterfallCard />
+
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <StatCard
               label="Total income"

@@ -1,0 +1,346 @@
+"""API integration tests for the S4 incomes rehaul (gross-to-net).
+
+Covers ``/api/incomes`` — sources CRUD, the editable allocation
+vocabulary and the waterfall report — plus the tracker wiring
+(``TransactionCreate.source_id``/``allocations``, delete/revert cascade
+cleanup and the income-report allocation surfacing). Runs against the
+shared in-memory SQLite database.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+
+from fastapi.testclient import TestClient
+
+from api import models  # noqa: F401  (register ORM models)
+from api.database import SessionLocal
+from tests.support import PASSWORD, login as _login
+
+SOURCES_URL = "/api/incomes/sources"
+ALLOCATIONS_URL = "/api/incomes/allocations"
+WATERFALL_URL = "/api/incomes/waterfall"
+
+
+def _create_transaction(
+    client: TestClient,
+    *,
+    description: str,
+    amount: str,
+    category: str = "Salary",
+    **overrides: object,
+) -> dict:
+    body: dict = {
+        "date": "2026-12-15T00:00:00",
+        "description": description,
+        "amount": amount,
+        "category": category,
+    }
+    body.update(overrides)
+    response = client.post("/api/tracker/transactions", json=body)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _create_source(client: TestClient, name: str, kind: str = "w2_employer") -> dict:
+    response = client.post(SOURCES_URL, json={"name": name, "kind": kind})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+# ---------------------------------------------------------------------------
+# Auth + sources CRUD
+# ---------------------------------------------------------------------------
+
+
+def test_income_endpoints_require_auth(client: TestClient) -> None:
+    assert client.get(SOURCES_URL).status_code == 401
+    assert client.get(ALLOCATIONS_URL).status_code == 401
+    assert client.get(WATERFALL_URL).status_code == 401
+
+
+def test_sources_crud_round_trip(client: TestClient) -> None:
+    _login(client)
+    assert client.get(SOURCES_URL).json() == {"sources": []}
+
+    source = _create_source(client, "ACME Corp")
+    assert source["name"] == "ACME Corp"
+    assert source["kind"] == "w2_employer"
+    assert source["notes"] == ""
+
+    # Case-insensitive duplicate name collides (409).
+    duplicate = client.post(SOURCES_URL, json={"name": "acme corp", "kind": "other"})
+    assert duplicate.status_code == 409
+    assert "already exists" in duplicate.json()["detail"]
+
+    # Blank name is rejected (400).
+    blank = client.post(SOURCES_URL, json={"name": "   ", "kind": "other"})
+    assert blank.status_code == 400
+
+    # Update re-knocks and renames.
+    updated = client.put(
+        f"{SOURCES_URL}/{source['id']}",
+        json={"name": "ACME Corp Inc", "kind": "personal", "notes": "primary employer"},
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["name"] == "ACME Corp Inc"
+    assert updated.json()["kind"] == "personal"
+    assert updated.json()["notes"] == "primary employer"
+
+    # Unknown id on update is a 404.
+    missing = client.put(
+        f"{SOURCES_URL}/999",
+        json={"name": "Ghost", "kind": "other"},
+    )
+    assert missing.status_code == 404
+
+    # Delete round-trips; the second delete is a 404.
+    assert client.delete(f"{SOURCES_URL}/{source['id']}").json() == {"deleted": True}
+    assert client.delete(f"{SOURCES_URL}/{source['id']}").status_code == 404
+    assert client.get(SOURCES_URL).json() == {"sources": []}
+
+
+# ---------------------------------------------------------------------------
+# Allocation vocabulary (KVState-backed, D12)
+# ---------------------------------------------------------------------------
+
+
+def test_allocation_vocabulary_seeded_and_editable(client: TestClient) -> None:
+    _login(client)
+    seeded = client.get(ALLOCATIONS_URL).json()
+    assert seeded["allocations"] == ["401k", "Healthcare", "Deferred Comp", "Garnishment", "Taxes"]
+
+    # Add + case-insensitive duplicate collision.
+    added = client.post(ALLOCATIONS_URL, json={"allocation": "Bonus Withholding"})
+    assert added.status_code == 200, added.text
+    assert "Bonus Withholding" in added.json()["allocations"]
+    duplicate = client.post(ALLOCATIONS_URL, json={"allocation": "bonus withholding"})
+    assert duplicate.status_code == 409
+
+    # Remove is case-insensitive; unknown names are a 400.
+    removed = client.delete(ALLOCATIONS_URL + "/Bonus Withholding")
+    assert removed.status_code == 200
+    assert "Bonus Withholding" not in removed.json()["allocations"]
+    unknown = client.delete(ALLOCATIONS_URL + "/Nope")
+    assert unknown.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# Transaction wiring: source_id + allocations
+# ---------------------------------------------------------------------------
+
+
+def test_transaction_source_and_allocations_round_trip(client: TestClient) -> None:
+    _login(client)
+    source = _create_source(client, "ACME Corp")
+    transaction = _create_transaction(
+        client,
+        description="PAYROLL",
+        amount="5000.00",
+        source_id=source["id"],
+        allocations=[
+            {"allocation": "401k", "amount": "500.00"},
+            {"allocation": "Taxes", "amount": "1200.00"},
+        ],
+    )
+    assert transaction["source_id"] == source["id"]
+
+    # The income report surfaces the persisted allocation slices.
+    report = client.get("/api/incomes/report?days=90").json()
+    assert report["allocations_by_transaction"][str(transaction["id"])] == [
+        {"allocation": "401k", "amount": "500.00"},
+        {"allocation": "Taxes", "amount": "1200.00"},
+    ]
+
+    # Deleting the transaction cascades its allocation rows away.
+    assert client.delete(f"/api/tracker/transactions/{transaction['id']}").status_code == 200
+    assert client.get("/api/incomes/report?days=90").json()["allocations_by_transaction"] == {}
+
+
+def test_transaction_allocation_validation_errors(client: TestClient) -> None:
+    _login(client)
+
+    # Unknown allocation name is rejected (400).
+    unknown = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": "2026-12-15T00:00:00",
+            "description": "PAYROLL",
+            "amount": "100.00",
+            "category": "Salary",
+            "allocations": [{"allocation": "Nope", "amount": "10.00"}],
+        },
+    )
+    assert unknown.status_code == 400
+    assert "Unknown allocation" in unknown.json()["detail"]
+
+    # Allocations on a payment transaction are rejected (income only).
+    payment = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": "2026-12-15T00:00:00",
+            "description": "RENT",
+            "amount": "-900.00",
+            "category": "Housing",
+            "allocations": [{"allocation": "Taxes", "amount": "10.00"}],
+        },
+    )
+    assert payment.status_code == 400
+    assert "only valid on income transactions" in payment.json()["detail"]
+
+    # An allocation larger than the transaction amount is rejected.
+    too_big = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": "2026-12-15T00:00:00",
+            "description": "PAYROLL",
+            "amount": "100.00",
+            "category": "Salary",
+            "allocations": [{"allocation": "Taxes", "amount": "150.00"}],
+        },
+    )
+    assert too_big.status_code == 400
+    assert "exceeds the transaction amount" in too_big.json()["detail"]
+
+    # Duplicate allocation names are rejected.
+    duplicate = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": "2026-12-15T00:00:00",
+            "description": "PAYROLL",
+            "amount": "100.00",
+            "category": "Salary",
+            "allocations": [
+                {"allocation": "Taxes", "amount": "10.00"},
+                {"allocation": "taxes", "amount": "5.00"},
+            ],
+        },
+    )
+    assert duplicate.status_code == 400
+    assert "Duplicate allocation" in duplicate.json()["detail"]
+
+    # Unknown source id is rejected.
+    missing_source = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": "2026-12-15T00:00:00",
+            "description": "PAYROLL",
+            "amount": "100.00",
+            "category": "Salary",
+            "source_id": 999,
+        },
+    )
+    assert missing_source.status_code == 400
+    assert "Unknown income source" in missing_source.json()["detail"]
+
+
+def test_import_revert_cascades_allocations(client: TestClient) -> None:
+    _login(client)
+    # Commit a CSV import whose income row carries no allocations (imports
+    # bind accounts/sources, not slices), then attach one manually and
+    # revert — the manual slice dies with the batch.
+    commit = client.post(
+        "/api/imports/commit",
+        json={
+            "filename": "payroll.csv",
+            "rows": [
+                {
+                    "line": 1,
+                    "date": "2026-12-15",
+                    "description": "PAYROLL",
+                    "amount": "2500.00",
+                    "category": "Salary",
+                }
+            ],
+        },
+    )
+    assert commit.status_code == 201, commit.text
+    result = commit.json()
+    assert result["imported"] == 1
+
+    # Attach an allocation slice to the imported row, then revert the batch.
+    transaction_id = result["transaction_ids"][0]
+    attached = client.put(
+        f"/api/tracker/transactions/{transaction_id}/allocations",
+        json=[{"allocation": "Taxes", "amount": "600.00"}],
+    )
+    assert attached.status_code == 200, attached.text
+
+    reverted = client.post(f"/api/imports/batches/{result['batch_id']}/revert")
+    assert reverted.status_code == 200, reverted.text
+    assert client.get("/api/incomes/report?days=90").json()["allocations_by_transaction"] == {}
+
+
+# ---------------------------------------------------------------------------
+# Waterfall report
+# ---------------------------------------------------------------------------
+
+
+def test_waterfall_requires_w2_placeholder_and_empty_window(client: TestClient) -> None:
+    _login(client)
+    data = client.get(WATERFALL_URL).json()
+    assert data["net_deposits"] == "0.00"
+    assert data["allocated"] == "0.00"
+    assert data["unallocated"] == "0.00"
+    assert data["by_source"] == []
+    assert data["by_allocation"] == []
+    # D5/D12: the W-2 baseline is absent until a W-2 document exists.
+    assert data["w2_baseline"] is None
+    assert data["w2_issuer"] == ""
+    assert data["w2_year"] is None
+    assert data["deposits_vs_gross"] is None
+
+
+def test_waterfall_aggregates_sources_and_allocations(client: TestClient) -> None:
+    _login(client)
+    employer = _create_source(client, "ACME Corp")
+    _create_transaction(
+        client,
+        description="PAYROLL",
+        amount="5000.00",
+        source_id=employer["id"],
+        allocations=[
+            {"allocation": "401k", "amount": "500.00"},
+            {"allocation": "Taxes", "amount": "1200.00"},
+        ],
+    )
+    # An unbound deposit lands under "Unassigned".
+    _create_transaction(client, description="GIFT FROM MOM", amount="100.00", category="Gifts & Inheritance")
+
+    data = client.get(WATERFALL_URL).json()
+    assert data["net_deposits"] == "5100.00"
+    assert data["allocated"] == "1700.00"
+    assert data["unallocated"] == "3400.00"
+    by_source = {row["source"]: row["amount"] for row in data["by_source"]}
+    assert by_source == {"ACME Corp": "5000.00", "Unassigned": "100.00"}
+    by_allocation = {row["allocation"]: row["amount"] for row in data["by_allocation"]}
+    assert by_allocation == {"401k": "500.00", "Taxes": "1200.00"}
+
+
+def test_waterfall_w2_baseline_variance(client: TestClient) -> None:
+    _login(client)
+    _create_transaction(client, description="PAYROLL", amount="5000.00")
+
+    this_year = date.today().year
+    db = SessionLocal()
+    try:
+        db.add(
+            models.TaxDocument(
+                tax_year=this_year,
+                issuer="ACME CORP",
+                form_type="W-2",
+                box1_wages=Decimal("90000.00"),
+                source_sha256="d" * 64,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    data = client.get(WATERFALL_URL).json()
+    assert data["w2_baseline"] == "90000.00"
+    assert data["w2_issuer"] == "ACME CORP"
+    assert data["w2_year"] == this_year
+    # Variance = net deposits (window) minus the W-2 gross baseline.
+    assert data["deposits_vs_gross"] == "-85000.00"

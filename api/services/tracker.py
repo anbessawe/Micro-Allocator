@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from api.database import money, parse_decimal
 from api.models import (
     FinancialCategory,
+    IncomeSource,
     MerchantRule,
     RecurringEntry,
     Transaction,
@@ -26,6 +27,8 @@ from api.schemas import (
     RecurringEntryUpdate,
     TransactionCreate,
 )
+
+from api.services import incomes as incomes_service
 
 ZERO = Decimal("0.00")
 PCT = Decimal("0.01")
@@ -287,6 +290,16 @@ def create_transaction(db: Session, payload: TransactionCreate) -> Transaction:
         if not is_income and amount > ZERO:
             raise ValueError("Payment transactions must have a negative amount")
 
+    # S4 (§5.1/R1): validate the source/allocation wiring before writing.
+    if payload.source_id is not None and db.get(IncomeSource, payload.source_id) is None:
+        raise ValueError(f"Unknown income source: {payload.source_id}")
+    allocation_entries = validate_payload_allocations(
+        db,
+        category,
+        amount,
+        [(entry.allocation, entry.amount) for entry in payload.allocations],
+    )
+
     transaction = Transaction(
         date=_normalize_dt(payload.date),
         description=description,
@@ -299,8 +312,12 @@ def create_transaction(db: Session, payload: TransactionCreate) -> Transaction:
         source=payload.source.strip() or "Manual",
         notes=payload.notes.strip(),
         account_id=payload.account_id,
+        source_id=payload.source_id,
     )
     db.add(transaction)
+    db.flush()
+    if allocation_entries:
+        incomes_service.replace_allocations(db, transaction, allocation_entries)
     db.commit()
     db.refresh(transaction)
     return transaction
@@ -327,9 +344,90 @@ def delete_transaction(db: Session, transaction_id: int) -> bool:
     transaction = db.get(Transaction, transaction_id)
     if transaction is None:
         return False
+    # S4 (§5.1/R1): allocation rows die with their transaction.
+    incomes_service.delete_allocations_for_transaction(db, transaction.id)
     db.delete(transaction)
     db.commit()
     return True
+
+
+def validate_allocations(
+    db: Session,
+    transaction: Transaction,
+    entries: List[Tuple[str, Decimal]],
+) -> List[Tuple[str, Decimal]]:
+    """Validate allocation slices against the vocabulary + the transaction.
+
+    Used by both :func:`create_transaction` and the
+    ``PUT /transactions/{id}/allocations`` surface (S4 wiring). Raises
+    ``ValueError`` for an unknown/duplicate name, a slice exceeding the
+    transaction amount, or slices on a non-income (or transfer) row.
+    """
+    is_income = _category_is_income(db, transaction.category)
+    is_transfer = _category_is_transfer(db, transaction.category)
+    if entries and (is_income is not True or is_transfer):
+        raise ValueError("Allocations are only valid on income transactions")
+    amount = parse_decimal(transaction.amount, field="transactions.amount")
+    vocabulary = {value.lower() for value in incomes_service.list_allocations(db)}
+    seen: set = set()
+    validated: List[Tuple[str, Decimal]] = []
+    for allocation, entry_amount in entries:
+        key = allocation.lower()
+        if key not in vocabulary:
+            raise ValueError(f"Unknown allocation: {allocation}")
+        if key in seen:
+            raise ValueError(f"Duplicate allocation: {allocation}")
+        seen.add(key)
+        if entry_amount > amount:
+            raise ValueError(
+                f"Allocation {allocation!r} exceeds the transaction amount"
+            )
+        validated.append((allocation, entry_amount))
+    return validated
+
+
+def validate_payload_allocations(
+    db: Session,
+    category: str,
+    amount: Decimal,
+    entries: List[Tuple[str, Decimal]],
+) -> List[Tuple[str, Decimal]]:
+    """Validate slices before the transaction row exists (create path).
+
+    Mirrors :func:`validate_allocations` for a not-yet-persisted
+    transaction (the create path validates before the row exists).
+    """
+    is_income = _category_is_income(db, category)
+    is_transfer = _category_is_transfer(db, category)
+    if entries and (is_income is not True or is_transfer):
+        raise ValueError("Allocations are only valid on income transactions")
+    vocabulary = {value.lower() for value in incomes_service.list_allocations(db)}
+    seen: set = set()
+    validated: List[Tuple[str, Decimal]] = []
+    for allocation, entry_amount in entries:
+        key = allocation.lower()
+        if key not in vocabulary:
+            raise ValueError(f"Unknown allocation: {allocation}")
+        if key in seen:
+            raise ValueError(f"Duplicate allocation: {allocation}")
+        seen.add(key)
+        if entry_amount > amount:
+            raise ValueError(
+                f"Allocation {allocation!r} exceeds the transaction amount"
+            )
+        validated.append((allocation, entry_amount))
+    return validated
+
+
+def replace_transaction_allocations(
+    db: Session,
+    transaction: Transaction,
+    entries: List[Tuple[str, Decimal]],
+) -> None:
+    """Validate + persist one transaction's allocation slices (S4 wiring)."""
+    validated = validate_allocations(db, transaction, entries)
+    incomes_service.replace_allocations(db, transaction, validated)
+    db.commit()
 
 
 def _child_support_impact(

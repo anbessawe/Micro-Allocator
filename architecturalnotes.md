@@ -325,8 +325,8 @@ Backfill (unbound-transaction assignment UI) rides with S1/S2.
 
 ## 9. Verification per slice
 
-Baseline: 312 backend / 371 frontend tests after S3 (S2, committed on
-`main` unpushed: 304 backend). Every slice:
+Baseline: 321 backend / 389 frontend tests after S4 (S3, committed on
+`main` unpushed: 312 backend). Every slice:
 `pytest tests/ -q`, `npx tsc --noEmit && npx vitest run && npm run build`,
 migration head assertion updated, README route/IA table updated,
 `architecturalnotes.md` §12 record appended. Real-file smoke: import the
@@ -457,4 +457,34 @@ migration head assertion updated, README route/IA table updated,
   rows and the create form (create/update send `account_id`; suggestions
   bind null), new `BankingReportTab.test.tsx` (3 tests). Tests: +8 backend
   (`test_api_accounts.py` reconciliation suite incl. binding round trips);
-  **312 backend / 371 frontend tests green** (tsc clean, build green).
+  **312 backend / 371 frontend tests green** (tsc clean, build green).- 2026-12-21: **S4 shipped (Incomes rehaul — the S4 commit on `main`,
+  unpushed; do not push without the user).** Backend: `income_sources`
+  table (name unique case-insensitively via the service, kind
+  `w2_employer|personal|other`, notes) + `income_allocations` table
+  (transaction FK, allocation, Decimal TEXT amount) + migration
+  `0012_income_sources` (additive; seeds the D12 default vocabulary into
+  `kv_state["income_allocations"]`; `transactions.source_id` nullable FK
+  via batch_alter_table + named FK/index); new `api/services/incomes.py`
+  (sources CRUD with `IncomeSourceNotFoundError`/`IncomeSourceConflictError`,
+  KVState vocabulary CRUD, `income_waterfall` — trailing-window
+  net-deposit/allocated/unallocated aggregation + by_source/by_allocation
+  breakdowns + latest W-2 box-1 baseline and deposits-vs-gross variance)
+  + `api/routers/incomes.py` (`/api/incomes`: sources CRUD, allocations
+  vocabulary, waterfall; 400/404/409 typed errors); tracker wiring —
+  `TransactionCreate.source_id`/`allocations` (validated: vocabulary
+  membership, duplicates, slice ≤ amount, income-only), new
+  `PUT /api/tracker/transactions/{id}/allocations`, delete + import
+  revert cascade allocation rows, `income_report` surfaces
+  `allocations_by_transaction`. Frontend: `IncomeWaterfallCard` in the
+  Incomes report tab (stat cards + source/allocation grids + W-2 badge/
+  variance block or the D5 pending placeholder), `IncomeSourcesCard` +
+  `AllocationVocabularyCard` in the Incomes settings tab (CRUD, grouped
+  by kind, loading/empty/error states), `lib/incomes.ts` helpers +
+  tests, `IncomeSourcesCard.test.tsx` (7 tests) +
+  `IncomeWaterfallCard.test.tsx` (3 tests). Tests: +9 backend
+  (`test_api_incomes.py`: auth gating, sources CRUD + 409/404, vocabulary
+  seeding/editing, transaction wiring validation, revert cascade,
+  waterfall aggregation + W-2 variance); **321 backend / 389 frontend
+  tests green** (tsc clean, build green). S6 (W-2 full wiring) still
+  awaits the W-2 template + investment statements (D7/D12); the D5
+  variance card is the placeholder until then.

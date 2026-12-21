@@ -13,7 +13,13 @@ A deterministic personal-finance and micro-investing workspace:
 - **Banking** (S1) — the accounts backbone: bank/card/lender accounts with
   normalized account numbers, per-account monthly money in/out reports, and
   import binding (CSV commits carry `account_id`; bank statements bind per
-  extracted account label). Transfers and reconciliation land in S2/S3.
+  extracted account label). Transfers shipped in S2, reconciliation in S3.
+- **Incomes rehaul** (S4) — gross-to-net modeling: income sources
+  (employer/client/person) + the editable allocation vocabulary
+  (401k, healthcare, deferred comp, garnishment, taxes), a waterfall
+  report splitting net deposits into allocated vs unallocated with the
+  source/allocation breakdowns, and the W-2 baseline variance placeholder
+  (lights up when a W-2 document exists).
 
 micro-allocator is a deterministic personal-finance and micro-investing
 workspace delivered as a React + FastAPI + PostgreSQL web application. The
@@ -360,7 +366,11 @@ verdict alert and a Capture now button.
   override. S3: schedules can bind to an account (`account_id`, nullable —
   the deposit/loan reconciliation compares bound schedules against the
   account's bound transactions); manual transactions carry the same
-  optional binding via `POST /api/tracker/transactions`.
+  optional binding via `POST /api/tracker/transactions`. S4: income
+  transactions can additionally carry a `source_id` (the income-source
+  axis) and `allocations` (the gross-to-net slices, validated against the
+  editable allocation vocabulary); the waterfall report
+  (`GET /api/incomes/waterfall`) aggregates them.
 - `monthly_growth_percent` compounds monthly starting from month 1's base value.
 - Forecast what-ifs can override `history_months`, `monthly_growth_percent`,
   `recurring_monthly_income` and the recurring schedule rows (`amount`,
@@ -513,7 +523,7 @@ Health check: `GET /api/health`
 PostgreSQL schemas are managed by Alembic (`alembic/`). `init_db()` runs
 `alembic upgrade head` on startup, serialized by a PostgreSQL advisory lock, and
 stamps databases created before Alembic at the baseline revision
-(`0001_baseline`) before upgrading to head (currently `0011_account_bindings`).
+(`0001_baseline`) before upgrading to head (currently `0012_income_sources`).
 SQLite test/local databases keep using `create_all`, and
 `tests/test_migrations.py` proves the revision matches the ORM models.
 
@@ -594,7 +604,29 @@ cd frontend && npm test && npm run build
 - `GET /api/overall/forecast/export.csv` (CSV download with provenance stamp)
 - `GET /api/overall/forecast/provenance` (one-line assumption provenance)
 - `GET /api/incomes/report|forecast|settings`, `PUT /api/incomes/settings`
-  (forecast accepts `baseline_method`/`baseline_exclude_outliers`)
+  (forecast accepts `baseline_method`/`baseline_exclude_outliers`; the
+  report also carries `allocations_by_transaction` — the persisted
+  gross-to-net slices per income transaction, S4)
+- `GET /api/incomes/sources`, `POST /api/incomes/sources`,
+  `PUT /api/incomes/sources/{id}`, `DELETE /api/incomes/sources/{id}` —
+  the R1/R2 income-source axis (S4 / §5.1): employer/client/person
+  sources with `kind` (`w2_employer|personal|other`); 400 blank name,
+  404 missing, 409 case-insensitive duplicate name.
+- `GET /api/incomes/allocations`, `POST /api/incomes/allocations`,
+  `DELETE /api/incomes/allocations/{name}` — the editable allocation
+  vocabulary (KVState-backed, D12): the names income transactions split
+  into (401k, Healthcare, Deferred Comp, Garnishment, Taxes by default).
+- `GET /api/incomes/waterfall?days=90` — the gross-to-net waterfall
+  report (S4 / §5.6/D4/D5/D12): net deposits split into allocated vs
+  unallocated, the source and allocation breakdowns, and the latest W-2
+  box-1 baseline with the deposits-vs-gross variance (null until a W-2
+  exists). Deterministic — no LLM.
+- `PUT /api/tracker/transactions/{id}/allocations` — replace one
+  transaction's allocation slices (validated against the vocabulary and
+  the transaction amount; income transactions only).
+- `POST /api/tracker/transactions` also accepts `source_id` and
+  `allocations` (S4): the source link and the gross-to-net slices on
+  manual income entries.
 - `GET /api/payments/report|forecast|settings`, `PUT /api/payments/settings`
   (forecast accepts `baseline_method`/`baseline_exclude_outliers`; settings
   carry `budget_targets` — monthly per-category targets, §11.8)

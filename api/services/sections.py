@@ -30,6 +30,7 @@ from api.models import (
     LedgerEntry,
     Transaction,
 )
+from api.services.incomes import _allocations_by_transaction
 from api.schemas import (
     CALIBRATION_SECTIONS,
     CalibrationEntry,
@@ -2002,6 +2003,8 @@ def income_report(db: Session, days: int = 90) -> Dict[str, Any]:
         }
         for key, value in sorted(monthly.items())
     ]
+    # S4 (§5.1/R1): surface the persisted gross-to-net allocation slices.
+    allocations_by_transaction = _allocations_by_transaction(db)
     return {
         "period_start": start,
         "period_end": end,
@@ -2010,6 +2013,13 @@ def income_report(db: Session, days: int = 90) -> Dict[str, Any]:
         "income_percentages": percentages,
         "monthly": monthly_points,
         "transactions": transactions,
+        "allocations_by_transaction": {
+            tx_id: [
+                {"allocation": entry["allocation"], "amount": money(entry["amount"])}
+                for entry in entries
+            ]
+            for tx_id, entries in allocations_by_transaction.items()
+        },
     }
 
 
