@@ -228,10 +228,10 @@ class CategoryResponse(BaseModel):
     #: excluded from the income/payment reports. Mutually exclusive with
     #: ``is_income``.
     is_transfer: bool = False
-    #: §12.7c sign-mismatch sink: sign-agnostic payment-side category
-    #: (the seeded ``Refund``) — accepts either row sign but still counts
-    #: as a payment in the reports. Mutually exclusive with
-    #: ``is_income``.
+    #: §12.7c sign-mismatch sink: sign-agnostic INCOME-side category (the
+    #: seeded ``Refund``) — a refund is money coming back INTO the card, so
+    #: it accepts either row sign and counts as income in the reports.
+    #: Mutually exclusive with ``is_transfer``.
     sign_agnostic: bool = False
     parent_category: Optional[str] = None
     #: Exact-name row count across transactions, merchant rules and
@@ -248,8 +248,9 @@ class CategoryCreate(BaseModel):
     #: S2: create a transfer category (sign-agnostic; mutually exclusive
     #: with ``is_income`` — a transfer category is never an income one).
     is_transfer: bool = False
-    #: §12.7c: create a sign-agnostic payment-side category (Refund et
-    #: al.). Mutually exclusive with ``is_income``.
+    #: §12.7c: create a sign-agnostic category (Refund et al.) — a refund
+    #: is money back INTO the card, so it accepts either row sign and
+    #: counts as income. Mutually exclusive with ``is_transfer``.
     sign_agnostic: bool = False
 
     @field_validator("name", "description")
@@ -261,8 +262,6 @@ class CategoryCreate(BaseModel):
     def _reject_income_and_transfer(self) -> "CategoryCreate":
         if self.is_income and self.is_transfer:
             raise ValueError("A category cannot be both income and transfer")
-        if self.is_income and self.sign_agnostic:
-            raise ValueError("A category cannot be both income and sign-agnostic")
         return self
 
 

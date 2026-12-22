@@ -52,6 +52,15 @@ const CATEGORIES: Category[] = [
     parent_category: null,
     usage_count: 0,
   },
+  {
+    id: 5,
+    name: "Refund",
+    description: "Refunds, credits and reversals (money back into the card)",
+    is_income: true,
+    sign_agnostic: true,
+    parent_category: null,
+    usage_count: 0,
+  },
 ];
 
 function renderCard(
@@ -87,6 +96,19 @@ describe("CategoriesCard — list rendering", () => {
     expect(rowFor("Uncategorized").textContent).toContain("Unused");
     expect(rowFor("Housing").textContent).toContain("Unused");
     expect(rowFor("Salary").textContent).toContain("· income ·");
+  });
+
+  it("labels a sign-agnostic category (Refund) as income (§12.7c)", () => {
+    renderCard();
+    // A refund is money back INTO the card — income-side even though the
+    // export may sign it negative. The description also contains "Refund"
+    // ("money back into the card"), so scope the heading query to the row
+    // paragraph instead of the bare text.
+    const rows = screen.getAllByText(/^Refund/);
+    const heading = rows.find((element) => element.tagName === "P");
+    expect(heading).toBeDefined();
+    const row = heading?.closest("li");
+    expect(row?.textContent).toContain("· income ·");
   });
 
   it("shows the empty state when there are no categories", () => {

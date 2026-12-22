@@ -60,14 +60,16 @@ TRANSFER_CATEGORY = (
     "Money moved between your own accounts (card payments, internal transfers)",
 )
 
-#: §12.7c: the sign-mismatch sink — a sign-agnostic PAYMENT-side category
-#: (refunds, credits, reversals). Bank labels whose app category carries
-#: the opposite sign of the row (e.g. "Airfare" expenses) resolve here
-#: instead of proposing a duplicate category with the other sign. Unlike
-#: ``is_transfer``, Refund rows still count as payments in the reports.
+#: §12.7c: the sign-mismatch sink — a sign-agnostic INCOME-side category
+#: (refunds, credits, reversals). A refund is money coming back INTO the
+#: card, so it counts as income even when the export signs it negative.
+#: Bank labels whose app category carries the opposite sign of the row
+#: (e.g. "Airfare" expenses) resolve here instead of proposing a duplicate
+#: category with the other sign. Unlike ``is_transfer``, Refund rows still
+#: count in the reports (income bucket).
 REFUND_CATEGORY = (
     "Refund",
-    "Refunds, credits and reversals (sign-mismatched rows)",
+    "Refunds, credits and reversals (money back into the card)",
 )
 
 #: Seeded bank-category alias: the card issuer's ``Payment/Credit`` label
@@ -117,9 +119,10 @@ def seed_defaults(db: Session) -> None:
     else:
         transfer.description = transfer_description
         transfer.is_transfer = True
-    # §12.7c: the Refund sink is sign-agnostic but payment-side (unlike
-    # transfers it stays in the reports). Idempotent insert + keep the
-    # description/flags current.
+    # §12.7c: the Refund sink is sign-agnostic but income-side — a refund
+    # is money coming back INTO the card, so it counts as income even when
+    # the export signs it negative (unlike transfers it stays in the
+    # reports). Idempotent insert + keep the description/flags current.
     refund_name, refund_description = REFUND_CATEGORY
     refund = categories_by_name.get(refund_name)
     if refund is None:
@@ -127,13 +130,13 @@ def seed_defaults(db: Session) -> None:
             FinancialCategory(
                 name=refund_name,
                 description=refund_description,
-                is_income=False,
+                is_income=True,
                 sign_agnostic=True,
             )
         )
     else:
         refund.description = refund_description
-        refund.is_income = False
+        refund.is_income = True
         refund.sign_agnostic = True
     # Flush so the alias seed below can resolve the freshly inserted
     # transfer category by name (a fresh DB has none until this runs).

@@ -1082,14 +1082,15 @@ def test_sign_mismatched_bank_label_resolves_to_refund(client: TestClient) -> No
 
 def test_refund_category_is_seeded_and_sign_agnostic(client: TestClient) -> None:
     """The Refund sink is seeded on a fresh DB and carries the
-    sign-agnostic flag (reports still count it as a payment)."""
+    sign-agnostic flag (a refund is money back INTO the card — income-side
+    even when the export signs it negative; reports count it as income)."""
     _login(client)
     categories = client.get("/api/tracker/categories").json()
     refund = next(
         (entry for entry in categories if entry["name"] == "Refund"), None
     )
     assert refund is not None
-    assert refund["is_income"] is False
+    assert refund["is_income"] is True
     assert refund["sign_agnostic"] is True
 
 

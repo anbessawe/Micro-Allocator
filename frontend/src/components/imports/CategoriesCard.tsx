@@ -27,9 +27,11 @@ import {
 } from "@/lib/importQueue";
 import type { Category } from "@/types";
 
-/** Human label for a category's sign class (S2: three classes). */
+/** Human label for a category's sign class (S2: three classes; §12.7c:
+ *  a sign-agnostic category is income-side — money back into the card). */
 function categoryKindLabel(category: Category): string {
   if (category.is_transfer) return "transfer";
+  if (category.sign_agnostic) return "income";
   return category.is_income ? "income" : "payment";
 }
 
