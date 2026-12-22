@@ -49,7 +49,11 @@ import {
   maskTin,
 } from "@/lib/documents";
 import type { BankRow } from "@/lib/documents";
-import { accountDisplayName, parseAccountLabel } from "@/lib/accounts";
+import {
+  accountDisplayName,
+  parseAccountLabel,
+  UNBOUND_VALUE,
+} from "@/lib/accounts";
 import { formatPercent } from "@/lib/format";
 import type { DocumentQueueItem } from "@/lib/importQueue";
 import { queueStatusLabel } from "@/lib/importQueue";
@@ -59,12 +63,6 @@ import type {
   DocumentKind,
   MortgageSuggestion,
 } from "@/types";
-
-/** Select value meaning "leave this account label unbound". */
-const UNBOUND_VALUE = "__unbound__";
-
-/** Select value meaning "create a new account from the parsed label". */
-const NEW_ACCOUNT_VALUE = "__new__";
 
 /**
  * "(document #7 · batch #3)" / "(batches #3, #4)" reference for the
@@ -421,6 +419,20 @@ export function DocumentImportItem({
     onCommit();
   }
 
+  /** What the card's Commit button will do, stated on the button itself:
+   *  an open draft means "create the account and commit"; otherwise the
+   *  plain commit (bound or unbound per the panel's choices). */
+  const commitLabel = (() => {
+    if (item.status === "committing") return "Saving…";
+    const drafts = Object.keys(item.accountDrafts ?? {});
+    if (drafts.length > 0) {
+      return drafts.length === 1
+        ? "Create account & commit"
+        : `Create ${drafts.length} accounts & commit`;
+    }
+    return "Commit";
+  })();
+
   const body = () => {
     if (item.status === "previewing") {
       return <LoadingState label="Extracting…" />;
@@ -605,59 +617,98 @@ export function DocumentImportItem({
                               draft={draft}
                               onChange={(next) => onAccountDraftChange?.(label, next)}
                               onSubmit={() => {
-                                // The form's button commits the item — the
-                                // draft is already in the queue, so the
-                                // commit creates the account and binds the
-                                // label's rows in one step.
-                                attemptCommit();
+                                // "Create account" only KEEPS the draft —
+                                // creating and committing are different
+                                // actions; the card's contextual Commit
+                                // button ("Create account & commit") is the
+                                // one that fires.
+                                onAccountDraftChange?.(label, draft);
                               }}
                               onCancel={() => onAccountDraftChange?.(label, null)}
                               busy={createBusy || busy}
-                              submitLabel="Create account & commit"
-                              labelHint="The commit creates this account — edit any field first."
+                              submitLabel="Create account"
+                              labelHint="Keeps the draft — the Commit button below creates the account and imports the rows."
                             />
                           ) : (
-                            <Select
-                              value={
-                                selection === null ? UNBOUND_VALUE : String(selection)
-                              }
-                              onValueChange={(value) => {
-                                if (value === NEW_ACCOUNT_VALUE) {
-                                  openDraft(label);
-                                  return;
-                                }
-                                onAccountSelectionChange(
-                                  label,
-                                  value === UNBOUND_VALUE ? null : Number(value),
-                                );
-                              }}
-                            >
-                              <SelectTrigger
-                                id={`account-select-${item.key}-${index}`}
-                                className="h-8"
-                              >
-                                <SelectValue placeholder="Choose account" />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value={UNBOUND_VALUE}>
+                            <div className="flex flex-col gap-1.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant={selection === null ? "default" : "outline"}
+                                  onClick={() =>
+                                    onAccountSelectionChange(label, null)
+                                  }
+                                  aria-pressed={selection === null}
+                                >
                                   Leave unbound
-                                </SelectItem>
-                                <SelectItem value={NEW_ACCOUNT_VALUE}>
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => openDraft(label)}
+                                >
                                   New account…
-                                </SelectItem>
-                                {accounts.map((account) => (
-                                  <SelectItem
-                                    key={account.id}
-                                    value={String(account.id)}
+                                </Button>
+                                {accounts.length > 0 && (
+                                  <Select
+                                    value={
+                                      selection === null
+                                        ? UNBOUND_VALUE
+                                        : String(selection)
+                                    }
+                                    onValueChange={(value) =>
+                                      onAccountSelectionChange(
+                                        label,
+                                        value === UNBOUND_VALUE ? null : Number(value),
+                                      )
+                                    }
                                   >
-                                    {accountDisplayName(account)}
-                                    {account.account_number !== ""
-                                      ? ` (${account.account_number})`
-                                      : ""}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
+                                    <SelectTrigger
+                                      id={`account-select-${item.key}-${index}`}
+                                      className="h-8 w-44"
+                                      aria-label={`Bind ${label} to an existing account`}
+                                    >
+                                      <SelectValue placeholder="Choose account" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                      <SelectItem value={UNBOUND_VALUE}>
+                                        Leave unbound
+                                      </SelectItem>
+                                      {accounts.map((account) => (
+                                        <SelectItem
+                                          key={account.id}
+                                          value={String(account.id)}
+                                        >
+                                          {accountDisplayName(account)}
+                                          {account.account_number !== ""
+                                            ? ` (${account.account_number})`
+                                            : ""}
+                                        </SelectItem>
+                                      ))}
+                                    </SelectContent>
+                                  </Select>
+                                )}
+                              </div>
+                              {selection !== null && (
+                                <p className="text-xs text-muted-foreground">
+                                  Binding to{" "}
+                                  {(() => {
+                                    const bound = accounts.find(
+                                      (account) => account.id === selection,
+                                    );
+                                    return bound
+                                      ? accountDisplayName(bound) +
+                                          (bound.account_number !== ""
+                                            ? ` (${bound.account_number})`
+                                            : "")
+                                      : "";
+                                  })()}
+                                  {" — use the buttons or the list to change."}
+                                </p>
+                              )}
+                            </div>
                           )}
                         </div>
                       );
@@ -750,7 +801,7 @@ export function DocumentImportItem({
               ) : (
                 <Upload className="size-3.5" />
               )}
-              {item.status === "committing" ? "Saving…" : "Commit"}
+              {commitLabel}
             </Button>
           )}
           {item.status === "error" && (

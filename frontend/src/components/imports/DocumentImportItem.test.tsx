@@ -569,6 +569,16 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     label: "NFCU EveryDay Checking",
   });
 
+  /** A second account the tests bind against (the matched ACCOUNT id is the
+   *  preview's pre-selection, so choosing IT fires no onValueChange). */
+  const OTHER_ACCOUNT = accountFixture({
+    id: 12,
+    institution: "Capital One",
+    kind: "credit_card",
+    account_number: "9999",
+    label: "Capital One Quicksilver",
+  });
+
   function bankPreviewWithLabels(): DocumentPreview {
     return preview({
       kind: "bank_statement",
@@ -611,7 +621,7 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     render(
       <DocumentImportItem
         item={item}
-        accounts={[ACCOUNT]}
+        accounts={[ACCOUNT, OTHER_ACCOUNT]}
         onAccountSelectionChange={vi.fn()}
         {...handlers}
         {...props}
@@ -622,35 +632,66 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
 
   it("renders one bind Select per account label", () => {
     renderBankItem();
-    const select = screen.getByLabelText("EveryDay Checking - 7077096985");
-    expect(select).toBeInTheDocument();
+    // The panel is explicit buttons now: "Leave unbound" + "New account…"
+    // plus the existing-account Select (only when accounts exist).
+    expect(
+      screen.getByRole("button", { name: "Leave unbound" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "New account…" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Bind EveryDay Checking - 7077096985 to an existing account"),
+    ).toBeInTheDocument();
   });
 
-  it("routes a selection change through onAccountSelectionChange", () => {
+  it("shows the Binding-to caption when a label matches an account", () => {
+    renderBankItem();
+    // The preview's match pre-selects the account, so the caption names it.
+    expect(screen.getByText(/Binding to NFCU EveryDay Checking/)).toBeInTheDocument();
+  });
+
+  it("routes the Leave unbound button through onAccountSelectionChange", () => {
     const onAccountSelectionChange = vi.fn();
     renderBankItem({}, { onAccountSelectionChange });
-    const select = screen.getByLabelText("EveryDay Checking - 7077096985");
-    fireEvent.click(select);
-    fireEvent.click(screen.getByText("Leave unbound"));
+    fireEvent.click(screen.getByRole("button", { name: "Leave unbound" }));
     expect(onAccountSelectionChange).toHaveBeenCalledWith(
       "EveryDay Checking - 7077096985",
       null,
     );
   });
 
+  it("routes an existing-account Select choice through onAccountSelectionChange", () => {
+    const onAccountSelectionChange = vi.fn();
+    renderBankItem({}, { onAccountSelectionChange });
+    const select = screen.getByLabelText(
+      "Bind EveryDay Checking - 7077096985 to an existing account",
+    );
+    fireEvent.click(select);
+    // The matched account is the current selection (no onValueChange); pick
+    // the OTHER account so the choice actually fires.
+    fireEvent.click(
+      screen.getByRole("option", {
+        name: "Capital One Quicksilver (9999)",
+      }),
+    );
+    expect(onAccountSelectionChange).toHaveBeenCalledWith(
+      "EveryDay Checking - 7077096985",
+      12,
+    );
+  });
+
   it("hides the binding block when the parent passes no selection handler", () => {
     renderBankItem({}, { onAccountSelectionChange: undefined });
     expect(
-      screen.queryByLabelText("EveryDay Checking - 7077096985"),
+      screen.queryByRole("button", { name: "Leave unbound" }),
     ).toBeNull();
   });
 
   it("opens the create form pre-filled from the parsed label", () => {
     const onAccountDraftChange = vi.fn();
     renderBankItem({}, { onAccountDraftChange });
-    const select = screen.getByLabelText("EveryDay Checking - 7077096985");
-    fireEvent.click(select);
-    fireEvent.click(screen.getByText("New account…"));
+    fireEvent.click(screen.getByRole("button", { name: "New account…" }));
     expect(onAccountDraftChange).toHaveBeenCalledWith(
       "EveryDay Checking - 7077096985",
       {
@@ -730,7 +771,8 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     );
   });
 
-  it("the form's button commits the item (Create account & commit)", () => {
+  it("the form's Create account keeps the draft; the card's button commits", () => {
+    const onAccountDraftChange = vi.fn();
     const onCommit = vi.fn();
     renderBankItem(
       {
@@ -744,11 +786,30 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
           },
         },
       },
-      { onAccountDraftChange: vi.fn(), onCommit },
+      { onAccountDraftChange, onCommit },
     );
+    // The form's button only keeps the draft (create ≠ commit).
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    expect(onAccountDraftChange).toHaveBeenCalledWith(
+      "EveryDay Checking - 7077096985",
+      expect.objectContaining({ display_name: "My Checking" }),
+    );
+    expect(onCommit).not.toHaveBeenCalled();
+    // The card's contextual button says what the commit will do.
+    expect(
+      screen.getByRole("button", { name: "Create account & commit" }),
+    ).toBeInTheDocument();
     fireEvent.click(
       screen.getByRole("button", { name: "Create account & commit" }),
     );
+    expect(onCommit).toHaveBeenCalledTimes(1);
+  });
+
+  it("the card's button stays plain Commit without an open draft", () => {
+    const onCommit = vi.fn();
+    renderBankItem({}, { onCommit });
+    expect(screen.getByRole("button", { name: "Commit" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Commit" }));
     expect(onCommit).toHaveBeenCalledTimes(1);
   });
 });
