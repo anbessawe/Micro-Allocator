@@ -168,6 +168,21 @@ Still candidates: broker positions/order-history visibility in the Investments r
 - **Prod:** the NFCU suggestion now offers `duration_months: 95`; the two seeded schedules were set to 360 (editable in Recurring schedules — the user may want 95/82 instead).
 - **Note:** the frontend seed flow (`mortgageScheduleSeed`) passes `duration_months` through unchanged — no frontend change needed.
 
+### 12.7g Transaction edit surface — PUT /transactions/{id} (2026-12-22, pushed `3e452f8`)
+
+- **Why (user ask):** transaction rows (transfers, payments, incomes) were delete-only — a mis-typed amount, category or note required delete+re-add. The user wanted "update or modify or change some items" in place.
+- **Backend:** `TransactionUpdate` schema (full editable surface mirroring `TransactionCreate` minus allocations; `extra="forbid"`, stripped text, non-zero amount), `tracker_service.update_transaction` (re-runs the create-path sign/category validation — transfer + sign-agnostic categories accept either sign; validates `source_id`/`account_id` bindings; returns `None` for an unknown id) and `PUT /api/tracker/transactions/{id}` (404 missing / 400 validation, collapsing `ValueError` like every other endpoint). The router-level catch was a real bug caught by the tests: the first version let the service `ValueError` bubble as 500.
+- **Frontend:** `TransactionEditDialog` — a pre-filled inline dialog (date, signed amount, description, category, subcategory, source label, income source, notes, child-support flag) with Escape/backdrop close, loading/error/empty states and the backend 400 detail surfaced in-dialog; `EditActionCell` grid renderer + `GridActionContext.onEdit`; wired into the Payments and Incomes transaction grids (edit column beside delete). `TransactionUpdate` type.
+- **Tests:** +6 backend (edit-in-place + report re-aggregation, sign-mismatch 400s incl. transfer/Refund accept-either, 404, unknown-category 400/zero 422, auth, source bind/unbind) and +6 frontend (pre-fill+PUT payload, 400 surfacing, Escape-cancel, categories loading, retry, source selection) — **363 backend / 445 frontend green**, tsc clean, build green.
+- **Gotchas:** the Radix Select trigger's accessible name collides with the dialog title, so the tests find it by `aria-label` attribute; jsdom lacks `Element.prototype.scrollIntoView` which Radix Select calls on the hovered item — stubbed once at module scope.
+
+### 12.7h Category-breakdown pie charts (2026-12-22, pushed `3050f78`)
+
+- **Why (user ask):** the category-breakdown row grids ("Payments by category", "Income by category", the Overall pair) ate vertical space; the user wanted pie charts to save room. No chart library in `package.json` — the app hand-rolls SVG charts (`MultiLineChart` precedent, shared palette), so the donut follows that pattern with no new deps.
+- **Frontend:** `CategoryPieChart` — one arc per category sized by share (largest slice from 12 o'clock, clockwise), full ring for a single category, 8-color palette (MultiLineChart's 6 + 2), near-full-circle sweep clamped, slice `<title>` tooltips and the legend carrying the exact decimal strings (money never passes through float math; `toFixed` on the geometry number only). `CategoryBreakdownCard` gains a **pie/table toggle**: the donut+legend is the compact default; Table restores the AG-Grid rows; the toggle hides when there are no rows. Used by Payments Report, Incomes Report and the Overall pair — no call-site changes needed.
+- **Tests:** +5 (pie default + legend exact amounts, table toggle, empty toggle hidden, arc geometry/one-category ring/non-positive input) — **450 frontend green** (2 old row-grid tests replaced by the pie-default + toggle tests), tsc clean, build green.
+- **Verified on prod:** the login page and all report tabs render after deploy (`3050f78`); the Payments/Incomes/Overall breakdowns show the donut by default with the Table fallback one click away.
+
 ### 12.7c Sign-mismatch → Refund sink (2026-12-22, unpushed)
 
 - **Why:** the fresh-import preview of the real Capital One export showed
