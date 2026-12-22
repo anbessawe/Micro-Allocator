@@ -564,6 +564,21 @@ def _suggest_category(
             transfer_names=transfers,
         )
         if source != "new":
+            # §12.7c sign-mismatch sink: the resolved category may carry
+            # the OPPOSITE sign of the row (the card export flipped it —
+            # e.g. a positive "Health Care" row against the payment-side
+            # Healthcare category). File it under the seeded Refund
+            # category instead of the sign-incompatible match. A transfer
+            # target (``is_transfer``) is exempt — transfers accept
+            # EITHER sign by design (D10), so they never "mismatch".
+            if (
+                refund_name is not None
+                and proposed is not None
+                and proposed not in transfers
+                and categories.get(proposed) is not None
+                and categories[proposed] != row_is_income
+            ):
+                return refund_name, "mapped"
             return proposed, source
     lowered = description.lower()
     loaded_rules: Sequence[MerchantRule] = (
