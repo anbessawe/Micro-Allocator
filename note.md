@@ -1,6 +1,6 @@
 # Handoff Note — micro-allocator
 
-**Snapshot:** 2026-12-21 · code HEAD = the `.md` consolidation commit on `main` (on top of the CODEBASE map refresh `23f3ae8`, which sits on the import auto-create slice `fa93f6f`). **Everything is pushed; CI green; prod runs the `869d6ef` image** (the `fa93f6f` + docs deploy walkthrough is pending — Banking settings → imports → Banking report).
+**Snapshot:** 2026-12-21 · `main` HEAD = the consolidation-round-2 docs commit (on top of `278a5bb` PeriodPicker, `fb24c25` bind-batch card, `d47e1f3` prod credentials, `7f28cb2` working-style rule, `4622070` runner fix, `87400af` password slice, `74df146` docs consolidation). **Everything pushed; CI green; prod runs the `278a5bb` image** (bind-batch card + PeriodPicker + runner fix + password slice + docs — all live). **346 backend / 430 frontend tests green**; tsc clean; build green.
 
 **This file is the narrative + backlog layer.** Before editing, read `CODEBASE.md` first — it is the orientation map (folder/symbol map, verification commands, deploy, gotchas) and supersedes this note's old §1–§6 (rules, verification, shipping, code map, contracts, gotchas — all folded into `CODEBASE.md` / `README.md` / `architecturalnotes.md`). The rehaul's decision log (D1–D14), target architecture and slice plan live in `architecturalnotes.md`; the user-facing product docs live in `README.md`; the standing rules live in `AGENTS.md` + `.opencode/rules/*.md`. Section numbering below is preserved so the `specs/*.md` cross-references (§11.xa, §12.xa/b) stay valid.
 
@@ -8,19 +8,18 @@
 
 ## 0. TL;DR
 
-- **Just shipped (pushed `fa93f6f` + docs `23f3ae8`):** the **import auto-create slice** — statement labels that no account matches are now **silently auto-created at commit** (`_account_spec_from_label` + `_auto_create_account` in `api/services/documents.py`: digits-first → institution+number → label-as-institution; a bad label never fails the commit, it stays unbound with a warning), `DocumentCommitResult.bound_accounts` carries the label → account map, the frontend renders the post-commit **`CommitConfirmation`** panel (imported/skipped counts, label → account, "Auto-created" badge, Banking-settings hint) and calls `accounts.reload()`. `account_ids` are sent on both commit paths with `defaultBankSelections` pre-seeded. Golden fixtures updated for the new contract (an unbound group resolves via number-matching or auto-create, D11). **332 backend / 410 frontend tests green**; tsc clean, build green. See the §12 record in `architecturalnotes.md`.
-- **Just shipped (the `.md` consolidation commit):** the docs consolidation — `CODEBASE.md` absorbs the live gotchas + line-ref fixes; this note trims its duplicated §1–§6; README config drift fixed; `architecturalnotes.md` decision log flipped to shipped statuses.
-- **Shipped before that:** S1–S5 (accounts backbone, transfers, reconciliation, incomes rehaul, forecast wiring — records in `architecturalnotes.md` §12), the pair_legs from/to fix `869d6ef`, the mortgage-sniff fix `2cd5c39`, the bank-statement commit fix `279b53b`, the audit-fix slices `3bf42f4`/`85fa28c`, §12.1 bank-category mapping, §12.2 Imports hub, §11.1–§11.9. See §12.1a–§12.7a for the per-slice records.
-- **Prod:** 455 transactions (2025-01 → 2026-01), 7 batches (2 reverted), 5 document_imports, **0 accounts / 0 recurring entries / 0 merchant rules** — reports gated on accounts look empty until the first import binds accounts. The deploy walkthrough is the next user step.
-- **Next work:** the prod deploy + UI walkthrough (Banking settings first — accounts + batch binding gate the Banking report/forecast tabs), then the value/comeback assessment. S6 (investments/401k) still awaits the W-2 template + investment statements (D7/D12).
-- **Queued (offered, unapproved):** router `ValueError→400` boilerplate collapse (38 identical blocks → typed `NotFoundError`/`ConflictError`/`UnprocessableError`); incomes/forecast latest-tx anchoring fix; BankingSettings bind-batch card (`batch_account_labels` + `POST /api/accounts/bind` for the 455 unbound prod rows); mortgage schedule-seed offer at commit.
+- **Just shipped (pushed `278a5bb`):** the **PeriodPicker** — the Overall/Incomes/Payments report tabs' period control is now a picker with a **This-month default** (month-start → today), the trailing-day presets (30/90/180/365), a Year (current −3) + Month select for a whole calendar month, and From/To date inputs for an arbitrary range or a single date. Backend: the three report endpoints accept optional `start`/`end` ISO dates (explicit range wins; `days` stays the fallback; inverted/oversized → 400). Old `PeriodSelect` deleted. See the §12 record in `architecturalnotes.md`.
+- **Just shipped (pushed `fb24c25`):** the **bind-batch card** — Banking settings lists every non-reverted import batch with unbound rows (`ImportBatchResponse.unbound_count`); Bind posts `/api/accounts/bind {account_id, import_batch_id}` per batch and reloads both lists.
+- **Shipped before that:** the **password slice** (`87400af`: `kv_state` `app_password_hash` override + `POST /api/auth/password` + `ChangePasswordCard`), the **CI runner re-entry fix** (`4622070`), the **prod-credentials docs** (`d47e1f3`), the **working-style rule** (`7f28cb2`), the **docs consolidation** (`74df146`), S1–S5 (accounts backbone, transfers, reconciliation, incomes rehaul, forecast wiring), the pair_legs from/to fix `869d6ef`, the mortgage-sniff fix `2cd5c39`, the bank-statement commit fix `279b53b`, the audit-fix slices `3bf42f4`/`85fa28c`, §12.1 bank-category mapping, §12.2 Imports hub, §11.1–§11.9. Records: `architecturalnotes.md` §12 (rehaul + this session's slices) and §11.xa/§12.xa below (the older slices, kept for the specs' cross-references).
+- **Prod:** DB **wiped 2026-12-21** for a fresh import — 0 transactions / 0 batches / 0 doc imports / 0 accounts; 38 financial_categories + kv_state aliases kept. Prod runs `278a5bb`; credentials in `CODEBASE.md` §6. The fresh-import walkthrough (Banking settings first — accounts + batch binding gate the Banking report/forecast tabs) is the next user step.
+- **Next work (user's queued order):** 1. **mortgage schedule-seed offer at commit**; 2. **incomes/forecast latest-tx anchoring fix**; 3. **router `ValueError→400` boilerplate collapse** (58 identical blocks across 8 routers). S6 (investments/401k) still awaits the user's W-2 template + investment statements (D7/D12).
 - **Skipped per user (2026-12-20) — do not raise again unless re-opened:** OCR degradation/vision fallback, bulk import workflows (OFX/QFX), multi-user/household, PWA/mobile polish (§11.10).
 
 ---
 
 ## 11. Feature & improvement backlog — qwen4 work briefs (added 2026-12-20)
 
-**Status:** proposed by the lead at the user's request; the user asked for this list to be written in the notes **so qwen4 can start on it**. **§11.1–§11.9 are all SHIPPED and committed as `0eff160`**; §11.10 skipped per user 2026-12-20. Code base state at the time the briefs were written: HEAD `8b9aac0`, 148 backend / 149 frontend tests green, migration head `0007_tax_documents_form_type`.
+**Status:** §11.1–§11.9 are **all SHIPPED** (committed `0eff160`; implementation records §11.1a–§11.9a below; designs in the lead-approved `specs/*.md`). §11.10 skipped per user 2026-12-20. The original self-contained BRIEFs were removed in consolidation round 2 — each spec carries the contract, formulas, routes and tests.
 
 ### 11.0 How qwen4 should work a slice
 
@@ -36,7 +35,7 @@ Read first: `AGENTS.md`, `.opencode/rules/*.md`, `CODEBASE.md` (the orientation 
 - No `any`, `@ts-ignore`, bare `except`, `# pragma`, TODO stubs, or suppressed type errors. Surgical edits only — do not reformat unrelated code.
 
 **Workflow per slice:**
-1. Pick the first unchecked slice in the index (§11.0a). Start with 11.1. Read the referenced files end-to-end for the touched functions.
+1. Pick the slice. Read the referenced files end-to-end for the touched functions.
 2. Backend: service function + Pydantic schemas (`api/schemas.py`) + router route (`api/routers/*.py`, always `require_user`) → tests → run `py_compile` + full `pytest`.
 3. Frontend: types (`frontend/src/types.ts`), pure helper in `frontend/src/lib/*.ts` with vitest, component wiring + states → `npx tsc --noEmit`, `npx vitest run`, `npm run build`.
 4. Update `README.md` (route list + relevant notes/formulas) for anything user-visible. When reporting, state the new test counts so the lead can update `CODEBASE.md` §5 / this note's §0.
@@ -85,137 +84,9 @@ cd frontend && npx tsc --noEmit && npx vitest run && npm run build
 - **Verification:** **299 backend / 367 frontend (27 files)** green; tsc clean; build green. Committed `2d18b81` + note-sync docs commit.
 - **Deferred to S2:** CSV-path frontend `account_id` binding (CSV commits carry the account label only today).
 
----
+### 11.1–11.9 BRIEFs — removed (all shipped)
 
-### 11.1 BRIEF — Recurring-transaction detection → schedule suggestions (ready to code)
-
-**Goal:** scan existing tracker transactions for repeating payments/income and suggest recurring schedules in Incomes/Payments **Settings**, so forecast accuracy improves without manual entry. Mirrors the shipped mortgage "Seed monthly schedule" pattern (`GET /api/documents/mortgage-statements/{id}/schedule-suggestion` + `mortgage_schedule_suggestion` in `api/services/documents.py`).
-
-**Data (already exists — no migration):**
-- `Transaction` (`api/models.py` ~line 90): `date` DateTime(tz), `description` Text, `amount` MoneyColumn (`Decimal`; **expenses are negative, income positive** per `commit_import` sign rules and tracker conventions), `category` String, `is_child_support` Bool, `source`, `import_hash`.
-- `RecurringEntry` (~line 151): `kind` `"income"|"payment"`, `description`, `category`, `amount` **positive** (validated by `RecurringEntryCreate`), `start_date` DateTime(tz), `duration_months` int, `cadence` (`monthly|quarterly|annual|one_time`), `notes`.
-- `FinancialCategory` (`name`, `is_income`).
-- Trackers: `api/services/tracker.py` (`list_recurring_entries` ~300, `create_recurring_entry` ~316), `api/routers/tracker.py` (prefix `/api/tracker`, per-route `_user: str = Depends(require_user)`), schemas in `api/schemas.py` (`RecurringEntryCreate` ~456, `RecurringSuggestionResponse` is the model to copy for response style: money typed `Decimal`).
-
-**Backend spec:**
-1. Add `suggest_recurring_entries(db: Session, *, months: int = 6, min_occurrences: int = 3, kind: Optional[str] = None) -> List[Dict[str, Any]]` in `api/services/tracker.py` (deterministic, Decimal-only):
-   - **Anchor time:** use the latest `Transaction.date` in the DB as `anchor` (so results are stable and testable without freezing wall-clock time); if there are no transactions return `[]`. Window = transactions with `anchor - months` (calendar months back) `<= date <= anchor`.
-   - Skip `is_child_support=True` rows (that is structured separately).
-   - **Group key:** `(normalized description, category, sign of amount)` where normalized description = `description.strip().lower()` with internal whitespace collapsed to a single space. Do not strip digits/merchant IDs (keep it explainable).
-   - **Frequency:** require `>= min_occurrences` rows in **distinct calendar months** (year*12+month). Sort occurrences by date ascending. Require consecutive gaps whose month difference is 1 for **monthly** cadence (support only `"monthly"` in v1; ignore groups that look quarterly/annual — add a note in README that only monthly is detected). Require at most one occurrence per month per group (if a group has 2+ rows in a month, use the last day? simpler: drop ambiguous groups — deterministic; document the choice).
-   - **Amount consistency:** compute the median absolute amount over occurrences (Decimal; sort values, middle or average of two middles quantized to cents). Tolerance = `max(Decimal("0.10") * median, Decimal("1.00"))`; drop the group if any `abs(|amount| - median) > tolerance`. `amount` in the suggestion = positive median quantized to cents (`ROUND_HALF_UP`).
-   - **Description / category:** use the most common original `description` string among occurrences (ties: alphabetical); category = most common existing category (ties: alphabetical).
-   - **kind:** `"income"` if median amount is positive, else `"payment"`; if the `kind` query filter is provided and doesn't match, skip.
-   - **start_date:** ISO date (`date`) of the most recent occurrence, day-of-month clamped into 1..31 already valid; the suggestion is meant to be POSTed to `POST /api/tracker/recurring` (amount positive, cadence `"monthly"`, duration `0`).
-   - **existing:** `True` if any `RecurringEntry` has the same `kind`, normalized description equal to the group's normalized description, and `amount == median` (exact cents). Such suggestions are still returned (frontend shows an "Already scheduled" badge).
-   - Cap at 20 suggestions; sort `(-occurrence_count, description)`; include `occurrence_count`, `months_covered` (distinct month count).
-2. Schemas in `api/schemas.py`: `RecurringSuggestionResponse` with `kind: Literal["income","payment"]`, `description: str`, `category: str`, `amount: Decimal`, `start_date: date`, `cadence: Literal["monthly"]`, `occurrence_count: int`, `months_covered: int`, `existing: bool`; wrapper `RecurringSuggestionsResponse` `{suggestions: List[RecurringSuggestionResponse], window_months: int, min_occurrences: int}`.
-3. Route in `api/routers/tracker.py`: `@router.get("/recurring/suggestions", response_model=RecurringSuggestionsResponse)` with `months: int = Query(default=6, ge=1, le=24)`, `min_occurrences: int = Query(default=3, ge=2, le=12)`, `kind: Optional[Literal["income","payment"]] = Query(default=None)`, and `_user: str = Depends(require_user)`.
-4. No migration, no new dependencies.
-
-**Frontend spec:**
-- `frontend/src/types.ts`: add `RecurringSuggestion` / `RecurringSuggestionsResponse` types mirroring the schema (amount as string).
-- Pure helper (add to `frontend/src/components/recurring/recurring.test.ts`'s tested module or a new `frontend/src/lib/recurring.ts` + `recurring.test.ts` — inspect what `components/recurring/recurring.test.ts` currently imports first): e.g. `recurringSuggestionRows` / `suggestionToCreatePayload` (maps suggestion → `RecurringEntryCreate`-shaped JSON with `amount` string, `duration_months: 0`, `notes: "Detected from transaction history"`). Add vitest coverage.
-- `frontend/src/components/recurring/RecurringSchedulesCard.tsx` (already receives `kind: "income" | "payment"` prop; used in Incomes Settings and Payments Settings): add a **"Suggested schedules"** section above/below the list. On mount (or via existing `useAsyncData` hook if applicable) `GET /api/tracker/recurring/suggestions?kind=${kind}`; render rows with description, category, formatted amount (`formatMoney`), `${occurrence_count} of ${months_covered} months`; button **"Add schedule"** → `POST /api/tracker/recurring` with the helper payload → toast (sonner) → refresh both the schedule list and suggestions; `existing` rows show a badge ("Already scheduled") and no button. Loading / empty ("No recurring patterns detected yet.") / error states. Keep accessible button labels/aria.
-- Commit flow unchanged otherwise.
-
-**Backend tests:** create `tests/test_api_tracker.py` (bootstrap copied from `tests/test_api_tax.py`; login helper as in the other API test modules; `Base.metadata.drop_all`/`create_all` fixture) covering: auth required (401); empty history → empty suggestions; 6-month consistent `"NETFLIX" -15.99` monthly rows → one `payment` suggestion (occurrence_count 7? pick exact fixture dates and assert exact fields incl. amount `"15.99"`, start_date, cadence); inconsistent amount beyond tolerance dropped; rows missing a month dropped; positive amounts → `income`; `kind` filter excludes; `existing` true when a matching `RecurringEntry` exists (create via API first); child-support rows excluded; deterministic ordering; window filter excludes old rows; `min_occurrences` respected. Never call external services.
-
-**README update:** add `GET /api/tracker/recurring/suggestions` to the route list and a short "Recurring detection" note under Incomes/Payments notes: monthly-only, window/min occurrences, median+tolerance rule, anchored on latest transaction date, disabled for child-support rows.
-
-**Acceptance:** full verification loop green; existing tests unchanged; report new counts.
-
----
-
-### 11.2 BRIEF — Cash-flow calendar + projected balance dips (Overall; ready to code)
-
-**Goal:** day-level view of scheduled income/payments plus a running cash balance from `OverallSettings.starting_cash`, flagging when the balance dips below zero — in the **Overall Forecast** tab.
-
-**Data / existing helpers:**
-- `RecurringEntry` rows (see 11.1) and the existing occurrence semantics in `api/services/sections.py`: `_occurrence_offsets` / `_schedule_values` (cadence `monthly|quarterly|annual|one_time`, `duration_months` cut-off) — **reuse these** so labels/months agree with the forecast (inspect signatures first).
-- `OverallSettings.starting_cash` (`Decimal`, default `"0.00"`, stored in the `section:overall` settings JSON; see `api/services/sections.py` settings helpers `get_section_settings`/`effective_*` and `OverallForecastResponse`).
-- Router: `api/routers/sections.py` (prefix `/api`), existing month validation helper `_months` (~line 86), `require_user` per route. Schemas pattern: look at `OverallForecastResponse` / `DeflateRequest` area in `api/schemas.py`.
-
-**Backend spec:**
-1. `overall_cash_flow_calendar(db: Session, months: int) -> Dict[str, Any]` in `api/services/sections.py`:
-   - Starting month = current calendar month (use the same "now"/month-offset helpers the forecasts use; inspect `_month_offset`/overall forecast to match month labeling). Horizon = next `months` months (default 6, clamp/validate via existing rules 1..60).
-   - Expand every `recurring_entries` row across the horizon using the existing occurrence helper (respect `cadence` and `duration_months`; `start_date` anchor). Income entries add `+amount`; payment entries subtract `-amount` (amount stored positive; verify sign convention in `_schedule_values`/income/payment forecasts before coding).
-   - Build entries sorted by `(date, kind, description)`; running `balance = starting_cash + cumulative signed delta` using Decimal cents `ROUND_HALF_UP`; each entry carries `date` (ISO `YYYY-MM-DD`), `kind` `"income"|"payment"`, `description`, `category`, `amount` (signed Decimal string? choose **signed delta** so the grid is additive; document it), `balance_after` (Decimal string).
-   - Response fields: `starting_cash`, `months`, `entries`, `ending_balance`, `lowest_balance`, `lowest_balance_date: Optional[date]` (lowest balance across entries incl. starting point; `null` if no entries), `assumptions: str` provenance line (e.g. `"scheduled recurring + one-time entries only · starting cash $X · no category baselines or surplus sweep"`).
-   - Explicitly **exclude** category-baseline averages and the surplus sweep from the calendar in v1 — document this assumption in README so it never silently disagrees with the monthly forecast (which includes baselines). This is intentional: day-level is for scheduled obligations only.
-2. Schemas: `CashFlowCalendarEntry`, `CashFlowCalendarResponse` (money as `Decimal`).
-3. Route: `GET /api/overall/cash-flow-calendar?months=N` (`months` optional, existing `_months` validation), `require_user`.
-
-**Frontend spec:**
-- `types.ts` additions; new `frontend/src/components/charts/CashFlowCalendarCard.tsx` (or place in `components/common/` matching import style) rendered in `frontend/src/pages/overall/OverallForecastTab.tsx`.
-- Card: stat cards for Starting cash / Lowest balance (with date) / Ending balance; AG Grid (`DataGrid`) of entries (Date, Description, Category, Kind badge, Amount (`signedMoneyFormatter`), Balance after (`moneyFormatter`)); a warning `Alert` when `lowest_balance` < 0 ("Projected cash dips below zero on <date>"); loading/empty/error states; the assumptions line beneath. Follow existing stat-card/card patterns in `OverallForecastTab.tsx`.
-- Pure helpers if any formatting logic (e.g. `lowestBalanceAlert` / `describeCashFlowAssumptions`) → `frontend/src/lib/` + vitest.
-
-**Tests backend** (add to `tests/test_api_sections.py` or a new `tests/test_api_overall.py` using the bootstrap; reuse fixtures/settings helpers): auth required; monthly schedule on a fixed day in the horizon → expected `balance_after` sequence with starting cash; starting cash default 0; negative dip → `lowest_balance` negative + date; one-time cadence appears once; quarterly/annual honoured; duration_months cut-off; empty schedules → `entries: []`, `lowest_balance == starting_cash`, `lowest_balance_date null`; months bound validation. Decimal values asserted as strings in JSON.
-
-**README:** add the route + note the assumptions (scheduled entries + starting cash; no baselines/sweep).
-
-**Acceptance:** full verification loop green.
-
----
-
-### 11.3 BRIEF — Import batch history + undo (ready to code; migration 0008)
-
-**Goal:** every CSV/statement import records a batch so Settings can show import history and **revert** a bad import (rows deleted → the same file can be re-imported cleanly). Today `commit_import` inserts rows with no batch grouping; only document audit rows (`document_imports`) exist.
-
-**Schema (migration `0008_import_batches`):**
-- ORM `ImportBatch` in `api/models.py` (`__tablename__ = "import_batches"`): `id` Integer PK autoincrement; `created_at` DateTime(tz) default `_utcnow`; `source_kind` String(24) default `"csv"` (use `"statement"` for the document bank path if you can pass it through — otherwise derive from `source` label); `filename` String(200) default `""`; `account` String(80) default `""`; `source_label` String(40) default `"CSV Import"`; `transaction_count` Integer default `0`; `reverted_at` Optional[DateTime(tz)] nullable.
-- Add `Transaction.import_batch_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("import_batches.id"), nullable=True, index=True)`.
-- Alembic revision `alembic/versions/0008_import_batches.py` creating `import_batches` + the nullable column + index (use `op.batch_alter_table` for SQLite compatibility if needed; mirror the style of `0006_document_extraction.py`/`0007_tax_documents_form_type.py`). Update `tests/test_migrations.py` head assertion to `0008_import_batches` and keep parity green.
-
-**Backend spec:**
-- `api/services/imports.py::commit_import` (~line 522): after validating and before the insert loop, create the `ImportBatch` (`filename=payload.filename`, `account=payload.account`, `source_label=source`, `transaction_count=len(created)`), `db.flush()` to get its id, and set `import_batch_id=batch.id` on each inserted `Transaction`. (Document bank commits go through `_commit_bank` → `commit_import`, so they get batches automatically; the existing `Statement Import` source label is preserved.) Add `batch_id: Optional[int] = None` to `ImportCommitResult` (additive).
-- `list_import_batches(db) -> List[ImportBatch]` newest first (`created_at desc, id desc`).
-- `revert_import_batch(db, batch_id: int) -> int`: fetch batch (raise `ValueError("Import batch not found")` → router 404, or follow the existing service error pattern in `api/routers/imports.py`); if `reverted_at` is set raise `ValueError("Import batch was already reverted")` → 400; delete `Transaction` rows with `import_batch_id == batch_id`; count; set `reverted_at = now`, commit; return count. Only tracker `transactions` are touched (never ledger rows).
-- Router `api/routers/imports.py`: `GET /api/imports/batches` → `List[ImportBatchResponse]`; `POST /api/imports/batches/{batch_id}/revert` → `ImportBatchRevertResponse {batch_id: int, reverted: int}` (200). Both `require_user` matching the file's existing style.
-- Schemas: `ImportBatchResponse` (`id`, `created_at`, `source_kind`, `filename`, `account`, `source_label`, `transaction_count`, `reverted_at`), `ImportBatchRevertResponse`.
-
-**Frontend spec:**
-- `types.ts` additions (`ImportBatch`).
-- New `frontend/src/components/imports/ImportHistoryCard.tsx` rendered in Incomes Settings and Payments Settings (near the existing import cards): fetch `/api/imports/batches`; grid or list of batches (date, filename or "—", source label, account, transaction count, reverted badge); **Revert** button with an inline two-step confirm (or existing project pattern — inspect how destructive actions are confirmed elsewhere and match), calls revert, toast, refresh (and trigger the page's existing refresh callback if the page passes one — inspect how `BankImportCard` is wired in both settings tabs); reverted batches show a badge and no button. Loading / empty ("No imports yet.") / error states. Pure helpers in `frontend/src/lib/imports.ts` (+ tests in `imports.test.ts`).
-- Optionally show the `batch_id` in the commit toast via `describeCommit` — only if simple.
-
-**Backend tests** (`tests/test_api_imports.py` + `tests/test_api_documents.py`): commit creates a batch with the right count and links transactions; revert deletes only that batch's transactions and marks `reverted_at`; reverting twice → 400; unknown id → 404; auth required on both routes; after revert the same CSV imports again (dedupe hash multiset no longer blocks); bank-statement document commit creates a batch (source `"Statement Import"`). Run all existing import/document tests unchanged.
-
-**README:** route list + §5.4 contract note (batch semantics, revert deletes rows).
-
-**Acceptance:** full verification loop green; migration head test updated.
-
----
-
-### 11.4 BRIEF — Frontend route-level code splitting + component tests (ready to code)
-
-**Goal (DONE — see §11.4a):** cut the single-chunk bundle (currently ~1.7 MB minified / ~500 kB gzip, Vite >500 kB warning) by lazy-loading routes, and add a few high-value component tests (today only `SliderField.test.tsx` is a component test; the rest are pure-helper tests).
-
-**Frontend code splitting:**
-- `frontend/src/App.tsx`: convert page imports (`OverallPage`, `InvestmentsPage`, `IncomesPage`, `PaymentsPage`, `TaxPage`, `LoginPage`) to `React.lazy(() => import("@/pages/..."))` with `<Suspense fallback={...}>` around the `Routes`; keep redirects/routes/auth guard (`RequireAuth` or equivalent) behavior identical. Fallback should be a lightweight loading element (reuse `components/common/States.tsx` if suitable). Verify `npx tsc --noEmit`, `npx vitest run`, and `npm run build` all pass and the build emits multiple route chunks (main entry chunk should drop well below 500 kB; report the chunk list).
-- Ensure nothing breaks under vitest/jsdom (if tests import pages directly, they still work; if the build splits vendor code automatically, do not add manual `manualChunks` unless needed).
-
-**Component tests** (add 3–5 focused tests using `@testing-library/react` — already a devDependency — and the setup in `frontend/src/test/setup.ts`; inspect `components/forms/SliderField.test.tsx` for the established pattern):
-- Suggested targets (pick what is stable/low-mocking): `components/common/CategoryBreakdown.tsx` renders empty state and rows; `components/scenarios/ScenarioBar` renders nothing/saved list and fires delete with confirm; `components/imports/DocumentUploadCard.tsx` warnings alert renders each warning (and duplicate texts keep unique keys) with a mocked `api` module; `components/grid/DataGrid` renders empty message. Mock `@/lib/api` (or use `vi.mock`) instead of hitting the network. Keep tests deterministic and fast; don't snapshot huge DOM.
-
-**No backend changes.** Update README only if you add user-visible notes (not needed otherwise).
-
-**Acceptance:** full frontend verification loop green; report chunk sizes from `npm run build`. **DONE — see §11.4a.**
-
----
-
-### 11.5–11.9 Design-first candidates — DO NOT CODE WITHOUT A LEAD-APPROVED SPEC
-
-**All five shipped (2026-12-20):** 11.5 → §11.5a (`specs/edited_fields_spec.md`), 11.6 → §11.6a (`specs/tax_hub_spec.md`), 11.7 → §11.7a (`specs/alerts_spec.md`), 11.8 → §11.8a (`specs/budget_targets_spec.md`), 11.9 → §11.9a (`specs/mortgage_planner_spec.md`). Each spec carries a STATUS stamp with the resolved open questions. The original BRIEFs follow for reference.
-
-For each of these, the first step is a short design spec in `specs/<name>_spec.md` (contract, formulas, routes, schema changes, tests) reviewed by the lead. Do not invent tax rules, investment advice logic, or external integrations on your own.
-
-- **11.5 Edit extracted document fields before commit + TIN/EIN masking.** Today `commit_document` re-runs `_build_preview` (including LLM extraction) from the uploaded bytes/text, so the preview fields are read-only. Sketch: add an optional `fields` object to `DocumentCommitRequest` (re-validated via the existing `W2Fields`/`Tax1099Fields`/`MortgageFields`/`BankStatementFields` models + the same `_coerce_*`/`*_warnings` path; skip the LLM when provided; fingerprint still from raw/text); frontend makes preview fields editable (money as decimal strings validated client-side) before commit. TIN masking is a small separate frontend slice: mask `ein`/`tin` in `w2FieldRows`/`tax1099FieldRows` (`lib/documents.ts`) e.g. show last 4 digits with a reveal toggle; no storage change. Needs product confirmation of the commit contract change; split into two slices (masking can ship alone).
-- **11.6 Tax hub upgrades**: quarterly estimated-tax tracker / safe-harbor status (compare withholding from `tax_documents` Box 2/17 against estimated tax from `GET /api/investments/tax`), lot-level cost basis + wash-sale calendar, tax-time package export (W-2/1099 vs ledger reconciliation), TIN masking. Involves tax rules → spec first, lead approves exact formulas; no tax-law improvisation.
-- **11.7 Notifications / alerts**: upcoming bills, projected balance dips (from 11.2), forecast-vs-actual drift (calibration), low OCR confidence uploads. Needs a channel decision (SMTP email vs ntfy vs web-only history) and env/config additions; design first.
-- **11.8 Per-category budget targets**: monthly target per category stored in Payments settings JSON (no migration, like `starting_cash`), compared to actual trailing-month spend in the Payments report; Settings entry + report summary/warning. Design first (data shape, section placement).
-- **11.9 Mortgage / debt payoff planner**: uses `mortgage_statements` (balance, rate, payment) + Payments Forecast: extra-principal what-if, amortization schedule, payoff date. Deterministic Decimal math; exponential/closed-form or month-by-month amortization; design first.
+The original per-slice BRIEFs (§11.1 recurring detection, §11.2 cash-flow calendar, §11.3 import batch undo, §11.4 code splitting, §11.5–11.9 design-first candidates) were removed in consolidation round 2 (2026-12-21) once every slice shipped. The lead-approved designs live in `specs/edited_fields_spec.md`, `specs/tax_hub_spec.md`, `specs/alerts_spec.md`, `specs/budget_targets_spec.md`, `specs/mortgage_planner_spec.md` (each carries a STATUS stamp); the implementation records §11.1a–§11.9a remain below for the specs' cross-references.
 
 ### 11.10 Longer-term ideas (do not start unless the user asks)
 
@@ -231,7 +102,7 @@ Still candidates: broker positions/order-history visibility in the Investments r
 
 ## 12. Implementation records (per slice)
 
-> **The rehaul records (S1–S5, the pair_legs/mortgage-sniff fixes, the CI fix, and the auto-create slice) live in `architecturalnotes.md` §12** — that file is the single source of truth for *why* the code is shaped this way and what each slice shipped. The records below are the older §11.xa/§12.xa slices, kept here because the `specs/*.md` cross-reference them by section number.
+> **The rehaul records (S1–S5, the pair_legs/mortgage-sniff fixes, the CI fix, the auto-create slice) AND this session's slices (password, runner fix, bind-batch card, PeriodPicker) live in `architecturalnotes.md` §12** — that file is the single source of truth for *why* the code is shaped this way and what each slice shipped. The records below are the older §11.xa/§12.xa slices, kept here because the `specs/*.md` cross-reference them by section number.
 
 ### 12.1a §12.1 shipped — implementation record (bank-category mapping)
 
@@ -358,7 +229,7 @@ Still candidates: broker positions/order-history visibility in the Investments r
 
 ## 12.x — where the rest lives
 
-- **Rehaul records (S1–S5 + the pair_legs/mortgage-sniff/CI fixes + the auto-create slice):** `architecturalnotes.md` §12 (append per slice — the single source of truth for the rehaul narrative).
+- **Rehaul records (S1–S5 + the pair_legs/mortgage-sniff/CI fixes + the auto-create slice) AND this session's slices (password `87400af`, runner fix `4622070`, bind-batch card `fb24c25`, PeriodPicker `278a5bb`):** `architecturalnotes.md` §12 (append per slice — the single source of truth for the rehaul narrative).
 - **Rules, verification commands, code map, deploy, gotchas:** `CODEBASE.md` (§1–§9) + `AGENTS.md` + `.opencode/rules/*.md`.
 - **Product docs (IA, formulas, routes, config):** `README.md`.
 - **Per-feature design docs:** `specs/*.md` (each carries a STATUS stamp; shipped ones point back at the §11.xa/§12.xa record above or `architecturalnotes.md` §12).

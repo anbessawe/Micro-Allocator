@@ -605,3 +605,53 @@ migration head assertion updated, README route/IA table updated,
   from note.md §6) + line-ref fixes + the §9 maintenance rule; `README.md`
   config block fixed (omlx-on-m4-max note) + the auto-create/confirmation-
   panel IA note; this file's §0 decision log flipped to shipped statuses.
+- 2026-12-21: **Password-change slice (`87400af`, pushed).** `kv_state`
+  password override (`app_password_hash`) seeded from `APP_PASSWORD_HASH`;
+  `POST /api/auth/password` (current+new+confirm, min 12 chars, rate-limited);
+  `login`/`me` resolve the effective hash. Frontend `ChangePasswordCard` in
+  the AppShell. 12 backend tests (`tests/test_api_auth.py` incl. the
+  rate-limiter autouse-reset fixture) + 4 frontend — 344 backend / 414
+  frontend green at the time.
+- 2026-12-21: **CI runner re-entry fix (`4622070`, pushed).** The imports
+  preview runner's re-entry guard read the stale `running` **state**; fixed
+  with a synchronous `runningRef` (state kept only for the "N of M
+  processed" UI line). tsc clean, 414 frontend green, build green.
+- 2026-12-21: **Prod DB wiped for a fresh import (`d47e1f3` docs).**
+  transactions/transfers/mortgage_statements/document_imports/
+  import_batches/recurring_entries/merchant_rules deleted (FK order:
+  transactions before transfers); 38 categories + kv_state aliases kept.
+  Prod credentials + wiped-DB note recorded in `CODEBASE.md` §6. Prod
+  deployed at `87400af`.
+- 2026-12-21: **Bind-batch card slice (`fb24c25`, pushed).** Backend:
+  `ImportBatchResponse.unbound_count` + `unbound_counts_by_batch` service
+  helper (group-by count of rows with no `account_id`, fail-safe); the
+  batches endpoint merges it per row. Frontend: `BindBatchesCard`
+  (`components/banking/`) in Banking settings — every non-reverted batch
+  with unbound rows gets a row (batch label + unbound count + account
+  Select); Bind posts `/api/accounts/bind {account_id, import_batch_id}`
+  and reloads both lists; loading/empty/error states; disabled Bind when no
+  account exists. `ImportBatch` type gains `unbound_count`. 1 backend test
+  + 5 frontend tests — 345 backend / 419 frontend green.
+- 2026-12-21: **PeriodPicker slice (`278a5bb`, pushed; user request).**
+  Replaces the bare 30/60/90-day `PeriodSelect` on the Overall/Incomes/
+  Payments report tabs. Backend: the three report endpoints accept optional
+  `start`/`end` ISO-date query params (explicit range wins; `days` stays the
+  legacy fallback; inverted/oversized range → 400 with the picker's
+  wording); the service report functions take keyword `start`/`end` windows.
+  Frontend: `PeriodPicker` (`components/common/`) — presets keep 30/90/180/
+  365 and add **This month** (month-start → today) as the DEFAULT
+  selection (`thisMonthRange()`); custom mode = Year select (current year
+  back 3) + Month select (defaults to current month) + From/To date inputs
+  (arbitrary range or a single date; inverted input ignored); `rangeQuery()`
+  builds the fetch suffix; old `PeriodSelect` deleted. 1 backend test + 11
+  frontend tests — 346 backend / 430 frontend green. Prod redeployed;
+  range endpoint verified live.
+- 2026-12-21: **.md consolidation round 2 (this commit).** note.md trimmed
+  363 → ~200 lines: the completed qwen4 BRIEFs (§11.1–§11.9), the §11.0
+  worker how-to and the §11.5–11.9 design-first preamble removed (all
+  shipped — the specs carry the design); §11/§12 numbering anchors
+  preserved for the `specs/*.md` cross-references. `CODEBASE.md` refreshed
+  (test baselines 346/430, current state, §8 threads). README: the
+  PeriodPicker period wording, `POST /api/auth/password`, the report
+  `start`/`end` params, the bind-batch card IA row, and the
+  `APP_PASSWORD_HASH` kv_state override note.

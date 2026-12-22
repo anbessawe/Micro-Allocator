@@ -67,7 +67,7 @@ report section; Imports carries inbox/history/rules):
 | Investments | `/investments/report`, `/investments/forecast`, `/investments/settings` | Current portfolio, what-if forecast, persisted strategy settings |
 | Incomes | `/incomes/report`, `/incomes/forecast`, `/incomes/settings` | Income summary and transactions, income projection, assumptions |
 | Payments | `/payments/report`, `/payments/forecast`, `/payments/settings` | Outflow summary and transactions, payment projection, assumptions |
-| Banking (S1) | `/banking/report`, `/banking/forecast`, `/banking/settings` | Accounts by type + per-account monthly in/out activity, balance curves + debt summary, account CRUD |
+| Banking (S1) | `/banking/report`, `/banking/forecast`, `/banking/settings` | Accounts by type + per-account monthly in/out activity, balance curves + debt summary, account CRUD, bind-batch card (bind each unbound import batch to an account) |
 | Tax | `/tax/report` | Tax center: realized gains, estimated tax, wash-sale locks, W-2/1099 withholding records, CSV export |
 | Imports | `/imports/inbox`, `/imports/history`, `/imports/rules` | Folder-scan review queue, import history + undo, category list + delete-with-replacement, merchant rules |
 
@@ -264,7 +264,12 @@ Notes:
 
 ### Overall
 
-The Overall report decomposes flows for the selected period (30/90/365 days):
+The Overall report decomposes flows for the selected period. The report
+tabs' **period picker** defaults to **This month** (month start → today)
+and offers: trailing-day presets (30/90/180/365 days), a Year select
+(current year back 3) + Month select (defaults to the current month) for
+a whole calendar month, and From/To date inputs for an arbitrary range or
+a single particular date:
 
 - **From investments:** period contribution deposits (`DEPOSIT`) and payouts
   taken out (`PAYOUT`), plus current investment value
@@ -465,7 +470,9 @@ POSTGRES_PASSWORD=use-a-url-safe-secret
 POSTGRES_DB=micro_allocator
 DATABASE_URL=postgresql+psycopg://micro_allocator:micro_allocator@localhost:5432/micro_allocator
 APP_USERNAME=owner
-APP_PASSWORD_HASH=...        # generate with: python -m ops.security
+APP_PASSWORD_HASH=...        # generate with: python -m ops.security; the UI
+                             # change-password card overrides it via kv_state
+                             # (`app_password_hash`) — env is only the seed
 SESSION_SECRET=change-me
 COOKIE_SECURE=false
 ALPACA_PAPER=true
@@ -581,6 +588,10 @@ cd frontend && npm test && npm run build
 ## Key API routes
 
 - `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`
+- `POST /api/auth/password` — change the app password from the UI
+  (`current`/`new`/`confirm`, min 12 chars, rate-limited); the new hash is
+  stored in `kv_state` (`app_password_hash`) as an override of the
+  `APP_PASSWORD_HASH` env seed, and `login`/`me` resolve the effective hash.
 - `GET /api/investments/report|forecast|settings`,
   `PUT /api/investments/settings`
 - `POST /api/investments/goal` (goal solver: needed return/deposit/months)
@@ -594,6 +605,7 @@ cd frontend && npm test && npm run build
 - `GET /api/{incomes,payments,overall}/category-baselines`
   (`method=mean|median`, `exclude_outliers=true|false`)
 - `GET /api/overall/report|forecast|settings`, `PUT /api/overall/settings`
+  (report accepts `days=N` or an explicit `start`/`end` range, as above.)
 - `GET /api/overall/cash-flow-calendar?months=N` — day-level scheduled
   income/payments calendar with a running cash balance (N 1..120, default 6).
   Every recurring schedule expands across the horizon (monthly/quarterly/
@@ -620,7 +632,10 @@ cd frontend && npm test && npm run build
 - `GET /api/overall/forecast/export.csv` (CSV download with provenance stamp)
 - `GET /api/overall/forecast/provenance` (one-line assumption provenance)
 - `GET /api/incomes/report|forecast|settings`, `PUT /api/incomes/settings`
-  (forecast accepts `baseline_method`/`baseline_exclude_outliers`; the
+  (report accepts `days=N` OR an explicit `start=YYYY-MM-DD&end=YYYY-MM-DD`
+  range — the PeriodPicker's month/custom selections; explicit range wins,
+  `days` is the legacy fallback; inverted/oversized range → 400.
+  forecast accepts `baseline_method`/`baseline_exclude_outliers`; the
   report also carries `allocations_by_transaction` — the persisted
   gross-to-net slices per income transaction, S4)
 - `GET /api/incomes/sources`, `POST /api/incomes/sources`,
@@ -644,7 +659,8 @@ cd frontend && npm test && npm run build
   `allocations` (S4): the source link and the gross-to-net slices on
   manual income entries.
 - `GET /api/payments/report|forecast|settings`, `PUT /api/payments/settings`
-  (forecast accepts `baseline_method`/`baseline_exclude_outliers`; settings
+  (report accepts `days=N` or an explicit `start`/`end` range, as above.
+  forecast accepts `baseline_method`/`baseline_exclude_outliers`; settings
   carry `budget_targets` — monthly per-category targets, §11.8)
 - `GET /api/payments/budget-status?months=3` — §11.8: each budget target
   vs. the category's trailing-month mean spend (worst overruns first,
@@ -718,7 +734,11 @@ cd frontend && npm test && npm run build
   After a revert the same file re-imports cleanly because the dedupe hash
   multiset no longer blocks it. A transfer whose both legs belonged to the
   batch is deleted with it. The Imports → History tab lists batches
-  with a two-step-confirm Revert action.
+  with a two-step-confirm Revert action. Each batch row carries its
+  `unbound_count` (how many of its rows still lack an account) — the
+  Banking-settings **bind-batch card** lists every non-reverted batch with
+  unbound rows and binds each one to a chosen account via
+  `POST /api/accounts/bind`.
 - S2 transfers (D2/D10): the seeded `Transfers` category is a third sign
   class (`FinancialCategory.is_transfer`) — card payments
   (`Payment/Credit` label resolves to it via a seeded alias), internal

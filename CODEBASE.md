@@ -12,7 +12,7 @@
 > - `note.md` — backlog (§11) and slice detail
 > - `specs/*.md` — one spec per shipped feature (imports hub, documents extraction, mortgage planner, …)
 
-Last verified: 2026-12-21 (at `main` ≈ `137ed46`).
+Last verified: 2026-12-21 (at `main` ≈ `278a5bb`).
 
 ---
 
@@ -78,7 +78,7 @@ deterministic side never calls it.
 | Service | Responsibility | Key symbols |
 |---|---|---|
 | `documents.py` | Document pipeline (PDF/text → LLM extract → validate → commit) | `preview_document`, `commit_document`, `_commit_bank`, `_bank_account_groups` (first-appearance label order), `_resolve_group_account_ids` (account_ids 1:1 alignment), `_match_account_labels` (D11 number matching), `_account_spec_from_label` + `_auto_create_account` (silent auto-create: digits-first → institution+number → label-as-institution; never fails the commit), `suggest_account_label`, `mortgage_schedule_suggestion`, `mortgage_payoff_plan` |
-| `imports.py` | CSV preview/commit/dedupe/merchant rules | `preview_import`, `commit_import`, `_plan_transfer_pairs`, `pair_legs` (cross-group transfer pairing, sign-based), `import_hash` |
+| `imports.py` | CSV preview/commit/dedupe/merchant rules | `preview_import`, `commit_import`, `_plan_transfer_pairs`, `pair_legs` (cross-group transfer pairing, sign-based), `import_hash`, `list_import_batches`, `unbound_counts_by_batch` (bind-batch card feed) |
 | `accounts.py` | Account CRUD + binding | `create_account` (409 on normalized dup), `normalize_account_number` (digits-only, D11), `find_account`, `bind_transactions`, `account_activity`, `transfers_ledger`, `delete_account` (unbinds, keeps Transfer rows) |
 | `banking.py` | Balance forecasts (S5) | `banking_balance_forecast` |
 | `reconciliation.py` | Deposits/transfers/loans reconciliation (S3) | `reconciliation_report` |
@@ -116,7 +116,7 @@ deterministic side never calls it.
 | `lib/` (others) | `banking.ts`, `budget.ts`, `cashflow.ts`, `incomes.ts`, `mortgage.ts`, `recurring.ts`, `scenarios.ts`, `tax.ts`, `alerts.ts`, `baselines.ts`, `deflate.ts` — each with a co-located `.test.ts` |
 | `components/ui/` | shadcn-style primitives (Button, Card, Select, Alert, Input, Label, Badge…). **No Dialog/Modal primitive exists** — popups are inline panels or sonner toasts |
 | `components/imports/` | `ImportsInbox.tsx` (queue owner, ~1030 lines) + `DocumentImportItem.tsx` (incl. `CommitConfirmation` panel), `CsvImportItem.tsx` (+ tests) |
-| `components/banking/`, `mortgage/`, `incomes/`, `recurring/`, `section/`, `scenarios/`, `alerts/`, `charts/`, `grid/`, `forms/`, `layout/`, `common/` | Per-section cards; `MortgageSummaryCard.tsx` shows the schedule-seed POST pattern (74–92) |
+| `components/banking/`, `mortgage/`, `incomes/`, `recurring/`, `section/`, `scenarios/`, `alerts/`, `charts/`, `grid/`, `forms/`, `layout/`, `common/` | Per-section cards; `MortgageSummaryCard.tsx` shows the schedule-seed POST pattern (74–92); `banking/BindBatchesCard.tsx` (bind-batch card, `BankingSettingsTab`); `common/PeriodPicker.tsx` (`PeriodRange`, `thisMonthRange`, `rangeQuery` — the report-tabs period control) |
 | `pages/` | `BankingPage.tsx`, `ImportsPage.tsx`, `IncomesPage.tsx` + per-page tab dirs |
 
 ### 4.2 The import flow (most-edited path — know this cold)
@@ -133,10 +133,10 @@ deterministic side never calls it.
 
 | Suite | Command | Baseline |
 |---|---|---|
-| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **332 green** (at `fa93f6f`) |
+| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **346 green** (at `278a5bb`) |
 | Backend (venv alt) | `PY=…/ma-venv/bin/python; $PY -m pytest` | same |
-| Frontend | `cd frontend && npm run test` (vitest) | **410 green** |
-| Frontend build/typecheck | `cd frontend && npm run build` | must pass |
+| Frontend | `cd frontend && npm run test` (vitest) | **430 green** |
+| Frontend build/typecheck | `cd frontend && npm run build` + `npx tsc --noEmit` | must pass |
 | Golden fixtures | `tests/test_golden_fixtures.py` — pins the full prod-shaped statement commits incl. `account_ids` alignment/dup/short-list degradation |
 
 Backend test files: `test_api_accounts.py`, `test_api_documents.py`,
@@ -174,11 +174,8 @@ co-located `*.test.ts(x)` next to sources.
 
 ## 8. Current state / open threads (as of this commit)
 
-- **Shipped:** S1–S5 + pair_legs fix + mortgage-sniff + docs + import auto-create slice (`fa93f6f`: silent account auto-create at commit + post-commit `CommitConfirmation` panel; `bound_accounts`; `accounts.reload()` after commit); CI green (332 backend / 410 frontend).
-- **Queued:** router `ValueError→400` boilerplate collapse; incomes/forecast
-  latest-tx anchoring fix (offered, unapproved); BankingSettings bind-batch card
-  (`batch_account_labels` + `/api/accounts/bind` for the 455 unbound prod rows);
-  mortgage schedule-seed offer at commit.
+- **Shipped:** S1–S5 + pair_legs fix + mortgage-sniff + docs + import auto-create slice (`fa93f6f`) + password slice (`87400af`) + runner fix (`4622070`) + bind-batch card (`fb24c25`) + PeriodPicker (`278a5bb`). CI green (346 backend / 430 frontend). Prod runs `278a5bb` with a **wiped DB** (fresh import pending — Banking settings first).
+- **Queued (user's order):** 1. mortgage schedule-seed offer at commit; 2. incomes/forecast latest-tx anchoring fix; 3. router `ValueError→400` boilerplate collapse (58 blocks across 8 routers).
 - **Blocked on user:** S6 (W-2 template + investment statements, D7/D12).
 
 ---
