@@ -1970,10 +1970,50 @@ def mortgage_schedule_suggestion(
         "category": "Mortgage",
         "amount": amount,
         "start_date": start,
-        "duration_months": 0,
+        "duration_months": _payoff_duration_months(statement, start),
         "cadence": "monthly",
         "notes": f"Auto-filled from the {source} mortgage statement.",
     }
+
+
+def _payoff_duration_months(
+    statement: MortgageStatement, start: date
+) -> int:
+    """The remaining amortization horizon in months (0 = open-ended).
+
+    Runs the deterministic payoff plan (balance → interest/principal
+    amortization at the statement's rate) and returns the number of months
+    until the balance hits zero. Returns ``0`` when the statement lacks a
+    balance, rate or payment (the planner's own preconditions), so the
+    suggestion degrades to open-ended instead of failing.
+    """
+    if (
+        statement.remaining_balance is None
+        or statement.total_payment is None
+        or statement.interest_rate_percent is None
+        or parse_decimal(statement.remaining_balance) <= Decimal("0")
+        or parse_decimal(statement.total_payment) <= Decimal("0")
+    ):
+        return 0
+    try:
+        plan = mortgage_payoff_plan(statement, months=MORTGAGE_PLANNER_MAX_MONTHS)
+    except ValueError:
+        return 0
+    points = plan.get("points") or []
+    if not points:
+        return 0
+    # The payoff month is the last scheduled month; the horizon is the
+    # month delta from the schedule's first month.
+    first_month = points[0]["month"]
+    last_month = points[-1]["month"]
+    return _month_delta(first_month, last_month) + 1
+
+
+def _month_delta(first: str, last: str) -> int:
+    """Whole months between two ``YYYY-MM`` strings (last − first)."""
+    first_year, first_month = (int(part) for part in first.split("-"))
+    last_year, last_month = (int(part) for part in last.split("-"))
+    return (last_year - first_year) * 12 + (last_month - first_month)
 
 
 #: §11.9: planner horizon bounds (months).

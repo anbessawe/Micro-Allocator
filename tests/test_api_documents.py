@@ -1726,7 +1726,10 @@ def test_mortgage_schedule_suggestion_seeds_payment_payload(
     # The due day is clamped into the statement's month.
     assert payload["start_date"] == "2026-11-15"
     assert payload["cadence"] == "monthly"
-    assert payload["duration_months"] == 0
+    # The suggestion now carries the remaining amortization horizon (the
+    # payoff plan runs the statement's rate/payment): 240k @ 6.5% @ 1850
+    # amortizes in 225 months (2026-11 → 2045-03).
+    assert payload["duration_months"] == 225
     assert "2026-11-01" in payload["notes"]
 
 
