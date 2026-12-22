@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import select
@@ -39,6 +39,9 @@ _BANKING_PROJECTION_MONTHS = 12
 _BANKING_PROJECTION_MAX_MONTHS = 60
 #: Average-net window feeding the projection (months).
 _BANKING_AVERAGE_WINDOW_MONTHS = 12
+#: Planner horizon for the paid-to-date payoff-month estimate (months).
+#: Same default as the §11.9 mortgage planner.
+_DEBT_PLANNER_MONTHS = 360
 
 
 def _month_label(moment: datetime) -> str:
@@ -152,6 +155,41 @@ def _loan_key(statement: MortgageStatement) -> Tuple[str, str]:
     )
 
 
+def _statement_principal(row: MortgageStatement) -> Decimal:
+    """The principal one statement applied: ``payment − interest − escrow``.
+
+    Any missing leg counts as zero. ``None`` when the statement has no
+    payment (a fully-blank row) — the paid-to-date accumulator skips it.
+    A non-positive result (interest + escrow already ate the payment)
+    floors at zero: the paydown can never be negative.
+    """
+    if row.total_payment is None:
+        return ZERO
+    payment = parse_decimal(row.total_payment, field="total_payment")
+    interest = (
+        parse_decimal(row.interest, field="interest") if row.interest is not None else ZERO
+    )
+    escrow = parse_decimal(row.escrow, field="escrow") if row.escrow is not None else ZERO
+    principal = payment - interest - escrow
+    return principal if principal > ZERO else ZERO
+
+
+def _debt_plan(
+    documents_service: Any, statement: MortgageStatement
+) -> Optional[Dict[str, Any]]:
+    """The planner's amortization for the LATEST statement, or None.
+
+    Fail-safe: any planner rejection (no positive balance/payment, missing
+    rate, negative rate) yields ``None`` — the paid-to-date view never
+    breaks because the planner cannot run.
+    """
+    try:
+        plan = documents_service.mortgage_payoff_plan(statement, months=_DEBT_PLANNER_MONTHS)
+    except ValueError:
+        return None
+    return plan
+
+
 def debt_summary(db: Session) -> Dict[str, Any]:
     """The latest committed statement per loan + combined totals (D13).
 
@@ -159,7 +197,28 @@ def debt_summary(db: Session) -> Dict[str, Any]:
     key wins (``created_at``, then id). A statement without a positive
     ``remaining_balance`` contributes no balance to the totals but still
     shows its row (the statement exists; the balance is just unknown).
+
+    Slice C adds the paid-to-date view per loan:
+
+    - ``original_balance`` — reconstructed from the loan's FULL statement
+      history: the newest statement's balance plus the principal every
+      older statement applied (``total_payment − interest − escrow``).
+      ``None`` when there is no history to reconstruct from (a single
+      statement, or one whose balance is unknown).
+    - ``paid_to_date_principal`` / ``paid_to_date_interest`` — the principal
+      and interest the older statements applied (the newest statement is a
+      snapshot, not a payment, so it contributes nothing).
+    - ``interest_remaining`` — the planner's total interest to payoff from
+      the newest statement (None when the planner cannot run).
+    - ``total_cost_to_date`` — principal + interest paid so far.
+    - ``statements_on_record`` — every committed statement for the loan.
+    - ``payoff_month`` — the planner's payoff month for the newest
+      statement (fail-safe None).
+    - ``percent_paid`` — principal paid over the reconstructed original,
+      quantized to one decimal place (None without an original balance).
     """
+    from api.services import documents as documents_service
+
     statements = list(
         db.scalars(
             select(MortgageStatement).order_by(
@@ -167,13 +226,19 @@ def debt_summary(db: Session) -> Dict[str, Any]:
             )
         ).all()
     )
-    latest: Dict[Tuple[str, str], MortgageStatement] = {}
+    history: Dict[Tuple[str, str], List[MortgageStatement]] = defaultdict(list)
     for statement in statements:
-        latest[_loan_key(statement)] = statement
+        history[_loan_key(statement)].append(statement)
+    latest: Dict[Tuple[str, str], MortgageStatement] = {
+        key: rows[-1] for key, rows in history.items()
+    }
 
     loans: List[Dict[str, Any]] = []
     total_balance = ZERO
     total_payment = ZERO
+    total_paid_principal = ZERO
+    total_paid_interest = ZERO
+    total_original_balance = ZERO
     loan_count = 0
     for statement in sorted(latest.values(), key=lambda row: _loan_key(row)):
         balance: Optional[Decimal] = None
@@ -192,12 +257,95 @@ def debt_summary(db: Session) -> Dict[str, Any]:
                 total_payment += payment
         if balance is not None or payment is not None:
             loan_count += 1
+
+        # Slice C: paid-to-date reconstruction over the loan's full history.
+        loan_history = history[_loan_key(statement)]
+        older = loan_history[:-1]
+        # Older statements' known positive balances, chronologically.
+        older_balances: List[Decimal] = []
+        for row in older:
+            if row.remaining_balance is None:
+                continue
+            parsed = parse_decimal(
+                row.remaining_balance, field="remaining_balance"
+            )
+            if parsed > ZERO:
+                older_balances.append(money(parsed, field="remaining_balance"))
+        # PRIMARY signal — the observed paydown: the oldest known older
+        # balance minus the latest balance. Exact ground truth from the
+        # statements themselves (no payment decomposition needed).
+        paid_principal = ZERO
+        if older_balances and balance is not None:
+            paid_principal = money(older_balances[0] - balance, field="paid_principal")
+            if paid_principal < ZERO:
+                # The balance grew (extra borrowing): no net paydown.
+                paid_principal = ZERO
+        else:
+            # FALLBACK — no older balance to anchor on: decompose each
+            # older statement's payment (payment − interest − escrow).
+            for row in older:
+                if row.total_payment is None:
+                    continue
+                paid_principal += _statement_principal(row)
+            paid_principal = money(paid_principal, field="paid_principal")
+        # Interest: every older statement's recorded monthly interest leg.
+        paid_interest = ZERO
+        for row in older:
+            if row.interest is not None:
+                paid_interest += money(
+                    parse_decimal(row.interest, field="interest"),
+                    field="interest",
+                )
+        paid_interest = money(paid_interest, field="interest")
+        # The reconstructed original anchors ONLY on an observed older
+        # balance (the fallback decomposition has no anchor → null).
+        original_balance: Optional[Decimal] = None
+        if balance is not None and older_balances:
+            original_balance = money(
+                balance + paid_principal, field="original_balance"
+            )
+            if original_balance > ZERO:
+                total_original_balance += original_balance
+        total_paid_principal += paid_principal
+        total_paid_interest += paid_interest
+
+        percent_paid: Optional[Decimal] = None
+        if original_balance is not None and original_balance > ZERO:
+            percent_paid = (
+                paid_principal / original_balance * Decimal("100")
+            ).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+
+        interest_remaining: Optional[Decimal] = None
+        payoff_month: Optional[str] = None
+        if balance is not None and payment is not None:
+            plan = _debt_plan(documents_service, statement)
+            if plan is not None:
+                payoff = plan.get("payoff_month")
+                if payoff is not None:
+                    payoff_month = str(payoff)
+                try:
+                    interest_remaining = money(
+                        plan["total_interest"], field="total_interest"
+                    )
+                except (KeyError, TypeError, ValueError):
+                    interest_remaining = None
+
         loans.append(
             {
                 "statement": statement,
                 "remaining_balance": balance,
                 "monthly_payment": payment,
                 "interest_rate_percent": statement.interest_rate_percent,
+                "original_balance": original_balance,
+                "paid_to_date_principal": paid_principal,
+                "paid_to_date_interest": paid_interest,
+                "interest_remaining": interest_remaining,
+                "total_cost_to_date": money(
+                    paid_principal + paid_interest, field="total_cost_to_date"
+                ),
+                "statements_on_record": len(loan_history),
+                "payoff_month": payoff_month,
+                "percent_paid": percent_paid,
             }
         )
 
@@ -206,4 +354,13 @@ def debt_summary(db: Session) -> Dict[str, Any]:
         "total_balance": money(total_balance, field="total_balance"),
         "total_monthly_payment": money(total_payment, field="total_monthly_payment"),
         "loan_count": loan_count,
+        "total_original_balance": money(
+            total_original_balance, field="total_original_balance"
+        ),
+        "total_paid_to_date_principal": money(
+            total_paid_principal, field="total_paid_to_date_principal"
+        ),
+        "total_paid_to_date_interest": money(
+            total_paid_interest, field="total_paid_to_date_interest"
+        ),
     }

@@ -743,8 +743,14 @@ cd frontend && npm test && npm run build
 - `GET /api/accounts/debt-summary` — the combined debt summary (S5 / D6+
   D13): the latest committed mortgage statement per loan (keyed by
   `(lender, loan_number)`, so two mortgages are two rows) with remaining
-  balance, monthly payment and rate, plus the combined totals. Per-loan
-  payoff planning stays in the Payments planner (§11.9). Deterministic.
+  balance, monthly payment and rate, plus the combined totals. Slice C
+  (§12.7o) adds the paid-to-date view per loan: the reconstructed
+  original balance (the oldest statement's balance anchors it), principal
+  and interest paid to date (the observed balance delta is the primary
+  signal; the payment decomposition `payment − interest − escrow` is the
+  fallback), the planner's payoff month and interest-to-payoff (fail-safe
+  null), `statements_on_record` and `percent_paid`. Per-loan payoff
+  planning stays in the Payments planner (§11.9). Deterministic.
 - `POST /api/accounts/bind` — bind an import batch's unbound rows to an
   account (body `{account_id, import_batch_id?}`; returns `{bound,
   account_id}`).

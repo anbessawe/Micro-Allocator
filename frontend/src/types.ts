@@ -1303,6 +1303,29 @@ export interface DebtLoanRow {
   /** Monthly payment (null when the statement has none). */
   monthly_payment: string | null;
   interest_rate_percent: string | null;
+  /**
+   * Slice C — reconstructed original balance (the oldest statement's
+   * balance; the paydown is the oldest-balance minus the latest).
+   * Null without an older statement to anchor on.
+   */
+  original_balance: string | null;
+  /** Slice C — principal paid to date (observed paydown, or the payment
+   *  decomposition when no older balance exists). */
+  paid_to_date_principal: string;
+  /** Slice C — interest the older statements recorded. */
+  paid_to_date_interest: string;
+  /** Slice C — the planner's total interest to payoff (null when the
+   *  planner cannot run: no positive balance/payment or no rate). */
+  interest_remaining: string | null;
+  /** Slice C — principal + interest paid so far. */
+  total_cost_to_date: string;
+  /** Slice C — every committed statement for the loan. */
+  statements_on_record: number;
+  /** Slice C — the planner's payoff month (null when it cannot run). */
+  payoff_month: string | null;
+  /** Slice C — principal paid over the reconstructed original, one
+   *  decimal place (null without an original balance). */
+  percent_paid: string | null;
 }
 
 /** The combined mortgage/debt summary (D6/D13: two loans, two rows). */
@@ -1312,6 +1335,12 @@ export interface DebtSummaryResponse {
   total_monthly_payment: string;
   /** Loans with a known balance or payment (the countable rows). */
   loan_count: number;
+  /** Slice C — combined reconstructed original balance (history loans). */
+  total_original_balance: string;
+  /** Slice C — combined principal paid to date. */
+  total_paid_to_date_principal: string;
+  /** Slice C — combined interest paid to date. */
+  total_paid_to_date_interest: string;
 }
 
 /** One asset account's stored balance in the cash-position summary. */

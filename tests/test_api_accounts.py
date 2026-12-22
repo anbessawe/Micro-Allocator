@@ -7,7 +7,7 @@ binding (S1b). Runs against the shared in-memory SQLite database.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
 
@@ -1511,6 +1511,213 @@ def test_debt_summary_two_loans_combined(client: TestClient) -> None:
     assert by_lender["NewRez"]["remaining_balance"] == "150000.00"
     assert data["total_balance"] == "360000.00"
     assert data["total_monthly_payment"] == "3250.00"
+    # Slice C: the superseded NFCU statement (220,000) vs the newest
+    # (210,000) — the observed paydown is 10,000 of principal; the
+    # oldest older balance anchors the original at 220,000.
+    assert by_lender["NFCU"]["paid_to_date_principal"] == "10000.00"
+    assert by_lender["NFCU"]["paid_to_date_interest"] == "0.00"
+    assert by_lender["NFCU"]["total_cost_to_date"] == "10000.00"
+    assert by_lender["NFCU"]["statements_on_record"] == 2
+    assert by_lender["NFCU"]["original_balance"] == "220000.00"
+    # NewRez has a single statement — no history to reconstruct from.
+    assert by_lender["NewRez"]["original_balance"] is None
+    assert by_lender["NewRez"]["statements_on_record"] == 1
+    assert data["total_original_balance"] == "220000.00"
+    assert data["total_paid_to_date_principal"] == "10000.00"
+    assert data["total_paid_to_date_interest"] == "0.00"
+
+
+def _seed_mortgage_history_with_paydowns() -> None:
+    """One loan with a statement history that shows the paydown (slice C).
+
+    The OLDER statement (Nov 2025): balance 220,000, payment 1,800 with
+    interest 1,100 and escrow 78.12. The NEWER statement (Dec 2026):
+    balance 210,000. The observed paydown (220,000 − 210,000 = 10,000)
+    is the PRIMARY signal — it wins over the payment decomposition
+    (1,800 − 1,100 − 78.12 = 621.88), and the older balance anchors
+    the original at 220,000.
+    """
+    from api.database import SessionLocal
+
+    older = datetime(2025, 11, 1, 12, 0, tzinfo=timezone.utc)
+    newer = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    db = SessionLocal()
+    try:
+        db.add(
+            models.MortgageStatement(
+                lender="NFCU",
+                loan_number="8050512014",
+                statement_date=date(2025, 11, 1),
+                total_payment=Decimal("1800.00"),
+                interest=Decimal("1100.00"),
+                escrow=Decimal("78.12"),
+                remaining_balance=Decimal("220000.00"),
+                interest_rate_percent=Decimal("6.5"),
+                source_sha256="a" * 64,
+                created_at=older,
+            )
+        )
+        db.add(
+            models.MortgageStatement(
+                lender="NFCU",
+                loan_number="8050512014",
+                statement_date=date(2026, 12, 1),
+                total_payment=Decimal("1850.00"),
+                interest=Decimal("1071.88"),
+                remaining_balance=Decimal("210000.00"),
+                interest_rate_percent=Decimal("6.125"),
+                source_sha256="b" * 64,
+                created_at=newer,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_debt_summary_paid_to_date_from_statement_history(
+    client: TestClient,
+) -> None:
+    _login(client)
+    _seed_mortgage_history_with_paydowns()
+    data = client.get("/api/accounts/debt-summary").json()
+    loan = data["loans"][0]
+    assert loan["remaining_balance"] == "210000.00"
+    # Original balance anchors on the older statement's balance.
+    assert loan["original_balance"] == "220000.00"
+    # The observed paydown (220,000 − 210,000) is the PRIMARY signal.
+    assert loan["paid_to_date_principal"] == "10000.00"
+    assert loan["paid_to_date_interest"] == "1100.00"
+    assert loan["total_cost_to_date"] == "11100.00"
+    assert loan["statements_on_record"] == 2
+    # 10,000 / 220,000 × 100 = 4.545… → 4.5 (one decimal place).
+    assert loan["percent_paid"] == "4.5"
+    # The planner runs (positive balance + payment + rate) and yields a
+    # payoff month and an interest-to-payoff figure.
+    assert loan["payoff_month"] is not None
+    assert loan["interest_remaining"] is not None
+    assert Decimal(loan["interest_remaining"]) > Decimal("0")
+    # Combined totals carry the loan's numbers.
+    assert data["total_original_balance"] == "220000.00"
+    assert data["total_paid_to_date_principal"] == "10000.00"
+    assert data["total_paid_to_date_interest"] == "1100.00"
+
+
+def test_debt_summary_paid_to_date_falls_back_to_payment_decomposition(
+    client: TestClient,
+) -> None:
+    """No older balance to anchor on: the payment legs decide the paydown."""
+    _login(client)
+    from api.database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        # Older statement WITHOUT a remaining balance — the observed-delta
+        # path can't run; the decomposition (payment − interest − escrow)
+        # takes over.
+        db.add(
+            models.MortgageStatement(
+                lender="Ghost",
+                loan_number="0001",
+                total_payment=Decimal("1800.00"),
+                interest=Decimal("1100.00"),
+                escrow=Decimal("78.12"),
+                remaining_balance=None,
+                interest_rate_percent=Decimal("6.5"),
+                source_sha256="e" * 64,
+                created_at=datetime(2025, 11, 1, 12, 0, tzinfo=timezone.utc),
+            )
+        )
+        db.add(
+            models.MortgageStatement(
+                lender="Ghost",
+                loan_number="0001",
+                total_payment=Decimal("1850.00"),
+                remaining_balance=Decimal("210000.00"),
+                interest_rate_percent=Decimal("6.125"),
+                source_sha256="f" * 64,
+                created_at=datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc),
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    data = client.get("/api/accounts/debt-summary").json()
+    loan = data["loans"][0]
+    # Fallback decomposition: 1800.00 − 1100.00 − 78.12 = 621.88.
+    assert loan["paid_to_date_principal"] == "621.88"
+    assert loan["paid_to_date_interest"] == "1100.00"
+    assert loan["total_cost_to_date"] == "1721.88"
+    # No anchor balance → no original reconstruction.
+    assert loan["original_balance"] is None
+    assert loan["percent_paid"] is None
+    assert data["total_original_balance"] == "0.00"
+
+
+def test_debt_summary_single_statement_has_no_paid_to_date(
+    client: TestClient,
+) -> None:
+    """One statement = a snapshot: no paydown history, no reconstruction."""
+    _login(client)
+    from api.database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        db.add(
+            models.MortgageStatement(
+                lender="NewRez",
+                loan_number="0580112914",
+                total_payment=Decimal("1400.00"),
+                remaining_balance=Decimal("150000.00"),
+                interest_rate_percent=Decimal("5.5"),
+                source_sha256="c" * 64,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    data = client.get("/api/accounts/debt-summary").json()
+    loan = data["loans"][0]
+    assert loan["statements_on_record"] == 1
+    assert loan["original_balance"] is None
+    assert loan["percent_paid"] is None
+    assert loan["paid_to_date_principal"] == "0.00"
+    assert loan["paid_to_date_interest"] == "0.00"
+    assert loan["total_cost_to_date"] == "0.00"
+
+
+def test_debt_summary_planner_fields_fail_safe_without_rate(
+    client: TestClient,
+) -> None:
+    """A loan with balance + payment but NO rate: the planner fields go None."""
+    _login(client)
+    from api.database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        db.add(
+            models.MortgageStatement(
+                lender="Mystery",
+                loan_number="",
+                total_payment=Decimal("900.00"),
+                remaining_balance=Decimal("80000.00"),
+                interest_rate_percent=None,
+                source_sha256="d" * 64,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    data = client.get("/api/accounts/debt-summary").json()
+    loan = data["loans"][0]
+    assert loan["payoff_month"] is None
+    assert loan["interest_remaining"] is None
+    # The rest of the row is unaffected.
+    assert loan["remaining_balance"] == "80000.00"
+    assert loan["statements_on_record"] == 1
 
 
 # ---------------------------------------------------------------------------

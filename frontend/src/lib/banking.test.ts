@@ -2,13 +2,17 @@ import { describe, expect, it } from "vitest";
 
 import type { BankingForecastCurve } from "@/types";
 
+import type { DebtLoanRow } from "@/types";
+
 import {
   balanceAsOfCopy,
   balanceCurveSeries,
   combinedMonthAxis,
   debtSummaryCopy,
   loanLabel,
+  paidToDateCopy,
   paddedSeriesValues,
+  payoffEstimateCopy,
   recordedBalanceCount,
 } from "./banking";
 
@@ -96,6 +100,9 @@ describe("debtSummaryCopy", () => {
         total_balance: "0.00",
         total_monthly_payment: "0.00",
         loan_count: 0,
+        total_original_balance: "0.00",
+        total_paid_to_date_principal: "0.00",
+        total_paid_to_date_interest: "0.00",
       }),
     ).toBe("");
   });
@@ -107,6 +114,9 @@ describe("debtSummaryCopy", () => {
         total_balance: "210000.00",
         total_monthly_payment: "1850.00",
         loan_count: 1,
+        total_original_balance: "0.00",
+        total_paid_to_date_principal: "0.00",
+        total_paid_to_date_interest: "0.00",
       }),
     ).toBe("1 loan · 210000.00 remaining · 1850.00/mo");
     expect(
@@ -115,6 +125,9 @@ describe("debtSummaryCopy", () => {
         total_balance: "360000.00",
         total_monthly_payment: "3250.00",
         loan_count: 2,
+        total_original_balance: "0.00",
+        total_paid_to_date_principal: "0.00",
+        total_paid_to_date_interest: "0.00",
       }),
     ).toBe("2 loans · 360000.00 remaining · 3250.00/mo");
   });
@@ -165,5 +178,102 @@ describe("recordedBalanceCount", () => {
       ]),
     ).toBe(2);
     expect(recordedBalanceCount([])).toBe(0);
+  });
+});
+
+describe("paidToDateCopy", () => {
+  function loan(overrides: Partial<DebtLoanRow> = {}): DebtLoanRow {
+    return {
+      statement: {
+        id: 1,
+        lender: "NFCU",
+        loan_number: "8050512014",
+        statement_date: "2026-12-01",
+        due_day: 1,
+        total_payment: "1850.00",
+        principal: "700.00",
+        interest: "1071.88",
+        escrow: "78.12",
+        remaining_balance: "210000.00",
+        interest_rate_percent: "6.125",
+        source_sha256: "a".repeat(64),
+        created_at: "2026-12-01T00:00:00",
+      },
+      remaining_balance: "210000.00",
+      monthly_payment: "1850.00",
+      interest_rate_percent: "6.125",
+      original_balance: "220000.00",
+      paid_to_date_principal: "10000.00",
+      paid_to_date_interest: "1100.00",
+      interest_remaining: "180000.00",
+      total_cost_to_date: "11100.00",
+      statements_on_record: 2,
+      payoff_month: "2045-03",
+      percent_paid: "4.5",
+      ...overrides,
+    };
+  }
+
+  it('returns "" for a single-statement loan (no history)', () => {
+    expect(paidToDateCopy(loan({ statements_on_record: 1 }))).toBe("");
+  });
+
+  it("summarizes the paydown with the original anchor", () => {
+    expect(paidToDateCopy(loan())).toBe(
+      "10000.00 principal · 1100.00 interest paid · 4.5% of 220000.00",
+    );
+  });
+
+  it("omits the percent clause without a reconstructed original", () => {
+    expect(
+      paidToDateCopy(
+        loan({ original_balance: null, percent_paid: null }),
+      ),
+    ).toBe("10000.00 principal · 1100.00 interest paid");
+  });
+});
+
+describe("payoffEstimateCopy", () => {
+  function loan(overrides: Partial<DebtLoanRow> = {}): DebtLoanRow {
+    return {
+      statement: {
+        id: 1,
+        lender: "NFCU",
+        loan_number: "8050512014",
+        statement_date: "2026-12-01",
+        due_day: 1,
+        total_payment: "1850.00",
+        principal: "700.00",
+        interest: "1071.88",
+        escrow: "78.12",
+        remaining_balance: "210000.00",
+        interest_rate_percent: "6.125",
+        source_sha256: "a".repeat(64),
+        created_at: "2026-12-01T00:00:00",
+      },
+      remaining_balance: "210000.00",
+      monthly_payment: "1850.00",
+      interest_rate_percent: "6.125",
+      original_balance: null,
+      paid_to_date_principal: "0.00",
+      paid_to_date_interest: "0.00",
+      interest_remaining: "180000.00",
+      total_cost_to_date: "0.00",
+      statements_on_record: 1,
+      payoff_month: "2045-03",
+      percent_paid: null,
+      ...overrides,
+    };
+  }
+
+  it('returns "" when the planner could not run', () => {
+    expect(payoffEstimateCopy(loan({ payoff_month: null, interest_remaining: null }))).toBe("");
+    expect(payoffEstimateCopy(loan({ interest_remaining: null }))).toBe("");
+  });
+
+  it("describes the payoff month and remaining interest", () => {
+    expect(payoffEstimateCopy(loan())).toBe(
+      "On track to pay off 2045-03 · 180000.00 interest remaining",
+    );
   });
 });

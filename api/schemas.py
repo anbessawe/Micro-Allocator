@@ -2986,6 +2986,26 @@ class DebtLoanRow(BaseModel):
     #: Monthly payment (null when the statement has none).
     monthly_payment: Optional[Decimal] = None
     interest_rate_percent: Optional[Decimal] = None
+    #: Slice C — reconstructed original balance (latest balance + the
+    #: principal every older statement applied). Null without history.
+    original_balance: Optional[Decimal] = None
+    #: Slice C — principal the older statements applied (the newest
+    #: statement is a snapshot, not a payment, so it contributes nothing).
+    paid_to_date_principal: Decimal
+    #: Slice C — interest the older statements applied.
+    paid_to_date_interest: Decimal
+    #: Slice C — the planner's total interest to payoff (null when the
+    #: planner cannot run: no positive balance/payment or no rate).
+    interest_remaining: Optional[Decimal] = None
+    #: Slice C — principal + interest paid so far.
+    total_cost_to_date: Decimal
+    #: Slice C — every committed statement for the loan.
+    statements_on_record: int
+    #: Slice C — the planner's payoff month (null when it cannot run).
+    payoff_month: Optional[str] = None
+    #: Slice C — principal paid over the reconstructed original, one
+    #: decimal place (null without an original balance).
+    percent_paid: Optional[Decimal] = None
 
 
 class DebtSummaryResponse(BaseModel):
@@ -2996,3 +3016,10 @@ class DebtSummaryResponse(BaseModel):
     total_monthly_payment: Decimal
     #: Loans with a known balance or payment (the countable rows).
     loan_count: int
+    #: Slice C — combined reconstructed original balance (loans with
+    #: history only).
+    total_original_balance: Decimal
+    #: Slice C — combined principal paid to date.
+    total_paid_to_date_principal: Decimal
+    #: Slice C — combined interest paid to date.
+    total_paid_to_date_interest: Decimal

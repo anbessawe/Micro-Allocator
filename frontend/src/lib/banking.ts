@@ -1,4 +1,9 @@
-import type { BankingForecastCurve, CashPositionRow, DebtSummaryResponse } from "@/types";
+import type {
+  BankingForecastCurve,
+  CashPositionRow,
+  DebtLoanRow,
+  DebtSummaryResponse,
+} from "@/types";
 
 /**
  * S5 banking-forecast helpers (architecturalnotes.md §5.5, D6/D13). Pure
@@ -98,6 +103,28 @@ export function debtSummaryCopy(summary: DebtSummaryResponse): string {
   if (summary.loan_count === 0) return "";
   const loans = summary.loan_count === 1 ? "1 loan" : `${summary.loan_count} loans`;
   return `${loans} · ${summary.total_balance} remaining · ${summary.total_monthly_payment}/mo`;
+}
+
+/**
+ * Slice C — the paid-to-date line for one loan. Returns "" when the loan
+ * has no statement history (a single statement carries no paydown data).
+ * With history: ``"<principal> principal · <interest> interest paid ·
+ * <percent>% of <original> original"``.
+ */
+export function paidToDateCopy(loan: DebtLoanRow): string {
+  if (loan.statements_on_record < 2) return "";
+  const percent =
+    loan.percent_paid !== null ? ` · ${loan.percent_paid}% of ${loan.original_balance ?? "—"}` : "";
+  return `${loan.paid_to_date_principal} principal · ${loan.paid_to_date_interest} interest paid${percent}`;
+}
+
+/**
+ * Slice C — the payoff estimate line for one loan, or "" when the planner
+ * could not run (no rate / no positive balance or payment).
+ */
+export function payoffEstimateCopy(loan: DebtLoanRow): string {
+  if (loan.payoff_month === null || loan.interest_remaining === null) return "";
+  return `On track to pay off ${loan.payoff_month} · ${loan.interest_remaining} interest remaining`;
 }
 
 /**

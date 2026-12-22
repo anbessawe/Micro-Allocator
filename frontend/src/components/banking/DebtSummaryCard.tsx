@@ -13,7 +13,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { api } from "@/lib/api";
-import { debtSummaryCopy, loanLabel } from "@/lib/banking";
+import { debtSummaryCopy, loanLabel, paidToDateCopy, payoffEstimateCopy } from "@/lib/banking";
 import { formatMoney, formatPercent } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
@@ -122,6 +122,10 @@ function DebtLoanCard({ loan }: { loan: DebtLoanRow }) {
   );
   const missing =
     loan.remaining_balance === null && loan.monthly_payment === null;
+  const paidCopy = paidToDateCopy(loan);
+  const payoffCopy = payoffEstimateCopy(loan);
+  const percent =
+    loan.percent_paid !== null ? Number(loan.percent_paid) : null;
   return (
     <li className="rounded-lg border bg-muted/30 p-3">
       <div className="flex items-center justify-between gap-2">
@@ -160,6 +164,56 @@ function DebtLoanCard({ loan }: { loan: DebtLoanRow }) {
           </dd>
         </div>
       </dl>
+
+      {loan.statements_on_record >= 2 && (
+        <div className="mt-3 border-t pt-2" data-testid={`paid-to-date-${loan.statement.id}`}>
+          <p className="text-xs font-medium text-muted-foreground">
+            Paid to date ({loan.statements_on_record} statements)
+          </p>
+          {percent !== null && (
+            <div
+              className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-muted"
+              role="progressbar"
+              aria-label={`Principal paid on ${label}`}
+              aria-valuenow={percent}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <div
+                className="h-full rounded-full bg-primary"
+                style={{ width: `${Math.min(100, Math.max(0, percent))}%` }}
+              />
+            </div>
+          )}
+          <dl className="mt-1.5 space-y-1 text-xs">
+            <div className="flex items-baseline justify-between gap-3">
+              <dt className="text-muted-foreground">Principal paid</dt>
+              <dd className="font-medium">{formatMoney(loan.paid_to_date_principal)}</dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-3">
+              <dt className="text-muted-foreground">Interest paid</dt>
+              <dd className="font-medium">{formatMoney(loan.paid_to_date_interest)}</dd>
+            </div>
+            {loan.original_balance !== null && (
+              <div className="flex items-baseline justify-between gap-3">
+                <dt className="text-muted-foreground">Original balance</dt>
+                <dd className="font-medium">{formatMoney(loan.original_balance)}</dd>
+              </div>
+            )}
+          </dl>
+          {paidCopy !== "" && (
+            <p className="mt-1.5 text-xs text-muted-foreground">{paidCopy}</p>
+          )}
+          {payoffCopy !== "" && (
+            <p className="mt-1 text-xs text-muted-foreground">{payoffCopy}</p>
+          )}
+          {payoffCopy === "" && loan.remaining_balance !== null && (
+            <p className="mt-1 text-xs text-muted-foreground">
+              Payoff estimate needs the interest rate.
+            </p>
+          )}
+        </div>
+      )}
     </li>
   );
 }

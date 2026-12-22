@@ -80,7 +80,7 @@ deterministic side never calls it.
 | `documents.py` | Document pipeline (PDF/text → LLM extract → validate → commit) | `preview_document`, `commit_document`, `_commit_bank`, `_bank_account_groups` (first-appearance label order), `_resolve_group_account_ids` (account_ids 1:1 alignment), `_match_account_labels` (D11 number matching), `_account_spec_from_label` + `_auto_create_account` (silent auto-create: digits-first → institution+number → label-as-institution; never fails the commit), `suggest_account_label`, `mortgage_schedule_suggestion`, `mortgage_payoff_plan` |
 | `imports.py` | CSV preview/commit/dedupe/merchant rules | `preview_import`, `commit_import`, `_plan_transfer_pairs`, `pair_legs` (cross-group transfer pairing, sign-based), `import_hash`, `list_import_batches`, `unbound_counts_by_batch` (bind-batch card feed) |
 | `accounts.py` | Account CRUD + binding | `create_account` (409 on normalized dup), `normalize_account_number` (digits-only, D11), `find_account`, `bind_transactions`, `account_activity`, `transfers_ledger`, `delete_account` (unbinds, keeps Transfer rows) |
-| `banking.py` | Balance forecasts (S5) | `banking_balance_forecast` |
+| `banking.py` | Balance forecasts (S5) + debt summary (D6/D13, slice C) | `banking_balance_forecast`, `debt_summary` (paid-to-date reconstruction: observed balance-delta primary, payment-decomposition fallback, planner fail-safe) |
 | `reconciliation.py` | Deposits/transfers/loans reconciliation (S3) | `reconciliation_report` |
 | `incomes.py` | Sources, allocations, waterfall (S4) | |
 | `ledger.py`, `tax.py`, `tracker.py`, `sections.py`, `scenarios.py`, `alerts.py` | Ledger/tax/recurring/sections/scenarios/alerts | |
@@ -135,9 +135,9 @@ deterministic side never calls it.
 
 | Suite | Command | Baseline |
 |---|---|---|
-| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **403 green** (investable-cash advisor slice B) |
+| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **407 green** (loan paid-to-date slice C) |
 | Backend (venv alt) | `PY=…/ma-venv/bin/python; $PY -m pytest` | same |
-| Frontend | `cd frontend && npm run test` (vitest) | **480 green** |
+| Frontend | `cd frontend && npm run test` (vitest) | **487 green** |
 | Frontend build/typecheck | `cd frontend && npm run build` + `npx tsc --noEmit` | must pass |
 | Golden fixtures | `tests/test_golden_fixtures.py` — pins the full prod-shaped statement commits incl. `account_ids` alignment/dup/short-list degradation |
 

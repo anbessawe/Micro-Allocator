@@ -3,7 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DebtSummaryCard } from "@/components/banking/DebtSummaryCard";
 import { api } from "@/lib/api";
-import type { DebtSummaryResponse, MortgageStatement } from "@/types";
+import type {
+  DebtLoanRow,
+  DebtSummaryResponse,
+  MortgageStatement,
+} from "@/types";
 
 vi.mock("@/lib/api", () => ({
   api: {
@@ -36,17 +40,34 @@ function statement(overrides: Partial<MortgageStatement> = {}): MortgageStatemen
   };
 }
 
+/** Slice C defaults for a single-statement loan row (no history). */
+function singleStatementLoan(
+  statement: MortgageStatement,
+  overrides: Partial<DebtLoanRow> = {},
+): DebtLoanRow {
+  return {
+    statement,
+    remaining_balance: "210000.00",
+    monthly_payment: "1850.00",
+    interest_rate_percent: "6.125",
+    original_balance: null,
+    paid_to_date_principal: "0.00",
+    paid_to_date_interest: "0.00",
+    interest_remaining: null,
+    total_cost_to_date: "0.00",
+    statements_on_record: 1,
+    payoff_month: null,
+    percent_paid: null,
+    ...overrides,
+  };
+}
+
 function summary(overrides: Partial<DebtSummaryResponse> = {}): DebtSummaryResponse {
   return {
     loans: [
-      {
-        statement: statement(),
-        remaining_balance: "210000.00",
-        monthly_payment: "1850.00",
-        interest_rate_percent: "6.125",
-      },
-      {
-        statement: statement({
+      singleStatementLoan(statement()),
+      singleStatementLoan(
+        statement({
           id: 2,
           lender: "NewRez",
           loan_number: "0580112914",
@@ -54,14 +75,19 @@ function summary(overrides: Partial<DebtSummaryResponse> = {}): DebtSummaryRespo
           remaining_balance: "150000.00",
           total_payment: "1400.00",
         }),
-        remaining_balance: "150000.00",
-        monthly_payment: "1400.00",
-        interest_rate_percent: "5.5",
-      },
+        {
+          remaining_balance: "150000.00",
+          monthly_payment: "1400.00",
+          interest_rate_percent: "5.5",
+        },
+      ),
     ],
     total_balance: "360000.00",
     total_monthly_payment: "3250.00",
     loan_count: 2,
+    total_original_balance: "0.00",
+    total_paid_to_date_principal: "0.00",
+    total_paid_to_date_interest: "0.00",
     ...overrides,
   };
 }
@@ -112,12 +138,89 @@ describe("DebtSummaryCard", () => {
     expect(screen.getByText("Debt summary blew up")).toBeInTheDocument();
   });
 
+  it("renders the paid-to-date block from the statement history (slice C)", async () => {
+    vi.mocked(api.get).mockResolvedValue(
+      summary({
+        loans: [
+          singleStatementLoan(statement(), {
+            original_balance: "220000.00",
+            paid_to_date_principal: "10000.00",
+            paid_to_date_interest: "1100.00",
+            interest_remaining: "180000.00",
+            total_cost_to_date: "11100.00",
+            statements_on_record: 2,
+            payoff_month: "2045-03",
+            percent_paid: "4.5",
+          }),
+        ],
+        total_original_balance: "220000.00",
+        total_paid_to_date_principal: "10000.00",
+        total_paid_to_date_interest: "1100.00",
+      }),
+    );
+    render(<DebtSummaryCard />);
+
+    await waitFor(
+      () => {
+        expect(screen.getByText("Paid to date (2 statements)")).toBeInTheDocument();
+        // formatMoney renders "$10,000.00" — the paid-interest and
+        // original-balance rows likewise.
+        expect(screen.getByText("$10,000.00")).toBeInTheDocument();
+        expect(screen.getByText("$1,100.00")).toBeInTheDocument();
+        expect(
+          screen.getByText("10000.00 principal · 1100.00 interest paid · 4.5% of 220000.00"),
+        ).toBeInTheDocument();
+        expect(
+          screen.getByText("On track to pay off 2045-03 · 180000.00 interest remaining"),
+        ).toBeInTheDocument();
+        expect(screen.getByText("Original balance")).toBeInTheDocument();
+        expect(screen.getByText("$220,000.00")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+
+    // The progress bar reflects the reconstructed percent.
+    const bar = screen.getByRole("progressbar", { name: "Principal paid on NFCU 8050512014" });
+    expect(bar).toHaveAttribute("aria-valuenow", "4.5");
+  });
+
+  it("omits the payoff estimate when the planner cannot run", async () => {
+    vi.mocked(api.get).mockResolvedValue(
+      summary({
+        loans: [
+          singleStatementLoan(statement(), {
+            interest_rate_percent: null,
+            statements_on_record: 2,
+            paid_to_date_principal: "621.88",
+            paid_to_date_interest: "1100.00",
+            payoff_month: null,
+            interest_remaining: null,
+          }),
+        ],
+        total_paid_to_date_principal: "621.88",
+        total_paid_to_date_interest: "1100.00",
+      }),
+    );
+    render(<DebtSummaryCard />);
+
+    await waitFor(
+      () => {
+        expect(screen.getByText("Paid to date (2 statements)")).toBeInTheDocument();
+        expect(
+          screen.getByText("Payoff estimate needs the interest rate."),
+        ).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    expect(screen.queryByText(/On track to pay off/)).not.toBeInTheDocument();
+  });
+
   it("marks a loan with no balance and no payment as incomplete", async () => {
     vi.mocked(api.get).mockResolvedValue(
       summary({
         loans: [
-          {
-            statement: statement({
+          singleStatementLoan(
+            statement({
               id: 3,
               lender: "Mystery",
               loan_number: "",
@@ -125,10 +228,12 @@ describe("DebtSummaryCard", () => {
               total_payment: null,
               interest_rate_percent: null,
             }),
-            remaining_balance: null,
-            monthly_payment: null,
-            interest_rate_percent: null,
-          },
+            {
+              remaining_balance: null,
+              monthly_payment: null,
+              interest_rate_percent: null,
+            },
+          ),
         ],
         total_balance: "0.00",
         total_monthly_payment: "0.00",
