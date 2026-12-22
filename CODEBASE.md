@@ -137,7 +137,7 @@ deterministic side never calls it.
 |---|---|---|
 | Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **412 green** (statement-preview account create) |
 | Backend (venv alt) | `PY=…/ma-venv/bin/python; $PY -m pytest` | same |
-| Frontend | `cd frontend && npm run test` (vitest) | **502 green** |
+| Frontend | `cd frontend && npm run test` (vitest) | **506 green** |
 | Frontend build/typecheck | `cd frontend && npm run build` + `npx tsc --noEmit` | must pass |
 | Golden fixtures | `tests/test_golden_fixtures.py` — pins the full prod-shaped statement commits incl. `account_ids` alignment/dup/short-list degradation |
 
