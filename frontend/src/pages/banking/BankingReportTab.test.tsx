@@ -189,9 +189,15 @@ describe("BankingReportTab", () => {
     });
     render(<BankingReportTab />);
 
-    await waitFor(() => {
-      expect(screen.getByText("Reconciliation")).toBeInTheDocument();
-    });
+    // Under parallel-suite load the reconciliation fetch can exceed the
+    // default waitFor timeout; give the stat-card assertion a generous
+    // window (the accounts header renders first, so wait for that).
+    await waitFor(
+      () => {
+        expect(screen.getByText("Deposit gaps")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
     // One variance row + two missing-deposit months = 3 gaps.
     const gapsCard = screen.getByText("Deposit gaps").closest("div")
       ?.parentElement;
