@@ -655,3 +655,17 @@ migration head assertion updated, README route/IA table updated,
   PeriodPicker period wording, `POST /api/auth/password`, the report
   `start`/`end` params, the bind-batch card IA row, and the
   `APP_PASSWORD_HASH` kv_state override note.
+- 2026-12-22: **CI date-flake fix + picker "Custom range…" default
+  (pushed).** CI (Dec-22 clock) failed
+  `test_reports_accept_an_explicit_start_end_range`: the fixture row was
+  stamped `today+12:00` while the legacy `days=90` fallback window ends at
+  `datetime.now()`, so a near-midnight run excluded the row (`0.00` vs
+  `5000.00`). The test now anchors on a FIXED date (today − 45 days) and
+  additionally covers the end-only pair and the legacy days-only window —
+  clock-independent at any run time. PeriodPicker (user request): the
+  dropdown's first entry is **Custom range…** (the selected default for
+  the month-to-date range) and picking it from a preset emits the
+  month-to-date range + reveals the Year/Month/From/To controls; the old
+  "This month" dropdown entry is gone; the **This month reset button
+  stays** (one-click back to the default). 346 backend / 431 frontend
+  green, tsc + build clean.

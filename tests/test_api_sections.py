@@ -1389,13 +1389,19 @@ def test_reports_accept_an_explicit_start_end_range(client: TestClient) -> None:
     on that window instead of the trailing ``days`` count, and an inverted
     or oversized range is a 400."""
     _login(client)
-    today = date.today()
-    # One transaction well inside "this month" and one 200 days ago.
+    # A FIXED anchor (not ``date.today()``): the legacy ``days`` fallback
+    # window ends at ``datetime.now()``, so a ``today``-based fixture row
+    # stamped at noon today can fall past the window end near a month
+    # boundary (the CI run on Dec 22 saw the row excluded and asserted
+    # ``0.00``). The anchor sits 45 days back — inside any 90-day window
+    # regardless of the run date.
+    anchor = date.today() - timedelta(days=45)
+    # One transaction inside the anchor month and one 200 days back.
     for offset, description, amount, category in (
-        (0, "Salary this month", "5000.00", "Salary"),
+        (0, "Salary near today", "5000.00", "Salary"),
         (200, "Old salary", "4000.00", "Salary"),
     ):
-        moment = today - timedelta(days=offset)
+        moment = anchor - timedelta(days=offset)
         response = client.post(
             "/api/tracker/transactions",
             json={
@@ -1408,52 +1414,66 @@ def test_reports_accept_an_explicit_start_end_range(client: TestClient) -> None:
         assert response.status_code == 201, response.text
 
     # An explicit month window sees ONLY the in-window row.
-    month_start = today.replace(day=1)
+    month_start = anchor.replace(day=1)
+    month_end = anchor
     income = client.get(
-        f"/api/incomes/report?start={month_start.isoformat()}&end={today.isoformat()}"
+        f"/api/incomes/report?start={month_start.isoformat()}&end={month_end.isoformat()}"
     )
     assert income.status_code == 200, income.text
     assert income.json()["total_income"] == "5000.00"
 
     # A window that excludes everything reports zero.
     empty = client.get(
-        f"/api/incomes/report?start={(today - timedelta(days=400)).isoformat()}"
-        f"&end={(today - timedelta(days=300)).isoformat()}"
+        f"/api/incomes/report?start={(month_start - timedelta(days=400)).isoformat()}"
+        f"&end={(month_start - timedelta(days=300)).isoformat()}"
     )
     assert empty.status_code == 200, empty.text
     assert empty.json()["total_income"] == "0.00"
 
     # The overall report honours the window too.
     overall = client.get(
-        f"/api/overall/report?start={month_start.isoformat()}&end={today.isoformat()}"
+        f"/api/overall/report?start={month_start.isoformat()}&end={month_end.isoformat()}"
     )
     assert overall.status_code == 200, overall.text
 
     # Payments accept the same window.
     payments = client.get(
-        f"/api/payments/report?start={month_start.isoformat()}&end={today.isoformat()}"
+        f"/api/payments/report?start={month_start.isoformat()}&end={month_end.isoformat()}"
     )
     assert payments.status_code == 200, payments.text
 
     # Inverted range → 400; oversized range → 400.
     inverted = client.get(
-        f"/api/incomes/report?start={today.isoformat()}&end={month_start.isoformat()}"
+        f"/api/incomes/report?start={month_end.isoformat()}&end={month_start.isoformat()}"
     )
     assert inverted.status_code == 400, inverted.text
     assert "start must be on or before" in inverted.json()["detail"]
     oversized = client.get(
-        f"/api/incomes/report?start={(today - timedelta(days=4000)).isoformat()}"
-        f"&end={today.isoformat()}"
+        f"/api/incomes/report?start={(anchor - timedelta(days=4000)).isoformat()}"
+        f"&end={anchor.isoformat()}"
     )
     assert oversized.status_code == 400, oversized.text
     assert "3650 days" in oversized.json()["detail"]
 
-    # A start-only or end-only pair falls back to the legacy days window.
+    # A start-only pair falls back to the legacy days window: the explicit
+    # start is ignored and the ``days``-count window applies (the anchor is
+    # inside any 90-day window regardless of the run date).
     start_only = client.get(
         f"/api/incomes/report?start={month_start.isoformat()}&days=90"
     )
     assert start_only.status_code == 200, start_only.text
     assert start_only.json()["total_income"] == "5000.00"
+
+    # An end-only pair falls back the same way, and the legacy days-only
+    # window sees the anchor row too.
+    end_only = client.get(
+        f"/api/incomes/report?end={month_end.isoformat()}&days=90"
+    )
+    assert end_only.status_code == 200, end_only.text
+    assert end_only.json()["total_income"] == "5000.00"
+    days_only = client.get("/api/incomes/report?days=90")
+    assert days_only.status_code == 200, days_only.text
+    assert days_only.json()["total_income"] == "5000.00"
 
 
 def test_calibration_snapshots_and_report(client: TestClient) -> None:

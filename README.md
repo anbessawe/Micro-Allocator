@@ -265,11 +265,13 @@ Notes:
 ### Overall
 
 The Overall report decomposes flows for the selected period. The report
-tabs' **period picker** defaults to **This month** (month start → today)
-and offers: trailing-day presets (30/90/180/365 days), a Year select
-(current year back 3) + Month select (defaults to the current month) for
-a whole calendar month, and From/To date inputs for an arbitrary range or
-a single particular date:
+tabs' **period picker** defaults to the month-to-date window and its
+dropdown's first entry is **Custom range…** (the selected default): the
+picker shows the custom controls — a Year select (current year back 3) +
+Month select (defaults to the current month) for a whole calendar month,
+and From/To date inputs for an arbitrary range or a single particular
+date — with a **This month** reset button beside them. The dropdown also
+offers trailing-day presets (30/90/180/365 days):
 
 - **From investments:** period contribution deposits (`DEPOSIT`) and payouts
   taken out (`PAYOUT`), plus current investment value

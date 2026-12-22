@@ -70,12 +70,13 @@ function daysBetween(start: IsoDate, end: IsoDate): number {
  * The report period picker (user request, 2026-12-21): a superset of the
  * old day-count ``PeriodSelect``.
  *
- * - **Presets** keep the trailing windows (30/90/180/365 days) and add
- *   **This month** (month start → today) — the DEFAULT selection.
- * - **Custom** mode: a Year select (current year back 3), a Month select
- *   (defaults to the current month) and From/To date inputs. Year+month
- *   alone selects that whole calendar month; From/To select an arbitrary
- *   range or a particular date (start === end).
+ * - **Presets** keep the trailing windows (30/90/180/365 days).
+ * - **Custom range…** is the DEFAULT dropdown entry (the value is an
+ *   explicit range): picking it — or leaving it at the default
+ *   month-start → today selection — shows the custom controls (Year +
+ *   Month selects and From/To date inputs). Year+month alone selects that
+ *   whole calendar month; From/To select an arbitrary range or a
+ *   particular date (start === end). Picking a preset hides the controls.
  *
  * The parent owns the query string: ``RangeQuery`` renders the exact
  * ``?start=…&end=…`` / ``?days=…`` suffix the report endpoints expect.
@@ -93,7 +94,7 @@ export function PeriodPicker({
   const [custom, setCustom] = useState(false);
 
   const presetValue =
-    value.kind === "preset" ? String(value.days) : "this-month";
+    value.kind === "preset" ? String(value.days) : "custom";
   const years = useMemo(() => {
     const list: number[] = [];
     for (let offset = 0; offset < YEAR_SPAN; offset += 1) {
@@ -109,8 +110,17 @@ export function PeriodPicker({
     value.kind === "range" ? Number(value.start.slice(5, 7)) : currentMonth;
 
   function applyPreset(next: string) {
-    if (next === "this-month") {
-      onChange({ kind: "range", start: isoMonthStart(currentYear, currentMonth), end: today });
+    if (next === "custom") {
+      // "Custom range…": reveal the controls. With no explicit range yet
+      // (a preset was active), start from the month-to-date window.
+      setCustom(true);
+      if (value.kind === "preset") {
+        onChange({
+          kind: "range",
+          start: isoMonthStart(currentYear, currentMonth),
+          end: today,
+        });
+      }
       return;
     }
     setCustom(false);
@@ -152,13 +162,12 @@ export function PeriodPicker({
           <SelectValue placeholder="Select period" />
         </SelectTrigger>
         <SelectContent>
-          <SelectItem value="this-month">This month</SelectItem>
+          <SelectItem value="custom">Custom range…</SelectItem>
           {PRESETS.map((option) => (
             <SelectItem key={option.value} value={option.value}>
               {option.label}
             </SelectItem>
           ))}
-          <SelectItem value="custom">Custom range…</SelectItem>
         </SelectContent>
       </Select>
 

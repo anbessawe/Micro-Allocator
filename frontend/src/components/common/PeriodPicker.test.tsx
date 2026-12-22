@@ -48,17 +48,27 @@ describe("PeriodPicker", () => {
     expect(onChange).toHaveBeenCalledWith({ kind: "preset", days: 90 });
   });
 
-  it("switching to This month emits the month-start → today range", () => {
+  it("switching to Custom range… reveals the range controls", () => {
     const onChange = vi.fn();
-    render(
+    const first = render(
       <PeriodPicker
         value={{ kind: "preset", days: 90 }}
         onChange={onChange}
       />,
     );
+    // A preset selection shows no range controls yet.
+    expect(screen.queryByLabelText("Range start")).toBeNull();
     openSelect("Report period");
-    fireEvent.click(screen.getByText("This month"));
+    fireEvent.click(screen.getByText("Custom range…"));
+    // Selecting it emits the month-to-date range (the default window).
     expect(onChange).toHaveBeenCalledWith(thisMonthRange());
+    first.unmount();
+    // With the parent's updated value, the range controls are visible.
+    render(
+      <PeriodPicker value={thisMonthRange()} onChange={onChange} />,
+    );
+    expect(screen.getByLabelText("Range start")).toBeInTheDocument();
+    expect(screen.getByLabelText("Range end")).toBeInTheDocument();
   });
 
   it("the year select re-ranges to that year+month", () => {
@@ -157,6 +167,22 @@ describe("PeriodPicker", () => {
     );
     fireEvent.click(screen.getByLabelText("Reset to this month"));
     expect(onChange).toHaveBeenCalledWith(thisMonthRange());
+  });
+
+  it("switching back to a preset hides the range controls", () => {
+    const onChange = vi.fn();
+    const first = render(
+      <PeriodPicker value={thisMonthRange()} onChange={onChange} />,
+    );
+    expect(screen.getByLabelText("Range start")).toBeInTheDocument();
+    openSelect("Report period");
+    fireEvent.click(screen.getByText("Last 30 days"));
+    expect(onChange).toHaveBeenCalledWith({ kind: "preset", days: 30 });
+    first.unmount();
+    render(
+      <PeriodPicker value={{ kind: "preset", days: 30 }} onChange={onChange} />,
+    );
+    expect(screen.queryByLabelText("Range start")).toBeNull();
   });
 });
 
