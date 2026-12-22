@@ -912,13 +912,15 @@ def test_bank_category_resolution_is_sign_aware(client: TestClient) -> None:
     assert credit["category"] == "Other Income"
 
     # "Health Care" squashes to "healthcare" (a payment category), so the
-    # debit maps but the credit has no sign-compatible match → new income.
+    # debit maps but the credit has no sign-compatible match → §12.7c the
+    # positive row resolves to the seeded Refund sink instead of proposing
+    # a duplicate "Health Care" income category.
     assert by_description["COPY CENTER"]["category_source"] == "mapped"
     assert by_description["COPY CENTER"]["category"] == "Healthcare"
     health_credit = by_description["FEE REVERSAL"]
-    assert health_credit["category_source"] == "new"
-    assert health_credit["category"] == "Health Care"
-    assert preview["new_category_rows"] == 1
+    assert health_credit["category_source"] == "mapped"
+    assert health_credit["category"] == "Refund"
+    assert preview["new_category_rows"] == 0
 
 
 def test_alias_pointing_at_an_incompatible_category_is_ignored(
@@ -939,12 +941,12 @@ def test_alias_pointing_at_an_incompatible_category_is_ignored(
     )
     row = preview["rows"][0]
     # The alias target (Debt Payments) is a payment category but the row is
-    # positive, so the alias is ignored. The remaining steps find no
-    # sign-compatible close match ("food dining" adds two extra tokens and
-    # the other payments add three), so the label proposes a new category.
-    assert row["category_source"] == "new"
-    assert row["category"] == "Dining"
-    assert preview["new_category_rows"] == 1
+    # positive, so the alias is ignored. No sign-compatible close match
+    # exists, but the label DOES match the opposite-sign "Food & Dining"
+    # category — §12.7c the refund sink wins over a duplicate proposal.
+    assert row["category_source"] == "mapped"
+    assert row["category"] == "Refund"
+    assert preview["new_category_rows"] == 0
 
     # The same alias maps the sign-compatible (negative) Dining rows, which
     # proves the alias itself is stored and only the sign filtered it out.

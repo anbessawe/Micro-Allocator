@@ -562,6 +562,7 @@ def _suggest_category(
             loaded_aliases,
             row_is_income,
             transfer_names=transfers,
+            refund_name=refund_name,
         )
         if source != "new":
             # §12.7c sign-mismatch sink: the resolved category may carry
@@ -574,6 +575,7 @@ def _suggest_category(
             if (
                 refund_name is not None
                 and proposed is not None
+                and proposed != refund_name
                 and proposed not in transfers
                 and categories.get(proposed) is not None
                 and categories[proposed] != row_is_income
@@ -624,6 +626,7 @@ def resolve_bank_category(
     aliases: Mapping[str, str],
     row_is_income: bool,
     transfer_names: Optional[frozenset] = None,
+    refund_name: Optional[str] = None,
 ) -> Tuple[str, Literal["bank", "mapped", "new"]]:
     """Resolve a bank-provided category label to an app category (§12.1).
 
@@ -647,6 +650,13 @@ def resolve_bank_category(
     transfer target is sign-agnostic, so it satisfies ``compatible`` for
     either row sign. When the argument is ``None`` the transfer set is
     empty (the pre-S2 behaviour).
+
+    ``refund_name`` (§12.7c) is the seeded Refund category: a
+    sign-agnostic sink that satisfies ``compatible`` for EITHER sign, so a
+    sign-flipped bank label (e.g. a positive "Health Care" row against the
+    payment-side Healthcare category) resolves to Refund instead of
+    proposing a duplicate. When ``None`` the sink is disabled (the
+    pre-§12.7c behaviour).
     """
     transfers = transfer_names if transfer_names is not None else frozenset()
 
@@ -654,6 +664,35 @@ def resolve_bank_category(
         if name in transfers:
             return True
         return categories.get(name) == row_is_income
+
+    # §12.7c: when the refund sink exists, a bank label whose ONLY
+    # counterpart among the app categories carries the OPPOSITE sign
+    # (e.g. a positive "Health Care" row against the payment-side
+    # Healthcare category) resolves to Refund instead of proposing a
+    # duplicate category. The check runs AFTER the sign-compatible steps
+    # below so a genuine same-sign match always wins.
+    refund_match: Optional[str] = None
+    if refund_name is not None and refund_name in categories:
+        normalized_label = normalize_category_label(bank_category)
+        squashed_label = squash_label(bank_category)
+        bank_tokens = set(normalized_label.split()) if normalized_label else set()
+        for name in sorted(categories):
+            if name == refund_name or compatible(name):
+                continue
+            name_normalized = normalize_category_label(name)
+            if name_normalized and (
+                name_normalized == normalized_label
+                or squash_label(name) == squashed_label
+                or (
+                    bank_tokens
+                    and (
+                        bank_tokens <= set(name_normalized.split())
+                        or set(name_normalized.split()) <= bank_tokens
+                    )
+                )
+            ):
+                refund_match = refund_name
+                break
 
     # Step 1 / 1b: alias lookup; an incompatible or dangling alias is ignored.
     alias_key = category_alias_key(bank_category)
@@ -693,6 +732,12 @@ def resolve_bank_category(
                 best = candidate
     if best is not None:
         return best[1], "mapped"
+
+    # §12.7c: no sign-compatible counterpart existed, but the label DOES
+    # match an opposite-sign category — the sink wins over a duplicate
+    # proposal (the caller's refund check covers the alias/rule paths).
+    if refund_match is not None:
+        return refund_match, "mapped"
 
     # Step 5: propose a new category named after the bank label.
     proposed = _collapse(bank_category)[:CATEGORY_NAME_MAX_LENGTH]
