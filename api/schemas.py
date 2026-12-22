@@ -343,6 +343,45 @@ class TransactionCreate(BaseModel):
         return value.strip()
 
 
+class TransactionUpdate(BaseModel):
+    """Full editable surface for one transaction row (PUT ``/transactions/{id}``).
+
+    Mirrors :class:`TransactionCreate` field-for-field (except ``date``,
+    which is required here too — the UI pre-fills every field from the
+    row). The service re-runs the sign/category validation so an edit
+    that flips a row into a sign mismatch is rejected with 400.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    date: datetime
+    description: str = Field(min_length=1, max_length=300)
+    amount: Decimal
+    category: str = Field(min_length=1, max_length=80)
+    subcategory: str = Field(default="", max_length=120)
+    is_child_support: bool = False
+    source: str = Field(default="Manual", max_length=40)
+    notes: str = Field(default="", max_length=2000)
+    #: S3 (§5.5/R4): the account this transaction binds to; null unbinds.
+    account_id: Optional[int] = None
+    #: S4 (§5.1/R1): the income source this deposit belongs to; null
+    #: leaves it ``Unassigned`` in the waterfall.
+    source_id: Optional[int] = None
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def _validate_amount(cls, value: object) -> Decimal:
+        parsed = _strict_decimal(value, "amount")
+        if parsed == Decimal("0.00"):
+            raise ValueError("Transaction amount must not be zero")
+        return parsed
+
+    @field_validator("description", "category", "subcategory", "source", "notes")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+
 class TransactionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

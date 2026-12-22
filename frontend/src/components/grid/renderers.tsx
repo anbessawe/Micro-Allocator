@@ -1,5 +1,5 @@
 import type { ICellRendererParams, ValueFormatterParams } from "ag-grid-community";
-import { Trash2 } from "lucide-react";
+import { Pencil, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -37,8 +37,13 @@ export const textFormatter = (params: ValueFormatterParams): string => {
 
 export interface GridActionContext {
   onDelete?: (id: number) => void;
+  /** Open the inline edit dialog for the row (Payments/Incomes grids). */
+  onEdit?: (row: Record<string, unknown>) => void;
   busyIds?: number[];
 }
+
+/** One renderable grid row: an ``id`` plus arbitrary fields for editing. */
+type GridRow = Record<string, unknown>;
 
 export function DeleteActionCell(params: ICellRendererParams) {
   const context = (params.context ?? {}) as GridActionContext;
@@ -57,6 +62,33 @@ export function DeleteActionCell(params: ICellRendererParams) {
     >
       <Trash2 className="size-3.5" />
       {busy ? "…" : "Delete"}
+    </Button>
+  );
+}
+
+/**
+ * Edit action for transaction rows: opens the edit dialog with the row's
+ * values pre-filled. Renders nothing (null) when the parent did not wire
+ * ``onEdit`` into the grid context — the Payments/Incomes grids do, the
+ * read-only grids (monthly series etc.) do not.
+ */
+export function EditActionCell(params: ICellRendererParams) {
+  const context = (params.context ?? {}) as GridActionContext;
+  const row = params.data as GridRow | null | undefined;
+  if (!row || typeof row.id !== "number" || !context.onEdit) return null;
+  const busy = context.busyIds?.includes(row.id) ?? false;
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="h-7 px-2"
+      disabled={busy}
+      aria-label={`Edit record ${row.id}`}
+      onClick={() => context.onEdit?.(row)}
+    >
+      <Pencil className="size-3.5" />
+      {busy ? "…" : "Edit"}
     </Button>
   );
 }

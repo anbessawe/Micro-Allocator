@@ -1,0 +1,280 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  TransactionEditDialog,
+  type EditableTransactionRow,
+} from "@/components/common/TransactionEditDialog";
+import { api } from "@/lib/api";
+import type { Category, IncomeSourcesResponse } from "@/types";
+
+vi.mock("@/lib/api", () => ({
+  api: {
+    get: vi.fn(),
+    post: vi.fn(),
+    put: vi.fn(),
+    delete: vi.fn(),
+    download: vi.fn(),
+  },
+  login: vi.fn(),
+  logout: vi.fn(),
+}));
+
+// Radix Select calls ``scrollIntoView`` on the hovered item; jsdom does not
+// implement it. Stub it once on Element.prototype for the whole file.
+Element.prototype.scrollIntoView = function scrollIntoView() {};
+
+const CATEGORIES: Category[] = [
+  {
+    id: 1,
+    name: "Salary",
+    description: "Paychecks",
+    is_income: true,
+    parent_category: null,
+    usage_count: 2,
+  },
+  {
+    id: 2,
+    name: "Other Expenses",
+    description: "Misc outflows",
+    is_income: false,
+    parent_category: null,
+    usage_count: 5,
+  },
+  {
+    id: 3,
+    name: "Transfers",
+    description: "Inter-account moves",
+    is_income: false,
+    is_transfer: true,
+    parent_category: null,
+    usage_count: 3,
+  },
+];
+
+const SOURCES: IncomeSourcesResponse = {
+  sources: [
+    {
+      id: 11,
+      name: "Assurecare",
+      kind: "personal",
+      notes: "",
+      created_at: "2026-01-01T00:00:00",
+      updated_at: "2026-01-01T00:00:00",
+    },
+  ],
+};
+
+const ROW: EditableTransactionRow = {
+  id: 42,
+  date: "2026-12-15T12:00:00",
+  description: "MISC CHARGE",
+  amount: "-50.00",
+  category: "Other Expenses",
+  subcategory: "",
+  is_child_support: false,
+  source: "Manual",
+  notes: "",
+  source_id: null,
+  account_id: 7,
+};
+
+function stubGet(overrides: Record<string, unknown> = {}) {
+  const responses: Record<string, unknown> = {
+    "/api/tracker/categories": CATEGORIES,
+    "/api/incomes/sources": SOURCES,
+    ...overrides,
+  };
+  vi.mocked(api.get).mockImplementation(((path: string) =>
+    responses[path] instanceof Error
+      ? Promise.reject(responses[path])
+      : Promise.resolve(responses[path])) as typeof api.get);
+}
+
+/**
+ * Find the dialog's "Income source" SelectTrigger by its aria-label — the
+ * Radix Select trigger is a `<button role="combobox">`, but matching by
+ * the aria-label attribute avoids relying on the computed accessible name
+ * (the dialog's own title participates in it).
+ */
+function sourceSelectTrigger(): HTMLElement | undefined {
+  return document.querySelector("[aria-label='Income source']") as
+    | HTMLElement
+    | undefined;
+}
+
+describe("TransactionEditDialog", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    stubGet();
+  });
+
+  it("pre-fills the form from the row and saves via PUT", async () => {
+    vi.mocked(api.put).mockResolvedValue({ ...ROW } as never);
+    const onSaved = vi.fn();
+    render(
+      <TransactionEditDialog
+        row={ROW}
+        categories={CATEGORIES}
+        categoriesLoading={false}
+        categoriesError={null}
+        onRetryCategories={vi.fn()}
+        onCancel={vi.fn()}
+        onSaved={onSaved}
+      />,
+    );
+
+    // The dialog is open and pre-filled.
+    expect(screen.getByRole("dialog", { name: "Edit transaction" })).toBeInTheDocument();
+    const amountInput = screen.getByLabelText("Amount (signed)");
+    expect(amountInput).toHaveValue("-50.00");
+    const descriptionInput = screen.getByLabelText("Description");
+    expect(descriptionInput).toHaveValue("MISC CHARGE");
+    const notes = screen.getByLabelText("Notes");
+    expect(notes).toHaveValue("");
+
+    // Change the amount + description and submit.
+    fireEvent.change(amountInput, { target: { value: "-75.25" } });
+    fireEvent.change(descriptionInput, { target: { value: "CORRECTED CHARGE" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => {
+      expect(api.put).toHaveBeenCalledWith("/api/tracker/transactions/42", {
+        date: expect.any(String),
+        description: "CORRECTED CHARGE",
+        amount: "-75.25",
+        category: "Other Expenses",
+        subcategory: "",
+        is_child_support: false,
+        source: "Manual",
+        notes: "",
+        account_id: 7,
+        source_id: null,
+      });
+    });
+    expect(onSaved).toHaveBeenCalled();
+  });
+
+  it("surfaces the backend 400 detail inside the dialog", async () => {
+    vi.mocked(api.put).mockRejectedValue(
+      new Error("Payment transactions must have a negative amount"),
+    );
+    render(
+      <TransactionEditDialog
+        row={ROW}
+        categories={CATEGORIES}
+        categoriesLoading={false}
+        categoriesError={null}
+        onRetryCategories={vi.fn()}
+        onCancel={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Could not save")).toBeInTheDocument();
+      expect(
+        screen.getByText("Payment transactions must have a negative amount"),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("closes on Escape without saving", async () => {
+    const onCancel = vi.fn();
+    render(
+      <TransactionEditDialog
+        row={ROW}
+        categories={CATEGORIES}
+        categoriesLoading={false}
+        categoriesError={null}
+        onRetryCategories={vi.fn()}
+        onCancel={onCancel}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
+  it("shows a loading state while categories resolve", () => {
+    render(
+      <TransactionEditDialog
+        row={ROW}
+        categories={[]}
+        categoriesLoading
+        categoriesError={null}
+        onRetryCategories={vi.fn()}
+        onCancel={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Loading categories…")).toBeInTheDocument();
+  });
+
+  it("offers retry when the category fetch fails", () => {
+    const onRetry = vi.fn();
+    render(
+      <TransactionEditDialog
+        row={ROW}
+        categories={[]}
+        categoriesLoading={false}
+        categoriesError="Network error"
+        onRetryCategories={onRetry}
+        onCancel={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Categories failed to load.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("binds an income source when one is selected", async () => {
+    vi.mocked(api.put).mockResolvedValue({ ...ROW, source_id: 11 } as never);
+    render(
+      <TransactionEditDialog
+        row={ROW}
+        categories={CATEGORIES}
+        categoriesLoading={false}
+        categoriesError={null}
+        onRetryCategories={vi.fn()}
+        onCancel={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    // The sources field renders a loading placeholder while the fetch
+    // resolves, then the closed trigger showing the "Unassigned" binding.
+    await waitFor(() => {
+      expect(screen.getByText("Loading sources…")).toBeInTheDocument();
+    });
+    const sourceSelect = sourceSelectTrigger();
+    expect(sourceSelect).not.toBeUndefined();
+    await waitFor(() => {
+      expect(sourceSelect).toHaveTextContent("Unassigned");
+    });
+    // Open the Select.
+    fireEvent.click(sourceSelect as HTMLElement);
+    await waitFor(() => {
+      // The hidden native <option> and the rendered item both carry the name.
+      expect(screen.getAllByText("Assurecare").length).toBeGreaterThan(0);
+    });
+    fireEvent.click(screen.getAllByText("Assurecare").at(-1) as HTMLElement);
+    // The trigger now displays the selected source name.
+    await waitFor(() => {
+      expect(sourceSelect).toHaveTextContent("Assurecare");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => {
+      expect(api.put).toHaveBeenCalledWith(
+        "/api/tracker/transactions/42",
+        expect.objectContaining({ source_id: 11 }),
+      );
+    });
+  });
+});

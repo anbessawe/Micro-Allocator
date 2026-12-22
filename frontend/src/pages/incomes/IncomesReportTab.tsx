@@ -4,6 +4,10 @@ import { Download, RefreshCw, Wallet } from "lucide-react";
 import { toast } from "sonner";
 
 import { CategoryBreakdownCard } from "@/components/common/CategoryBreakdown";
+import {
+  TransactionEditDialog,
+  type EditableTransactionRow,
+} from "@/components/common/TransactionEditDialog";
 import { PeriodPicker, rangeQuery, thisMonthRange, type PeriodRange } from "@/components/common/PeriodPicker";
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
@@ -11,6 +15,7 @@ import { IncomeWaterfallCard } from "@/components/incomes/IncomeWaterfallCard";
 import { DataGrid } from "@/components/grid/DataGrid";
 import {
   DeleteActionCell,
+  EditActionCell,
   dateFormatter,
   moneyFormatter,
   textFormatter,
@@ -28,7 +33,7 @@ import { api } from "@/lib/api";
 import { formatDate, formatMoney, safeErrorMessage } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
-import type { IncomeMonthPoint, IncomeReport, Transaction } from "@/types";
+import type { Category, IncomeMonthPoint, IncomeReport, Transaction } from "@/types";
 
 const monthColumns: ColDef<IncomeMonthPoint>[] = [
   { field: "month", headerName: "Month", maxWidth: 140 },
@@ -44,6 +49,12 @@ export function IncomesReportTab() {
 
   const [busyIds, setBusyIds] = useState<number[]>([]);
   const [exportBusy, setExportBusy] = useState(false);
+  /** The row currently open in the inline edit dialog (null = closed). */
+  const [editRow, setEditRow] = useState<EditableTransactionRow | null>(null);
+  const categories = useAsyncData(
+    () => api.get<Category[]>("/api/tracker/categories"),
+    [],
+  );
 
   async function deleteIncome(id: number) {
     if (!window.confirm("Delete this income transaction?")) return;
@@ -83,7 +94,16 @@ export function IncomesReportTab() {
     { field: "source", headerName: "Source", maxWidth: 130, valueFormatter: textFormatter },
     { field: "notes", headerName: "Notes", valueFormatter: textFormatter },
     {
-      colId: "actions",
+      colId: "edit",
+      headerName: "",
+      maxWidth: 160,
+      sortable: false,
+      filter: false,
+      resizable: false,
+      cellRenderer: EditActionCell,
+    },
+    {
+      colId: "delete",
       headerName: "",
       maxWidth: 110,
       sortable: false,
@@ -209,11 +229,34 @@ export function IncomesReportTab() {
                 columnDefs={transactionColumns}
                 height={380}
                 emptyMessage="No income transactions in this period."
-                context={{ onDelete: (id: number) => void deleteIncome(id), busyIds } satisfies GridActionContext}
+                context={
+                  {
+                    onDelete: (id: number) => void deleteIncome(id),
+                    onEdit: (row: Record<string, unknown>) =>
+                      setEditRow(row as unknown as EditableTransactionRow),
+                    busyIds,
+                  } satisfies GridActionContext
+                }
                 getRowId={({ data: row }) => String(row.id)}
               />
             </CardContent>
           </Card>
+
+          {editRow !== null && (
+            <TransactionEditDialog
+              row={editRow}
+              categories={categories.data ?? []}
+              categoriesLoading={categories.loading && categories.data === null}
+              categoriesError={categories.error}
+              onRetryCategories={categories.reload}
+              onCancel={() => setEditRow(null)}
+              onSaved={() => {
+                setEditRow(null);
+                toast.success("Transaction updated");
+                report.reload();
+              }}
+            />
+          )}
         </>
       )}
     </div>

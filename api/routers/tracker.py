@@ -26,6 +26,7 @@ from api.schemas import (
     TrackerSummaryResponse,
     TransactionCreate,
     TransactionResponse,
+    TransactionUpdate,
 )
 from api.schemas import RecategorizeRequest, RecategorizeResponse
 from api.services import tracker as tracker_service
@@ -180,6 +181,35 @@ def recategorize_transactions(
             f"{payload.source} to {payload.target}"
         ),
     )
+
+
+@router.put(
+    "/transactions/{transaction_id}",
+    response_model=TransactionResponse,
+)
+def update_transaction(
+    transaction_id: int,
+    payload: TransactionUpdate,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> TransactionResponse:
+    """Edit one transaction in place (category, amount, notes, ...).
+
+    404 for an unknown id; 400 on a validation failure (sign/category
+    mismatch, unknown category, zero amount).
+    """
+    try:
+        transaction = tracker_service.update_transaction(db, transaction_id, payload)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    if transaction is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Transaction not found",
+        )
+    return TransactionResponse.model_validate(transaction)
 
 
 @router.delete("/transactions/{transaction_id}")

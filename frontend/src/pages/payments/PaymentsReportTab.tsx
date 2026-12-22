@@ -5,12 +5,17 @@ import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { CategoryBreakdownCard } from "@/components/common/CategoryBreakdown";
+import {
+  TransactionEditDialog,
+  type EditableTransactionRow,
+} from "@/components/common/TransactionEditDialog";
 import { PeriodPicker, rangeQuery, thisMonthRange, type PeriodRange } from "@/components/common/PeriodPicker";
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { DataGrid } from "@/components/grid/DataGrid";
 import {
   DeleteActionCell,
+  EditActionCell,
   dateFormatter,
   moneyFormatter,
   textFormatter,
@@ -102,6 +107,8 @@ export function PaymentsReportTab() {
   const [recatTarget, setRecatTarget] = useState("");
   const [recatFilter, setRecatFilter] = useState("");
   const [recatBusy, setRecatBusy] = useState(false);
+  /** The row currently open in the inline edit dialog (null = closed). */
+  const [editRow, setEditRow] = useState<EditableTransactionRow | null>(null);
 
   async function deletePayment(id: number) {
     if (!window.confirm("Delete this payment transaction?")) return;
@@ -170,7 +177,16 @@ export function PaymentsReportTab() {
     { field: "source", headerName: "Source", maxWidth: 130, valueFormatter: textFormatter },
     { field: "notes", headerName: "Notes", valueFormatter: textFormatter },
     {
-      colId: "actions",
+      colId: "edit",
+      headerName: "",
+      maxWidth: 160,
+      sortable: false,
+      filter: false,
+      resizable: false,
+      cellRenderer: EditActionCell,
+    },
+    {
+      colId: "delete",
       headerName: "",
       maxWidth: 110,
       sortable: false,
@@ -395,11 +411,35 @@ export function PaymentsReportTab() {
                 columnDefs={transactionColumns}
                 height={380}
                 emptyMessage="No payment transactions in this period."
-                context={{ onDelete: (id: number) => void deletePayment(id), busyIds } satisfies GridActionContext}
+                context={
+                  {
+                    onDelete: (id: number) => void deletePayment(id),
+                    onEdit: (row: Record<string, unknown>) =>
+                      setEditRow(row as unknown as EditableTransactionRow),
+                    busyIds,
+                  } satisfies GridActionContext
+                }
                 getRowId={({ data: row }) => String(row.id)}
               />
             </CardContent>
           </Card>
+
+          {editRow !== null && (
+            <TransactionEditDialog
+              row={editRow}
+              categories={categories.data ?? []}
+              categoriesLoading={categories.loading && categories.data === null}
+              categoriesError={categories.error}
+              onRetryCategories={categories.reload}
+              onCancel={() => setEditRow(null)}
+              onSaved={() => {
+                setEditRow(null);
+                toast.success("Transaction updated");
+                report.reload();
+                budget.reload();
+              }}
+            />
+          )}
         </>
       )}
     </div>

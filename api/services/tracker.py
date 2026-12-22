@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
 from api.models import (
+    Account,
     FinancialCategory,
     IncomeSource,
     MerchantRule,
@@ -26,6 +27,7 @@ from api.schemas import (
     RecurringEntryCreate,
     RecurringEntryUpdate,
     TransactionCreate,
+    TransactionUpdate,
 )
 
 from api.services import incomes as incomes_service
@@ -338,6 +340,62 @@ def create_transaction(db: Session, payload: TransactionCreate) -> Transaction:
     db.flush()
     if allocation_entries:
         incomes_service.replace_allocations(db, transaction, allocation_entries)
+    db.commit()
+    db.refresh(transaction)
+    return transaction
+
+
+def update_transaction(db: Session, transaction_id: int, payload: TransactionUpdate) -> Optional[Transaction]:
+    """Edit one transaction in place; ``None`` when the row is missing.
+
+    Mirrors :func:`create_transaction`'s validation: description/category
+    must be non-empty, the category must exist, the amount must be
+    non-zero, and the sign must match the category's sign class unless
+    the category is transfer or sign-agnostic (S2 / §12.7c). Returns
+    ``None`` for an unknown id — the router turns that into 404.
+    """
+    transaction = db.get(Transaction, transaction_id)
+    if transaction is None:
+        return None
+    description = payload.description.strip()
+    category = payload.category.strip()
+    if not description:
+        raise ValueError("Description must not be empty")
+    if not category:
+        raise ValueError("Category must not be empty")
+    is_income = _category_is_income(db, category)
+    if is_income is None:
+        raise ValueError(f"Unknown category: {category}")
+    is_transfer = _category_is_transfer(db, category)
+    is_sign_agnostic = _category_sign_agnostic(db, category)
+    amount = money(parse_decimal(payload.amount, field="amount"), field="amount")
+    if amount == ZERO:
+        raise ValueError("Transaction amount must not be zero")
+    if not is_transfer and not is_sign_agnostic:
+        # Transfer categories accept either sign (S2 third sign class);
+        # §12.7c sign-agnostic categories (Refund) do too.
+        if is_income and amount < ZERO:
+            raise ValueError("Income transactions must have a positive amount")
+        if not is_income and amount > ZERO:
+            raise ValueError("Payment transactions must have a negative amount")
+
+    # S4 (§5.1/R1): validate the source binding before writing. A source
+    # is only meaningful on income rows; NULL clears the binding.
+    if payload.source_id is not None and db.get(IncomeSource, payload.source_id) is None:
+        raise ValueError(f"Unknown income source: {payload.source_id}")
+    if payload.account_id is not None and db.get(Account, payload.account_id) is None:
+        raise ValueError(f"Unknown account: {payload.account_id}")
+
+    transaction.date = _normalize_dt(payload.date)
+    transaction.description = description
+    transaction.amount = amount
+    transaction.category = category
+    transaction.subcategory = payload.subcategory.strip()
+    transaction.is_child_support = bool(payload.is_child_support or category == "Child Support")
+    transaction.source = payload.source.strip() or "Manual"
+    transaction.notes = payload.notes.strip()
+    transaction.account_id = payload.account_id
+    transaction.source_id = payload.source_id
     db.commit()
     db.refresh(transaction)
     return transaction

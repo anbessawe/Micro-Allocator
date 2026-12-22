@@ -55,6 +55,214 @@ def test_section_endpoints_require_auth(client: TestClient) -> None:
         assert response.status_code == 401, path
 
 
+def _create_row(client: TestClient, **overrides: object) -> dict:
+    body: dict = {
+        "date": "2026-12-15T12:00:00",
+        "description": "FIXTURE ROW",
+        "amount": "-50.00",
+        "category": "Other Expenses",
+    }
+    body.update(overrides)
+    response = client.post("/api/tracker/transactions", json=body)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_update_transaction_edits_in_place(client: TestClient) -> None:
+    """PUT /transactions/{id} mutates the row; the reports see the change."""
+    _login(client)
+    row = _create_row(client)
+
+    response = client.put(
+        f"/api/tracker/transactions/{row['id']}",
+        json={
+            "date": "2026-11-01T09:30:00",
+            "description": "  MOVED ROW  ",
+            "amount": "-75.25",
+            "category": "Utilities",
+            "subcategory": "  electric  ",
+            "source": "Manual",
+            "notes": " corrected by hand ",
+            "account_id": None,
+            "source_id": None,
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["id"] == row["id"]
+    assert body["date"] == "2026-11-01T09:30:00"
+    assert body["description"] == "MOVED ROW"
+    assert body["amount"] == "-75.25"
+    assert body["category"] == "Utilities"
+    assert body["subcategory"] == "electric"
+    assert body["notes"] == "corrected by hand"
+
+    # The reports re-aggregate from the mutated row.
+    report = client.get("/api/payments/report?days=365").json()
+    assert report["payments_by_category"] == {"Utilities": "75.25"}
+
+    # The transaction list shows exactly one row with the new values.
+    listed = client.get("/api/tracker/transactions").json()
+    assert len(listed) == 1
+    assert listed[0]["description"] == "MOVED ROW"
+
+
+def test_update_transaction_sign_mismatch_is_rejected(client: TestClient) -> None:
+    """A payment row cannot flip to a positive amount without a sign class."""
+    _login(client)
+    row = _create_row(client)
+
+    response = client.put(
+        f"/api/tracker/transactions/{row['id']}",
+        json={
+            "date": "2026-12-15T12:00:00",
+            "description": "FIXTURE ROW",
+            "amount": "50.00",
+            "category": "Other Expenses",
+        },
+    )
+    assert response.status_code == 400, response.text
+    assert "negative" in response.json()["detail"]
+
+    # An income category with a negative amount fails the same way.
+    bad_sign = client.put(
+        f"/api/tracker/transactions/{row['id']}",
+        json={
+            "date": "2026-12-15T12:00:00",
+            "description": "FIXTURE ROW",
+            "amount": "-50.00",
+            "category": "Salary",
+        },
+    )
+    assert bad_sign.status_code == 400, bad_sign.text
+    assert "positive" in bad_sign.json()["detail"]
+
+    # A transfer or sign-agnostic category accepts either sign.
+    for category in ("Transfers", "Refund"):
+        ok = client.put(
+            f"/api/tracker/transactions/{row['id']}",
+            json={
+                "date": "2026-12-15T12:00:00",
+                "description": "FIXTURE ROW",
+                "amount": "50.00",
+                "category": category,
+            },
+        )
+        assert ok.status_code == 200, ok.text
+        assert ok.json()["category"] == category
+        assert ok.json()["amount"] == "50.00"
+
+
+def test_update_transaction_unknown_id_is_not_found(client: TestClient) -> None:
+    _login(client)
+    response = client.put(
+        "/api/tracker/transactions/99999",
+        json={
+            "date": "2026-12-15T12:00:00",
+            "description": "GHOST",
+            "amount": "-1.00",
+            "category": "Other Expenses",
+        },
+    )
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"] == "Transaction not found"
+
+
+def test_update_transaction_rejects_unknown_category_and_zero(
+    client: TestClient,
+) -> None:
+    _login(client)
+    row = _create_row(client)
+    unknown = client.put(
+        f"/api/tracker/transactions/{row['id']}",
+        json={
+            "date": "2026-12-15T12:00:00",
+            "description": "FIXTURE ROW",
+            "amount": "-50.00",
+            "category": "Not A Category",
+        },
+    )
+    assert unknown.status_code == 400, unknown.text
+    assert "Unknown category" in unknown.json()["detail"]
+    zero = client.put(
+        f"/api/tracker/transactions/{row['id']}",
+        json={
+            "date": "2026-12-15T12:00:00",
+            "description": "FIXTURE ROW",
+            "amount": "0.00",
+            "category": "Other Expenses",
+        },
+    )
+    assert zero.status_code == 422, zero.text
+
+
+def test_update_transaction_requires_auth(client: TestClient) -> None:
+    response = client.put(
+        "/api/tracker/transactions/1",
+        json={
+            "date": "2026-12-15T12:00:00",
+            "description": "FIXTURE ROW",
+            "amount": "-50.00",
+            "category": "Other Expenses",
+        },
+    )
+    assert response.status_code == 401
+
+
+def test_update_transaction_binds_and_unbinds_source(client: TestClient) -> None:
+    """The edit surface re-points the S4 income-source binding."""
+    _login(client)
+    source = client.post(
+        "/api/incomes/sources", json={"name": "ACME Corp", "kind": "w2_employer"}
+    )
+    assert source.status_code == 201, source.text
+    row = _create_row(
+        client,
+        amount="3000.00",
+        category="Salary",
+        source_id=None,
+    )
+    assert row["source_id"] is None
+
+    bound = client.put(
+        f"/api/tracker/transactions/{row['id']}",
+        json={
+            "date": "2026-12-15T12:00:00",
+            "description": "FIXTURE ROW",
+            "amount": "3000.00",
+            "category": "Salary",
+            "source_id": source.json()["id"],
+        },
+    )
+    assert bound.status_code == 200, bound.text
+    assert bound.json()["source_id"] == source.json()["id"]
+
+    unknown = client.put(
+        f"/api/tracker/transactions/{row['id']}",
+        json={
+            "date": "2026-12-15T12:00:00",
+            "description": "FIXTURE ROW",
+            "amount": "3000.00",
+            "category": "Salary",
+            "source_id": 99999,
+        },
+    )
+    assert unknown.status_code == 400, unknown.text
+
+    unbound = client.put(
+        f"/api/tracker/transactions/{row['id']}",
+        json={
+            "date": "2026-12-15T12:00:00",
+            "description": "FIXTURE ROW",
+            "amount": "3000.00",
+            "category": "Salary",
+            "source_id": None,
+        },
+    )
+    assert unbound.status_code == 200, unbound.text
+    assert unbound.json()["source_id"] is None
+
+
 def test_sections_end_to_end(client: TestClient) -> None:
     _login(client)
     past_date = (date.today() - timedelta(days=5)).isoformat()

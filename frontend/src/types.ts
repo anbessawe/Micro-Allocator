@@ -141,6 +141,24 @@ export interface Transaction {
   source_id?: number | null;
 }
 
+/**
+ * PUT /api/tracker/transactions/{id} body — the full editable surface.
+ * Every field is required except the nullables (the UI pre-fills all of
+ * them from the row being edited); ``date`` is an ISO datetime string.
+ */
+export interface TransactionUpdate {
+  date: string;
+  description: string;
+  amount: string;
+  category: string;
+  subcategory: string;
+  is_child_support: boolean;
+  source: string;
+  notes: string;
+  account_id: number | null;
+  source_id: number | null;
+}
+
 export interface ChildSupportImpact {
   total_child_support_paid: string;
   child_support_percentage_of_income: string;
