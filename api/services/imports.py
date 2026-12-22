@@ -453,6 +453,33 @@ def _transfer_categories(db: Session) -> frozenset:
     return frozenset(str(name) for name in rows)
 
 
+#: §12.7c: the sign-mismatch sink category name (seeded in
+#: ``api/seed.py``). A bank label whose app category carries the opposite
+#: sign of the row resolves here instead of proposing a same-named
+#: duplicate with the other sign.
+REFUND_CATEGORY_NAME = "Refund"
+
+
+def _refund_category(db: Session) -> Optional[str]:
+    """The seeded Refund category name, or ``None`` when it was deleted."""
+    row = db.scalar(
+        select(FinancialCategory.name).where(
+            FinancialCategory.name == REFUND_CATEGORY_NAME
+        )
+    )
+    return str(row) if row is not None else None
+
+
+def _sign_agnostic_names(db: Session) -> frozenset:
+    """Every ``sign_agnostic`` category name (§12.7c: Refund et al.)."""
+    rows = db.scalars(
+        select(FinancialCategory.name).where(
+            FinancialCategory.sign_agnostic.is_(True)
+        )
+    ).all()
+    return frozenset(str(name) for name in rows)
+
+
 #: Substrings (compared against the LOWERED description) that mark an
 #: internal money movement (S2 detection path, D10). Matched before the
 #: merchant rules so a payment/transfer description wins over a
@@ -523,6 +550,7 @@ def _suggest_category(
     row_is_income = amount > ZERO
     transfers = _transfer_categories(db) if transfer_names is None else transfer_names
     transfer_name = _resolve_transfer_category(db, categories)
+    refund_name = _refund_category(db)
     proposed: Optional[str] = None
     loaded_aliases: Dict[str, str] = (
         get_category_aliases(db) if aliases is None else aliases
@@ -553,6 +581,16 @@ def _suggest_category(
             return transfer_name, "rule"
     if bank_category:
         # Step 5: the rule did not match; propose the bank label's category.
+        # §12.7c sign-mismatch sink: when the label resolves to an existing
+        # app category whose sign is the OPPOSITE of the row's sign (the
+        # card export flipped it — e.g. "Airfare" expenses, or a refund
+        # landing on a payment-side category), file the row under the
+        # seeded Refund category instead of proposing a duplicate
+        # category with the same name but the other sign.
+        if proposed is not None and refund_name is not None:
+            proposed_is_income = categories.get(proposed)
+            if proposed_is_income is not None and proposed_is_income != row_is_income:
+                return refund_name, "mapped"
         return proposed, "new" if proposed is not None else None
     fallback_name = "Other Income" if row_is_income else "Other Expenses"
     if fallback_name in categories:
@@ -981,6 +1019,7 @@ def commit_import(
     source = payload.source.strip() or IMPORT_SOURCE
     categories = _category_map(db)
     transfer_names = _transfer_categories(db)
+    sign_agnostic_names = _sign_agnostic_names(db)
     validated: List[Tuple[ImportCommitRow, Decimal, str]] = []
     for row in payload.rows:
         if row.category not in categories:
@@ -988,7 +1027,7 @@ def commit_import(
         amount = money(parse_decimal(row.amount, field="amount"), field="amount")
         if amount == ZERO:
             raise ValueError(f"Line {row.line}: amount must not be zero")
-        if row.category not in transfer_names:
+        if row.category not in transfer_names and row.category not in sign_agnostic_names:
             is_income = categories[row.category]
             if is_income and amount < ZERO:
                 raise ValueError(

@@ -114,8 +114,12 @@ Notes:
   and parentheses for negatives. Suggested categories resolve through the §12.1
   bank-category chain — bank label alias, exact/squashed name match,
   sign-compatible close match, then `merchant_rules` (higher priority, then
-  longest pattern), then a proposed-new category, then the `Other Income` /
-  `Other Expenses` fallback for review. Re-uploaded rows are
+  longest pattern), then a **sign-mismatch sink**: when the label resolves
+  to an existing app category whose sign is the OPPOSITE of the row (the
+  export flipped it — e.g. "Airfare" expenses on an income-signed
+  category), the row lands in the seeded **Refund** category instead of
+  proposing a duplicate; then a proposed-new category, then the `Other
+  Income` / `Other Expenses` fallback for review. Re-uploaded rows are
   skipped using `transactions.import_hash` (account + date + amount +
   description), comparing occurrences so genuinely identical same-day rows are
   preserved.

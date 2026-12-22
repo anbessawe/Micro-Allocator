@@ -89,6 +89,7 @@ def create_category(db: Session, payload: CategoryCreate) -> FinancialCategory:
         description=payload.description.strip(),
         is_income=bool(payload.is_income),
         is_transfer=bool(payload.is_transfer),
+        sign_agnostic=bool(payload.sign_agnostic),
     )
     db.add(category)
     db.commit()
@@ -203,6 +204,8 @@ def delete_category(
             # S2: a transfer category's replacement target inherits the
             # third sign class so the moved rows stay sign-compatible.
             is_transfer=category.is_transfer,
+            # §12.7c: same inheritance for the sign-mismatch sink.
+            sign_agnostic=category.sign_agnostic,
         )
         db.add(replacement_category)
         # Flush so the target name exists before rows move onto it.
@@ -252,6 +255,21 @@ def _category_is_transfer(db: Session, name: str) -> bool:
     )
 
 
+def _category_sign_agnostic(db: Session, name: str) -> bool:
+    """True when the category carries the §12.7c ``sign_agnostic`` flag.
+
+    Unknown categories answer ``False`` — the ``None``-signals-missing
+    distinction lives in :func:`_category_is_income`.
+    """
+    return bool(
+        db.scalars(
+            select(FinancialCategory.sign_agnostic).where(
+                FinancialCategory.name == name
+            )
+        ).first()
+    )
+
+
 def _transfer_categories(db: Session) -> frozenset:
     """The names of every ``is_transfer`` category (S2 third sign class).
 
@@ -280,11 +298,13 @@ def create_transaction(db: Session, payload: TransactionCreate) -> Transaction:
     if is_income is None:
         raise ValueError(f"Unknown category: {category}")
     is_transfer = _category_is_transfer(db, category)
+    is_sign_agnostic = _category_sign_agnostic(db, category)
     amount = money(parse_decimal(payload.amount, field="amount"), field="amount")
     if amount == ZERO:
         raise ValueError("Transaction amount must not be zero")
-    if not is_transfer:
-        # Transfer categories accept either sign (S2 third sign class).
+    if not is_transfer and not is_sign_agnostic:
+        # Transfer categories accept either sign (S2 third sign class);
+        # §12.7c sign-agnostic categories (Refund) do too.
         if is_income and amount < ZERO:
             raise ValueError("Income transactions must have a positive amount")
         if not is_income and amount > ZERO:
@@ -365,7 +385,8 @@ def validate_allocations(
     """
     is_income = _category_is_income(db, transaction.category)
     is_transfer = _category_is_transfer(db, transaction.category)
-    if entries and (is_income is not True or is_transfer):
+    is_sign_agnostic = _category_sign_agnostic(db, transaction.category)
+    if entries and (is_income is not True or is_transfer or is_sign_agnostic):
         raise ValueError("Allocations are only valid on income transactions")
     amount = parse_decimal(transaction.amount, field="transactions.amount")
     vocabulary = {value.lower() for value in incomes_service.list_allocations(db)}
@@ -399,7 +420,8 @@ def validate_payload_allocations(
     """
     is_income = _category_is_income(db, category)
     is_transfer = _category_is_transfer(db, category)
-    if entries and (is_income is not True or is_transfer):
+    is_sign_agnostic = _category_sign_agnostic(db, category)
+    if entries and (is_income is not True or is_transfer or is_sign_agnostic):
         raise ValueError("Allocations are only valid on income transactions")
     vocabulary = {value.lower() for value in incomes_service.list_allocations(db)}
     seen: set = set()

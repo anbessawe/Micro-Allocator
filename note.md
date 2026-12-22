@@ -142,6 +142,39 @@ Still candidates: broker positions/order-history visibility in the Investments r
 - **Frontend:** `types.ts` `Category.usage_count`; `lib/api.ts` `api.delete<T>(path, body?)`; `lib/importQueue.ts` — `emptyScanHint()`, `categoryUsageLine`, `defaultReplacementName`; `lib/imports.ts` gains `isIncomeAmount`/`signCompatibleNames` (moved out of `CategoryMappingPanel`); new `CategoriesCard.tsx` (list with sign + usage lines, two-step inline delete with a replacement Select pre-filled "Uncategorized", destructive alert on failure, `onDeleted` refresh); `ImportsRulesTab` renders it above `MerchantRulesCard`; `ImportsInbox` drop hardening + second file input + empty-scan hint. **Lead-review catch:** the backend `usage_count` ALREADY sums merchant rules, so the card must NOT add client-side rule counts (double-count) — the rules fetch was dropped from the card (usage = `category.usage_count` only; the page owns loading/error states).
 - **Verification:** **255 backend / 347 frontend (25 files)** green; tsc clean; build green (lazy `ImportsPage` chunk 49.7 kB; ag-grid >500 kB warning expected). Worker deviations accepted: DELETE body is `Optional[CategoryDeleteRequest] = None` (a required body 422'd the body-less delete case); the button→input click test asserts the two inputs' aria-label/webkitdirectory attributes then fires `change` on input #1 (jsdom does not propagate a button's click to the hidden input).
 
+### 12.7c Sign-mismatch → Refund sink (2026-12-22, unpushed)
+
+- **Why:** the fresh-import preview of the real Capital One export showed
+  TWO similar "Airfare" blocks — the bank label `Airfare` appears with both
+  signs (1 positive refund row vs 13 expense rows) and the §12.1 chain only
+  matches sign-compatible categories, so the expenses proposed a second
+  income-signed "Airfare" that the Create button rejected ("already
+  exists"). Same pattern on `Health Care`/`Healthcare` and `Merchandise`.
+- **User decision:** "if it's a negative it should be category of Refund"
+  — all sign-mismatched rows land in a seeded `Refund` category.
+- **Backend:** new `financial_categories.sign_agnostic` flag (migration
+  `0013_sign_agnostic_category`) — sign-agnostic but payment-side (unlike
+  `is_transfer` it still counts in the reports). `api/seed.py` seeds
+  `Refund` ("Refunds, credits and reversals") idempotently.
+  `api/services/imports.py` — `_suggest_category`'s step-5 new-category
+  proposal now checks whether the label resolves to an existing category
+  whose sign is the OPPOSITE of the row: → `Refund` ("mapped") when the
+  sink exists; the plain "new" proposal when it was deleted (fail-safe).
+  `commit_import` + `tracker.create_transaction` skip the sign check for
+  sign-agnostic rows; `validate_allocations` rejects slices on them
+  (payment-side, not income).
+- **Frontend:** `Category.sign_agnostic` + `signCompatibleNames` offers it
+  in both sign lists (the panel's map/override Selects).
+- **Tests:** +3 backend (mismatch → Refund mapped + commits; seedered +
+  sign-agnostic flag; deleted-sink fallback) + 2 frontend (panel offers
+  Refund on a payment row; signCompatibleNames both-signs unit) —
+  **352 backend / 438 frontend green**, tsc clean, build green.
+- **Gotchas:** `client.delete()` (httpx TestClient) takes no `json=` — use
+  `client.request("DELETE", …, json=…)`; `preview?.account_match ??
+  undefined`-style collapsing applies to any null/undefined state pair;
+  the seeded Refund's `is_income` must stay False (reports bucket it as a
+  payment).
+
 ### 12.7b Account-suggestion slice shipped (2026-12-22, unpushed)
 
 - **Why:** the first fresh-import walkthrough exposed the suggestion gap — the PDF path extracted the cardholder NAME (`MICHAEL DAMTE HAILE`, no digits) instead of the statement's account-identity line, so `_match_account_labels` never matched; the CSV path had no suggestion, pre-selection or auto-create at all.

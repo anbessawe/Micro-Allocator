@@ -24,6 +24,7 @@ import {
   rowStatus,
   rowStatusLabel,
   rowStatusBadgeVariant,
+  signCompatibleNames,
 } from "./imports";
 
 function previewRow(
@@ -278,6 +279,28 @@ const SEED_CATEGORIES: Category[] = [
     usage_count: 0,
   },
 ];
+
+describe("signCompatibleNames (§12.7c sign-agnostic)", () => {
+  it("offers a sign-agnostic category (Refund) for both signs", () => {
+    const refund: Category = {
+      id: 5,
+      name: "Refund",
+      description: "Refunds, credits and reversals",
+      is_income: false,
+      sign_agnostic: true,
+      parent_category: null,
+      usage_count: 0,
+    };
+    const categories = [...SEED_CATEGORIES, refund];
+    const payment = signCompatibleNames(categories, false);
+    const income = signCompatibleNames(categories, true);
+    expect(payment).toContain("Refund");
+    expect(income).toContain("Refund");
+    // Sign-strict categories stay filtered per sign.
+    expect(payment).not.toContain("Other Income");
+    expect(income).not.toContain("Food & Dining");
+  });
+});
 
 describe("buildCommitRows with new categories (§12.1)", () => {
   it("skips new rows unless an override exists", () => {

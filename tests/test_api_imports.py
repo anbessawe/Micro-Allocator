@@ -1024,6 +1024,102 @@ def test_alias_round_trip_maps_then_unmaps(client: TestClient) -> None:
     assert removed["new_category_rows"] == 1
 
 
+def test_sign_mismatched_bank_label_resolves_to_refund(client: TestClient) -> None:
+    """§12.7c: a bank label whose app category carries the OPPOSITE sign of
+    the row lands in the seeded Refund category (no duplicate proposal).
+
+    Mirrors the real Capital One export: the CSV's ``Airfare`` rows are
+    expenses while the app's ``Airfare`` category is income-signed — the
+    row must resolve to ``Refund`` (mapped), not propose a second
+    income-signed "Airfare".
+    """
+    _login(client)
+    created = client.post(
+        "/api/tracker/categories",
+        json={"name": "Airfare", "is_income": True},
+    )
+    assert created.status_code == 201, created.text
+
+    preview = _preview(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-03-05,FRONTIER AI IFSMRJ,-318.00,Airfare\n",
+    )
+    row = preview["rows"][0]
+    assert row["category_source"] == "mapped"
+    assert row["category"] == "Refund"
+    assert preview["new_category_rows"] == 0
+
+    # The same label with a positive amount still matches the income
+    # Airfare category (sign-compatible) — Refund is the mismatch sink,
+    # not a replacement for the real match.
+    positive = _preview(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-03-06,TURKISH AIRLINES,1169.01,Airfare\n",
+    )
+    assert positive["rows"][0]["category"] == "Airfare"
+    assert positive["rows"][0]["category_source"] == "bank"
+
+    # The Refund row commits with its negative amount (sign-agnostic).
+    committed = client.post(
+        "/api/imports/commit",
+        json={
+            "rows": [
+                {
+                    "line": row["line"],
+                    "date": row["date"],
+                    "description": row["description"],
+                    "amount": row["amount"],
+                    "category": row["category"],
+                }
+            ],
+        },
+    )
+    assert committed.status_code == 201, committed.text
+    assert committed.json()["imported"] == 1
+
+
+def test_refund_category_is_seeded_and_sign_agnostic(client: TestClient) -> None:
+    """The Refund sink is seeded on a fresh DB and carries the
+    sign-agnostic flag (reports still count it as a payment)."""
+    _login(client)
+    categories = client.get("/api/tracker/categories").json()
+    refund = next(
+        (entry for entry in categories if entry["name"] == "Refund"), None
+    )
+    assert refund is not None
+    assert refund["is_income"] is False
+    assert refund["sign_agnostic"] is True
+
+
+def test_refund_missing_falls_back_to_new_proposal(client: TestClient) -> None:
+    """When the Refund category was deleted, the mismatched row goes back
+    to the plain new-category proposal (fail-safe)."""
+    _login(client)
+    refund = next(
+        entry
+        for entry in client.get("/api/tracker/categories").json()
+        if entry["name"] == "Refund"
+    )
+    deleted = client.request(
+        "DELETE",
+        f"/api/tracker/categories/{refund['id']}",
+        json={"replacement": None},
+    )
+    assert deleted.status_code == 200, deleted.text
+
+    preview = _preview(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-03-05,FRONTIER AI IFSMRJ,-318.00,Airfare\n",
+    )
+    row = preview["rows"][0]
+    assert row["category_source"] == "new"
+    assert row["category"] == "Airfare"
+    assert preview["new_category_rows"] == 1
+
+
 def test_new_category_rows_commits_only_after_creation(client: TestClient) -> None:
     _login(client)
     csv_text = (

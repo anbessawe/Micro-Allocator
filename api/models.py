@@ -129,6 +129,11 @@ class FinancialCategory(Base):
     #: Incomes/Payments reports and Overall flows. Mutually exclusive
     #: with ``is_income`` (a transfer category is never an income one).
     is_transfer: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    #: §12.7c sign-mismatch sink: a category that accepts EITHER sign
+    #: (refunds/credits/reversals land on a payment-side category) but
+    #: still appears in the reports — unlike ``is_transfer``, Refund rows
+    #: count as payments. Mutually exclusive with ``is_income``.
+    sign_agnostic: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     parent_category: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow

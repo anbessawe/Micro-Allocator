@@ -108,6 +108,11 @@ export interface Category {
    *  internal transfers). Sign-agnostic; excluded from the income/
    *  payment reports. Optional so locally-built fixtures stay valid. */
   is_transfer?: boolean;
+  /** §12.7c sign-mismatch sink: sign-agnostic payment-side category (the
+   *  seeded ``Refund``) — accepts either row sign but still counts as a
+   *  payment in the reports. Optional so locally-built fixtures stay
+   *  valid. */
+  sign_agnostic?: boolean;
   parent_category: string | null;
   /** Exact-name row count summed across transactions, merchant rules and
    *  recurring entries (``GET /api/tracker/categories``; 0 for locally

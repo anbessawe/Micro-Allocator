@@ -429,6 +429,25 @@ describe("CategoryMappingPanel — typed create + sign-filtered overrides", () =
     expect(screen.queryByText("Food & Dining")).not.toBeInTheDocument();
   });
 
+  it("offers a sign-agnostic category (Refund) in both sign lists (§12.7c)", () => {
+    const refund: Category = {
+      id: 5,
+      name: "Refund",
+      description: "Refunds, credits and reversals",
+      is_income: false,
+      sign_agnostic: true,
+      parent_category: null,
+      usage_count: 0,
+    };
+    renderPanel({ categories: [...CATEGORIES, refund] });
+    fireEvent.click(
+      screen.getByRole("combobox", { name: "Category for line 1" }),
+    );
+    // Payment row: Refund is offered alongside the payment categories.
+    expect(screen.getByText("Refund")).toBeInTheDocument();
+    expect(screen.getByText("Food & Dining")).toBeInTheDocument();
+  });
+
   it("disables the typed-create input while busy", () => {
     renderPanel({ busy: true });
     expect(screen.getByLabelText(/Create as/)).toBeDisabled();

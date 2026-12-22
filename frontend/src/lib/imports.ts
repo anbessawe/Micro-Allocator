@@ -187,13 +187,20 @@ export function isIncomeAmount(amount: string): boolean {
 
 /** Sign-compatible category names, alphabetical (a commit 400s cross-sign).
  *  S2: transfer categories (``is_transfer``) are sign-agnostic — they are
- *  compatible with BOTH signs and join either list. */
+ *  compatible with BOTH signs and join either list. §12.7c: sign-agnostic
+ *  categories (``sign_agnostic``, e.g. the seeded Refund) join either list
+ *  too. */
 export function signCompatibleNames(
   categories: Category[],
   isIncome: boolean,
 ): string[] {
   return categories
-    .filter((category) => category.is_transfer || category.is_income === isIncome)
+    .filter(
+      (category) =>
+        category.is_transfer ||
+        category.sign_agnostic ||
+        category.is_income === isIncome,
+    )
     .map((category) => category.name)
     .sort((left, right) => left.localeCompare(right));
 }
