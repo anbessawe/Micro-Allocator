@@ -13,6 +13,8 @@ source never breaks the feed. Sources:
   than 10% off (absolute) over its compared months.
 - ``ocr:{document_id}`` — a committed document whose audit warnings carry
   a low-confidence OCR line.
+- ``deposit:{schedule_id}:{month}`` — an account-bound income schedule
+  whose expected month realized no deposit (slice A2).
 
 No persistence, no scheduler writes, no new tables.
 """
@@ -206,6 +208,45 @@ def _ocr_alerts(db: Session) -> List[Dict[str, Any]]:
     return alerts
 
 
+def _deposit_alerts(db: Session) -> List[Dict[str, Any]]:
+    """Slice A2: the expected-vs-realized income warning.
+
+    An accepted recurring income schedule is the EXPECTED income; the
+    account's actual deposits are the REALIZED income. When a schedule's
+    expected month realized no deposit at all (within the most recent 3
+    trailing months) one warning fires per schedule-month — the user
+    investigates the missing paycheck. A partial deposit is a variance
+    (the reconciliation grid), not a miss, and an unbound schedule never
+    fires (the backfill surface).
+    """
+    from api.services import accounts as accounts_service
+    from api.services import reconciliation as reconciliation_service
+
+    accounts_rows = accounts_service.list_accounts(db)
+    transactions = reconciliation_service._bound_transactions(db)
+    missing = reconciliation_service.missing_deposit_months(
+        db, accounts_rows, transactions
+    )
+    alerts: List[Dict[str, Any]] = []
+    for item in missing:
+        account_part = (
+            f" into {item['account_label']}" if item["account_label"] else ""
+        )
+        alerts.append(
+            {
+                "key": f"deposit:{item['schedule_id']}:{item['month']}",
+                "severity": "warning",
+                "message": (
+                    f"Expected {item['expected']} from '{item['description']}'"
+                    f" in {item['month']}{account_part} but no deposit "
+                    "landed — check the schedule or record the deposit."
+                ),
+                "due_date": item["due_date"],
+            }
+        )
+    return alerts
+
+
 def _cash_alerts(db: Session) -> List[Dict[str, Any]]:
     """Slice A: the true-cash warning — the recorded balances are low.
 
@@ -260,6 +301,7 @@ def alerts(
         lambda: _dip_alerts(db),
         lambda: _drift_alerts(db, runtime_cfg),
         lambda: _ocr_alerts(db),
+        lambda: _deposit_alerts(db),
         lambda: _cash_alerts(db),
     ):
         try:

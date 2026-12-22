@@ -37,7 +37,7 @@ export function AlertsFeedCard() {
           <CardDescription>
             {feed.data
               ? `${feed.data.alerts.length} alert(s) as of ${feed.data.as_of}.`
-              : "Bills due soon, balance dips, forecast drift and OCR warnings."}
+              : "Bills due soon, balance dips, forecast drift, missing deposits and OCR warnings."}
           </CardDescription>
         </div>
         <Button

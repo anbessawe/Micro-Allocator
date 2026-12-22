@@ -2699,6 +2699,11 @@ class ReconciliationResponse(BaseModel):
     """The Banking report's reconciliation summary (§5.4/R4)."""
 
     deposits: List[DepositReconciliationRow]
+    #: Account-bound income schedules whose expected month realized NO
+    #: deposit at all (the most recent 3 trailing months; a partial
+    #: deposit is a variance, not a miss). Feeds the alerts feed's
+    #: ``deposit:{schedule_id}:{month}`` warnings.
+    missing_deposit_count: int = 0
     transfers: List[TransferReconciliationRow]
     loans: List[LoanReconciliationRow]
     #: Number of transfers missing a leg or an account side.

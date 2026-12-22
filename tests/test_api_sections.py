@@ -2610,3 +2610,71 @@ def test_alerts_suggest_adopting_the_recorded_cash(client: TestClient) -> None:
     assert saved.status_code == 200, saved.text
     after = client.get(ALERTS_URL).json()["alerts"]
     assert all(item["key"] != "cash:starting" for item in after)
+
+
+def test_alerts_warn_on_the_missing_expected_deposit(client: TestClient) -> None:
+    """Slice A2: an account-bound income schedule whose expected month
+    realized no deposit fires one warning per schedule-month; recording a
+    deposit clears it (the partial-deposit case is a variance, not a miss)."""
+    _login(client)
+    account = client.post(
+        "/api/accounts",
+        json={
+            "institution": "Navy Federal",
+            "kind": "checking",
+            "account_number": "7077096985",
+            "label": "EveryDay Checking",
+        },
+    )
+    assert account.status_code == 201, account.text
+    account_id = account.json()["id"]
+    today = date.today()
+    schedule = client.post(
+        "/api/tracker/recurring",
+        json={
+            "kind": "income",
+            "description": "Employer pay",
+            "category": "Salary",
+            "amount": "2500.00",
+            "start_date": date(today.year, today.month, 1).isoformat(),
+            "duration_months": 0,
+            "cadence": "monthly",
+            "account_id": account_id,
+        },
+    )
+    assert schedule.status_code == 201, schedule.text
+    schedule_id = schedule.json()["id"]
+
+    response = client.get(ALERTS_URL)
+    assert response.status_code == 200, response.text
+    alerts = response.json()["alerts"]
+    deposit_alerts = [
+        item
+        for item in alerts
+        if item["key"].startswith(f"deposit:{schedule_id}:")
+    ]
+    assert len(deposit_alerts) == 1, alerts
+    assert deposit_alerts[0]["severity"] == "warning"
+    assert "Employer pay" in deposit_alerts[0]["message"]
+    assert "2500.00" in deposit_alerts[0]["message"]
+    assert "EveryDay Checking" in deposit_alerts[0]["message"]
+    assert deposit_alerts[0]["due_date"] == date(
+        today.year, today.month, 1
+    ).isoformat()
+
+    # Recording any deposit clears the missing-deposit warning.
+    transaction = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": today.isoformat() + "T12:00:00",
+            "description": "Employer pay",
+            "amount": "100.00",
+            "category": "Salary",
+            "account_id": account_id,
+        },
+    )
+    assert transaction.status_code == 201, transaction.text
+    after = client.get(ALERTS_URL).json()["alerts"]
+    assert all(
+        not item["key"].startswith(f"deposit:{schedule_id}:") for item in after
+    )

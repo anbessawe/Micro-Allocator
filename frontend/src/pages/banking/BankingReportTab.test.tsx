@@ -51,6 +51,7 @@ const RECONCILIATION: ReconciliationResponse = {
       variance: "-500.00",
     },
   ],
+  missing_deposit_count: 0,
   transfers: [
     {
       transfer: {
@@ -177,6 +178,30 @@ describe("BankingReportTab", () => {
       expect(screen.getByText("Something went wrong")).toBeInTheDocument();
     });
     expect(screen.getByText("Recon blew up")).toBeInTheDocument();
+  });
+
+  it("counts the missing-deposit months into the deposit-gaps stat", async () => {
+    stubApiGet({
+      "/api/accounts/reconciliation": {
+        ...RECONCILIATION,
+        missing_deposit_count: 2,
+      },
+    });
+    render(<BankingReportTab />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Reconciliation")).toBeInTheDocument();
+    });
+    // One variance row + two missing-deposit months = 3 gaps.
+    const gapsCard = screen.getByText("Deposit gaps").closest("div")
+      ?.parentElement;
+    expect(gapsCard).not.toBeNull();
+    expect(gapsCard?.querySelector(".font-mono")?.textContent).toBe("3");
+    expect(
+      screen.getByText(
+        "Months where deposits differ from the schedule — including months with no deposit at all",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("opens the transfer edit dialog from a flagged reconciliation row", async () => {

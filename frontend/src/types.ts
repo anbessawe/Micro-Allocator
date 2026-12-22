@@ -1210,6 +1210,10 @@ export interface LoanReconciliationRow {
 /** The Banking report's reconciliation summary (S3 / §5.4/R4). */
 export interface ReconciliationResponse {
   deposits: DepositReconciliationRow[];
+  /** Account-bound income schedules whose expected month realized no
+   *  deposit at all (the most recent 3 trailing months; a partial
+   *  deposit is a variance, not a miss). */
+  missing_deposit_count: number;
   transfers: TransferReconciliationRow[];
   loans: LoanReconciliationRow[];
   flagged_transfer_count: number;

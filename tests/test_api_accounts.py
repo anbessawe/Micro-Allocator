@@ -1012,6 +1012,7 @@ def test_reconciliation_empty_database_is_ok(client: TestClient) -> None:
     body = _reconciliation(client)
     assert body == {
         "deposits": [],
+        "missing_deposit_count": 0,
         "transfers": [],
         "loans": [],
         "flagged_transfer_count": 0,
@@ -1065,6 +1066,77 @@ def test_deposit_reconciliation_flags_variance(client: TestClient) -> None:
     assert row["actual"] == "2000.00"
     assert row["variance"] == "-500.00"
     assert row["account_label"] == "BOA Checking"
+    # A partial deposit is a variance, not a missing-deposit month.
+    assert body["missing_deposit_count"] == 0
+
+
+def test_missing_deposit_count_flags_the_unrealized_month(
+    client: TestClient,
+) -> None:
+    """An expected income month with ZERO realized deposits counts once;
+    a month with any deposit does not count (the variance covers it)."""
+    from datetime import date
+
+    account = _login_and_seed(client)
+    schedule = client.post(
+        "/api/tracker/recurring",
+        json={
+            "kind": "income",
+            "description": "Employer pay",
+            "category": "Salary",
+            "amount": "2500.00",
+            "start_date": date.today().replace(day=1).isoformat(),
+            "duration_months": 0,
+            "cadence": "monthly",
+            "account_id": account["id"],
+        },
+    )
+    assert schedule.status_code == 201, schedule.text
+
+    # No deposits at all this month → one missing-deposit month.
+    body = _reconciliation(client)
+    assert body["missing_deposit_count"] == 1
+    rows = [row for row in body["deposits"] if row["account_id"] == account["id"]]
+    assert rows, rows
+    assert all(row["actual"] == "0.00" for row in rows)
+
+    # One deposit (even a partial one) resolves the missing month.
+    transaction = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": date.today().isoformat() + "T12:00:00",
+            "description": "Employer pay",
+            "amount": "100.00",
+            "category": "Salary",
+            "account_id": account["id"],
+        },
+    )
+    assert transaction.status_code == 201, transaction.text
+    after = _reconciliation(client)
+    assert after["missing_deposit_count"] == 0
+
+
+def test_missing_deposit_ignores_unbound_schedules(client: TestClient) -> None:
+    """An income schedule with no bound account produces no expected
+    deposits — it never counts as missing (the backfill surface)."""
+    from datetime import date
+
+    _login_and_seed(client)
+    schedule = client.post(
+        "/api/tracker/recurring",
+        json={
+            "kind": "income",
+            "description": "Side gig",
+            "category": "Salary",
+            "amount": "400.00",
+            "start_date": date.today().replace(day=1).isoformat(),
+            "duration_months": 0,
+            "cadence": "monthly",
+        },
+    )
+    assert schedule.status_code == 201, schedule.text
+    body = _reconciliation(client)
+    assert body["missing_deposit_count"] == 0
 
 
 def test_transfer_reconciliation_flags_unpaired_legs(client: TestClient) -> None:

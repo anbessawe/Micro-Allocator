@@ -162,10 +162,15 @@ function ReconcileCards() {
               <StatCard
                 label="Deposit gaps"
                 value={String(
-                  data.deposits.filter((row) => row.variance !== "0.00").length,
+                  data.deposits.filter((row) => row.variance !== "0.00")
+                    .length + data.missing_deposit_count,
                 )}
                 icon={<Landmark className="size-4" />}
-                hint="Months where deposits differ from the schedule"
+                hint={
+                  data.missing_deposit_count > 0
+                    ? "Months where deposits differ from the schedule — including months with no deposit at all"
+                    : "Months where deposits differ from the schedule"
+                }
               />
               <StatCard
                 label="Flagged transfers"

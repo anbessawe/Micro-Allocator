@@ -22,9 +22,9 @@ exact Decimal equality — no floats anywhere.
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -45,6 +45,11 @@ ZERO = Decimal("0.00")
 #: Reconcile the most recent N months (schedules and transactions alike).
 #: Bounded so the report stays cheap and deterministic.
 _RECONCILIATION_MONTHS = 24
+
+#: How many trailing months the deposit alert inspects for a missing
+#: expected deposit (the current month plus the two before it). Older gaps
+#: stay visible in the reconciliation grid but stop nagging.
+_MISSING_DEPOSIT_LOOKBACK_MONTHS = 3
 
 
 def _month_label(moment: datetime) -> str:
@@ -134,6 +139,36 @@ def _bound_transactions(db: Session) -> List[Transaction]:
     )
 
 
+def _income_schedule_map(db: Session) -> Dict[int, List[RecurringEntry]]:
+    """Account-bound recurring INCOME schedules grouped by account id."""
+    schedule_by_account: Dict[int, List[RecurringEntry]] = defaultdict(list)
+    for entry in db.scalars(
+        select(RecurringEntry).where(
+            RecurringEntry.kind == "income",
+            RecurringEntry.account_id.is_not(None),
+        )
+    ).all():
+        schedule_by_account[int(entry.account_id)].append(entry)
+    return schedule_by_account
+
+
+def _actual_deposit_map(
+    transactions: List[Transaction],
+) -> Dict[int, Dict[str, Decimal]]:
+    """Per-account per-month sum of the positive (deposit) transactions."""
+    actual_by_account: Dict[int, Dict[str, Decimal]] = defaultdict(lambda: defaultdict(lambda: ZERO))
+    for transaction in transactions:
+        if transaction.account_id is None:
+            continue
+        amount = money(
+            parse_decimal(transaction.amount, field="amount"), field="amount"
+        )
+        if amount > ZERO:
+            key = _month_label(transaction.date)
+            actual_by_account[transaction.account_id][key] += amount
+    return actual_by_account
+
+
 def _deposit_rows(
     db: Session,
     accounts: List[Account],
@@ -147,25 +182,8 @@ def _deposit_rows(
     Months with neither expected nor actual inflow are omitted — the card
     shows gaps, not a full calendar.
     """
-    schedule_by_account: Dict[int, List[RecurringEntry]] = defaultdict(list)
-    for entry in db.scalars(
-        select(RecurringEntry).where(
-            RecurringEntry.kind == "income",
-            RecurringEntry.account_id.is_not(None),
-        )
-    ).all():
-        schedule_by_account[int(entry.account_id)].append(entry)
-
-    actual_by_account: Dict[int, Dict[str, Decimal]] = defaultdict(lambda: defaultdict(lambda: ZERO))
-    for transaction in transactions:
-        if transaction.account_id is None:
-            continue
-        amount = money(
-            parse_decimal(transaction.amount, field="amount"), field="amount"
-        )
-        if amount > ZERO:
-            key = _month_label(transaction.date)
-            actual_by_account[transaction.account_id][key] += amount
+    schedule_by_account = _income_schedule_map(db)
+    actual_by_account = _actual_deposit_map(transactions)
 
     account_labels = {account.id: _account_label(account) for account in accounts}
     rows: List[DepositReconciliationRow] = []
@@ -190,6 +208,80 @@ def _deposit_rows(
     # Deterministic order: month ascending, then account label/id.
     rows.sort(key=lambda row: (row.month, row.account_label, row.account_id or 0))
     return rows
+
+
+def missing_deposit_months(
+    db: Session,
+    accounts: List[Account],
+    transactions: List[Transaction],
+    *,
+    labels: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Account-bound income schedules whose expected month saw NO deposit.
+
+    The two-track income model: an accepted recurring schedule is the
+    EXPECTED income, the account's actual deposits are the REALIZED
+    income. This flags the months (within the most recent
+    ``_MISSING_DEPOSIT_LOOKBACK_MONTHS`` trailing months) where a schedule
+    expected a deposit but the account realized nothing at all — a partial
+    deposit is a variance (the reconciliation grid), not a miss. Months
+    before the schedule started and months past its duration bound never
+    count. Deterministic; money travels as Decimal strings.
+
+    Each entry: ``schedule_id``, ``description``, ``account_id``,
+    ``account_label``, ``month`` (``YYYY-MM``), ``expected`` (the schedule's
+    monthly amount), ``due_date`` (the schedule's start date, ISO — the
+    earliest date the deposit could have landed).
+    """
+    if labels is None:
+        labels = _month_labels(_MISSING_DEPOSIT_LOOKBACK_MONTHS)
+    lookback = set(labels[-_MISSING_DEPOSIT_LOOKBACK_MONTHS:])
+    account_labels = {account.id: _account_label(account) for account in accounts}
+    actual_by_account = _actual_deposit_map(transactions)
+    entries_out: List[Dict[str, Any]] = []
+    for account_id, schedules in _income_schedule_map(db).items():
+        actual = actual_by_account.get(account_id, {})
+        for entry in schedules:
+            start = entry.start_date
+            start_date = start.date() if isinstance(start, datetime) else start
+            if not isinstance(start_date, date):
+                continue
+            duration = int(entry.duration_months or 0)
+            amount = money(
+                parse_decimal(entry.amount, field="amount"), field="amount"
+            )
+            for label_index, months_from_start in sections_service._occurrence_offsets(
+                entry, labels
+            ):
+                label = labels[label_index]
+                if label not in lookback:
+                    continue
+                if duration > 0 and months_from_start >= duration:
+                    continue
+                if actual.get(label, ZERO) > ZERO:
+                    continue
+                entries_out.append(
+                    {
+                        "schedule_id": entry.id,
+                        "description": _collapse(entry.description),
+                        "account_id": account_id,
+                        "account_label": account_labels.get(account_id, ""),
+                        "month": label,
+                        "expected": money(amount, field="expected"),
+                        "due_date": start_date.isoformat(),
+                    }
+                )
+    # Deterministic order: month ascending, then account label/id, then
+    # schedule id.
+    entries_out.sort(
+        key=lambda item: (
+            item["month"],
+            item["account_label"],
+            item["account_id"] or 0,
+            item["schedule_id"] or 0,
+        )
+    )
+    return entries_out
 
 
 def _transfer_rows(db: Session, accounts: Dict[int, Account]) -> List[TransferReconciliationRow]:
@@ -342,6 +434,7 @@ def reconciliation_report(db: Session) -> ReconciliationResponse:
     )
 
     deposits = _deposit_rows(db, accounts_rows, labels, transactions)
+    missing_deposits = missing_deposit_months(db, accounts_rows, transactions)
     transfers = _transfer_rows(db, accounts)
     loans = _loan_rows(labels, transactions, accounts)
 
@@ -349,6 +442,7 @@ def reconciliation_report(db: Session) -> ReconciliationResponse:
     loan_review = any(row.status == "review" for row in loans)
     return ReconciliationResponse(
         deposits=deposits,
+        missing_deposit_count=len(missing_deposits),
         transfers=transfers,
         loans=loans,
         flagged_transfer_count=flagged,
