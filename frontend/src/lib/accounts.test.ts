@@ -42,6 +42,12 @@ describe("accountKindLabel", () => {
 });
 
 describe("accountDisplayName", () => {
+  it("prefers the display name", () => {
+    expect(
+      accountDisplayName(account({ display_name: "Capital One" })),
+    ).toBe("Capital One");
+  });
+
   it("prefers the label", () => {
     expect(accountDisplayName(account())).toBe("BOA Checking");
   });
@@ -56,6 +62,10 @@ describe("accountDisplayName", () => {
     expect(accountDisplayName(account({ label: "", account_number: "" }))).toBe(
       "Bank of America",
     );
+  });
+
+  it("treats a whitespace-only display name as unset", () => {
+    expect(accountDisplayName(account({ display_name: "   " }))).toBe("BOA Checking");
   });
 });
 

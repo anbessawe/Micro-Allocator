@@ -99,6 +99,10 @@ class Account(Base):
     account_number: Mapped[str] = mapped_column(String(40), nullable=False, default="")
     #: User-facing label (e.g. "BOA Checking 3340 2895 5110").
     label: Mapped[str] = mapped_column(String(120), nullable=False)
+    #: Optional user-chosen name (e.g. "Capital One"); the top display
+    #: precedence for every account surface (transfer rows, cash view,
+    #: settings). "" falls back to the label, then institution + number.
+    display_name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     #: Asset accounts count toward net worth (banking/investment side).
     is_asset: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     #: Mortgage-kind extras: interest rate percent (Decimal text) and the

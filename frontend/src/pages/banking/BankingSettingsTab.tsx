@@ -3,6 +3,7 @@ import { Landmark, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { ErrorState, LoadingState } from "@/components/common/States";
+import { AccountEditDialog } from "@/components/banking/AccountEditDialog";
 import { BindBatchesCard } from "@/components/banking/BindBatchesCard";
 import { BalanceEditDialog } from "@/components/banking/BalanceEditDialog";
 import { Field } from "@/components/forms/Field";
@@ -42,6 +43,7 @@ interface AccountForm {
   kind: AccountKind;
   account_number: string;
   label: string;
+  display_name: string;
   is_asset: boolean;
   interest_rate_percent: string;
   lender: string;
@@ -54,6 +56,7 @@ const EMPTY_FORM: AccountForm = {
   kind: "checking",
   account_number: "",
   label: "",
+  display_name: "",
   is_asset: true,
   interest_rate_percent: "",
   lender: "",
@@ -96,6 +99,7 @@ export function BankingSettingsTab() {
         kind: form.kind,
         account_number: form.account_number.trim(),
         label: form.label.trim(),
+        display_name: form.display_name.trim(),
         is_asset: form.is_asset,
         interest_rate_percent:
           form.interest_rate_percent.trim() === ""
@@ -130,6 +134,8 @@ export function BankingSettingsTab() {
 
   /** Slice A (§12.7l): the account whose balance dialog is open. */
   const [balanceAccount, setBalanceAccount] = useState<Account | null>(null);
+  /** The account whose edit dialog is open (display name + identity fields). */
+  const [editAccount, setEditAccount] = useState<Account | null>(null);
 
   const data = accounts.data;
 
@@ -175,6 +181,21 @@ export function BankingSettingsTab() {
                 value={form.label}
                 onChange={(event) =>
                   setForm((prev) => ({ ...prev, label: event.target.value }))
+                }
+                disabled={formBusy}
+              />
+            </Field>
+            <Field
+              label="Display name"
+              htmlFor="account-display-name"
+              hint='Optional — the name transfers and reports show, e.g. "Capital One".'
+            >
+              <Input
+                id="account-display-name"
+                placeholder="Capital One"
+                value={form.display_name}
+                onChange={(event) =>
+                  setForm((prev) => ({ ...prev, display_name: event.target.value }))
                 }
                 disabled={formBusy}
               />
@@ -355,6 +376,15 @@ export function BankingSettingsTab() {
                 type="button"
                 variant="ghost"
                 size="sm"
+                onClick={() => setEditAccount(account)}
+                aria-label={`Edit ${accountDisplayName(account)}`}
+              >
+                Edit
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
                 onClick={() => void deleteAccount(account)}
                 disabled={busyId === account.id}
                 aria-label={`Delete ${accountDisplayName(account)}`}
@@ -373,6 +403,18 @@ export function BankingSettingsTab() {
           onSaved={() => {
             setBalanceAccount(null);
             toast.success("Balance recorded");
+            accounts.reload();
+          }}
+        />
+      )}
+
+      {editAccount !== null && (
+        <AccountEditDialog
+          account={editAccount}
+          onCancel={() => setEditAccount(null)}
+          onSaved={() => {
+            setEditAccount(null);
+            toast.success("Account updated");
             accounts.reload();
           }}
         />

@@ -35,8 +35,14 @@ export function accountKindLabel(kind: string): string {
   );
 }
 
-/** A shortened display name for an account: label, else institution + number. */
+/**
+ * A shortened display name for an account: the user's ``display_name``,
+ * else ``label``, else institution + number, else the institution.
+ */
 export function accountDisplayName(account: Account): string {
+  if (account.display_name !== undefined && account.display_name.trim() !== "") {
+    return account.display_name.trim();
+  }
   if (account.label.trim() !== "") return account.label.trim();
   const number = account.account_number.trim();
   if (number !== "") return `${account.institution} ${number}`;

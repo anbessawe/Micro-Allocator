@@ -791,6 +791,126 @@ def test_transfers_ledger_lists_paired_moves(client: TestClient) -> None:
     assert row["partially_bound"] is False
 
 
+def test_account_display_name_crud_round_trip(client: TestClient) -> None:
+    """The user-chosen name: create with one, update it, and clear it."""
+    _login(client)
+    account = client.post(
+        "/api/accounts",
+        json={
+            "institution": "Capital One",
+            "kind": "credit_card",
+            "account_number": "6132",
+            "label": "Capital One Card 6132",
+            "display_name": "Capital One",
+        },
+    )
+    assert account.status_code == 201, account.text
+    assert account.json()["display_name"] == "Capital One"
+
+    updated = client.put(
+        f"/api/accounts/{account.json()['id']}",
+        json={"display_name": "C1 Credit"},
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["display_name"] == "C1 Credit"
+
+    # An explicit "" clears the name (the label shows again).
+    cleared = client.put(
+        f"/api/accounts/{account.json()['id']}",
+        json={"display_name": ""},
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["display_name"] == ""
+
+
+def test_transfer_ledger_uses_display_name_first(client: TestClient) -> None:
+    """A paired transfer's sides read the display name, not the label/number.
+
+    The user-facing motivation: money moves must read
+    "Capital One → Navy Federal" instead of account numbers.
+    """
+    _login(client)
+    boa = client.post(
+        "/api/accounts",
+        json={
+            "institution": "Bank of America",
+            "kind": "checking",
+            "account_number": "334028955110",
+            "label": "BOA Checking",
+            "display_name": "Capital One",
+        },
+    ).json()
+    nfcu = client.post(
+        "/api/accounts",
+        json={
+            "institution": "Navy Federal",
+            "kind": "savings",
+            "account_number": "3097190072",
+            "label": "NFCU Savings",
+        },
+    ).json()
+    commit = client.post(
+        "/api/imports/commit",
+        json={
+            "account": "checking",
+            "account_id": boa["id"],
+            "filename": "jan.csv",
+            "rows": [
+                {
+                    "line": 1,
+                    "date": "2026-01-15",
+                    "description": "TRANSFER TO SAVINGS",
+                    "amount": "-250.00",
+                    "category": "Transfers",
+                },
+                {
+                    "line": 2,
+                    "date": "2026-01-15",
+                    "description": "TRANSFER FROM CHECKING",
+                    "amount": "250.00",
+                    "category": "Transfers",
+                },
+            ],
+        },
+    )
+    assert commit.status_code == 201, commit.text
+
+    ledger = client.get("/api/accounts/transfers").json()["transfers"]
+    assert len(ledger) == 1
+    assert ledger[0]["from_label"] == "Capital One"
+    assert ledger[0]["to_label"] == "Capital One"
+
+
+def test_cash_position_rows_carry_display_name(client: TestClient) -> None:
+    """The cash view surfaces the display name (empty string when unset)."""
+    _login(client)
+    named = client.post(
+        "/api/accounts",
+        json={
+            "institution": "Bank of America",
+            "kind": "checking",
+            "account_number": "334028955110",
+            "label": "BOA Checking",
+            "display_name": "My Checking",
+        },
+    ).json()
+    plain = client.post(
+        "/api/accounts",
+        json={
+            "institution": "Navy Federal",
+            "kind": "savings",
+            "account_number": "3097190072",
+            "label": "Membership Savings",
+        },
+    ).json()
+    client.put(f"/api/accounts/{named['id']}", json={"balance": "100.00"})
+    client.put(f"/api/accounts/{plain['id']}", json={"balance": "200.00"})
+
+    rows = {row["account_id"]: row for row in client.get("/api/accounts/cash").json()["rows"]}
+    assert rows[named["id"]]["display_name"] == "My Checking"
+    assert rows[plain["id"]]["display_name"] == ""
+
+
 def test_transfers_ledger_flags_unbound_legs(client: TestClient) -> None:
     """A single unpaired transfer leg keeps direction='transfer' and no pair."""
     from api.models import Transaction, Transfer

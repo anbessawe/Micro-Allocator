@@ -414,6 +414,8 @@ export interface WatchlistSuggestionApplyResponse {
 export interface InvestAdviceBalance {
   account_id: number;
   label: string;
+  /** The user-chosen name ("" when unset — label/institution show instead). */
+  display_name?: string;
   institution: string;
   kind: AccountKind;
   balance: string | null;
@@ -1135,6 +1137,8 @@ export interface Account {
   /** Digits-only normalized account number ("" when none). */
   account_number: string;
   label: string;
+  /** The user-chosen name ("" when unset — label/institution show instead). */
+  display_name?: string;
   is_asset: boolean;
   interest_rate_percent: string | null;
   lender: string;
@@ -1347,6 +1351,8 @@ export interface DebtSummaryResponse {
 export interface CashPositionRow {
   account_id: number;
   label: string;
+  /** The user-chosen name ("" when unset — label/institution show instead). */
+  display_name?: string;
   institution: string;
   kind: AccountKind;
   /** The stored balance (null when no statement or manual entry exists). */

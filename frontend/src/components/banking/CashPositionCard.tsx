@@ -111,7 +111,9 @@ export function CashPositionCard() {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-sm font-semibold">
-                      {row.label} · {row.institution}
+                      {row.display_name !== undefined && row.display_name !== ""
+                        ? row.display_name
+                        : `${row.label} · ${row.institution}`}
                     </p>
                     <Badge variant="outline">
                       {accountKindLabel(row.kind)}

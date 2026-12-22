@@ -200,7 +200,9 @@ export function InvestAdviceCard() {
                       <option value="">Select an account…</option>
                       {cashAccounts.map((account) => (
                         <option key={account.id} value={account.id}>
-                          {account.label} · {account.institution}
+                          {account.display_name !== undefined && account.display_name !== ""
+                            ? account.display_name
+                            : `${account.label} · ${account.institution}`}
                         </option>
                       ))}
                     </select>

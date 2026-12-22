@@ -149,6 +149,7 @@ def create_account(db: Session, payload: AccountCreate) -> Account:
         kind=payload.kind,
         account_number=number,
         label=label,
+        display_name=_collapse(payload.display_name),
         is_asset=payload.is_asset,
         interest_rate_percent=rate,
         lender=_collapse(payload.lender),
@@ -186,7 +187,15 @@ def update_account(
                     Decimal("0.0001"), rounding=ROUND_HALF_UP
                 ),
             )
-        elif name in ("institution", "label", "lender", "loan_number", "notes", "account_number"):
+        elif name in (
+            "institution",
+            "label",
+            "display_name",
+            "lender",
+            "loan_number",
+            "notes",
+            "account_number",
+        ):
             setattr(account, name, _collapse(str(value)))
         else:
             setattr(account, name, value)
@@ -299,6 +308,7 @@ def cash_position(db: Session) -> CashPositionResponse:
             CashPositionRow(
                 account_id=account.id,
                 label=account.label,
+                display_name=account.display_name,
                 institution=account.institution,
                 kind=account.kind,
                 balance=balance,
@@ -409,9 +419,17 @@ def batch_account_labels(db: Session) -> List[str]:
 
 
 def _account_label(account: Optional[Account]) -> str:
-    """Display label for a transfer side ("" when the account is missing)."""
+    """Display label for a transfer side ("" when the account is missing).
+
+    Precedence: ``display_name`` (the user's chosen name — this is what
+    makes transfers read "Capital One → Navy Federal"), then ``label``,
+    then ``institution + number``, then the institution alone.
+    """
     if account is None:
         return ""
+    display_name = _collapse(account.display_name)
+    if display_name != "":
+        return display_name
     label = _collapse(account.label)
     if label != "":
         return label

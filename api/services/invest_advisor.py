@@ -190,6 +190,7 @@ def invest_advice(db: Session) -> InvestAdviceResponse:
         InvestAdviceReserveRow(
             account_id=row.account_id,
             label=row.label,
+            display_name=row.display_name,
             institution=row.institution,
             kind=row.kind,
             balance=row.balance,

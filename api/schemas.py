@@ -213,6 +213,8 @@ class InvestAdviceReserveRow(BaseModel):
 
     account_id: int
     label: str
+    #: The user-chosen name ("" when unset — label/institution show instead).
+    display_name: str = ""
     institution: str
     kind: str
     #: The stored balance (null until a statement or manual entry records it).
@@ -2474,6 +2476,9 @@ class AccountCreate(BaseModel):
     #: institution never shows one. Digits, spaces and dashes only.
     account_number: str = Field(default="", max_length=40)
     label: str = Field(min_length=1, max_length=120)
+    #: Optional user-chosen name (e.g. "Capital One"); the top display
+    #: precedence. "" falls back to the label, then institution + number.
+    display_name: str = Field(default="", max_length=120)
     is_asset: bool = True
     interest_rate_percent: Optional[Decimal] = None
     lender: str = Field(default="", max_length=120)
@@ -2511,6 +2516,8 @@ class AccountUpdate(BaseModel):
     ] = None
     account_number: Optional[str] = Field(default=None, max_length=40)
     label: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    #: Optional user-chosen name; "" clears it (the label shows again).
+    display_name: Optional[str] = Field(default=None, max_length=120)
     is_asset: Optional[bool] = None
     interest_rate_percent: Optional[Decimal] = None
     lender: Optional[str] = Field(default=None, max_length=120)
@@ -2550,6 +2557,8 @@ class AccountResponse(BaseModel):
     kind: str
     account_number: str
     label: str
+    #: The user-chosen name ("" when unset — label/institution show instead).
+    display_name: str = ""
     is_asset: bool
     interest_rate_percent: Optional[Decimal] = None
     lender: str
@@ -2575,6 +2584,8 @@ class CashPositionRow(BaseModel):
 
     account_id: int
     label: str
+    #: The user-chosen name ("" when unset — label/institution show instead).
+    display_name: str = ""
     institution: str
     kind: str
     #: The stored balance (null when no statement or manual entry exists).
