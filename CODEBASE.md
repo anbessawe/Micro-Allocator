@@ -152,7 +152,8 @@ co-located `*.test.ts(x)` next to sources.
 - Remote: `ssh meeks@100.70.66.15 'wsl -d Ubuntu -- bash -lc "…"'` (Tailscale host `100.70.66.15`, repo at `~/micro-allocator`).
 - Deploy: `git pull` + `docker compose -f docker-compose.prod.yml up -d --build`.
 - URL: https://money.cascadeplanner.com · DB via `docker-compose.prod.yml exec -T postgres psql`.
-- Prod DB notes (2026-12-21): 455 transactions (2025-01-01 → 2026-01-22), **all unbound**, 0 accounts, 0 recurring entries, 7 import batches. Reports gated on accounts > 0 look empty until accounts exist.
+- **Prod API credentials** (for curl/session calls): username `Michaelhaile83@gmail.com` (case-insensitive), temporary password `h6aX6EPcGMZyDnk` (user-created 2026-12-21; the user will swap to a personal password later via the UI change-password card). Login: `POST /api/auth/login` with `{"username": "...", "password": "..."}` → session cookie.
+- Prod DB notes (2026-12-21): **wiped for a fresh import** — 0 transactions / 0 batches / 0 doc imports / 0 accounts (38 financial_categories + kv_state aliases kept). Previously 455 unbound transactions. Reports gated on accounts > 0 look empty until the fresh import creates them.
 - LLM: omlx on m4-max (Tailscale `100.92.57.68:11434`, model `Qwen4-35B-A3B-Uncensored-oQ4e-mtp`, key via `LLM_API_KEY`). Ollama fallbacks are legacy.
 
 ---
