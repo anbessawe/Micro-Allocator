@@ -281,6 +281,30 @@ class CategoryDeleteRequest(BaseModel):
         return stripped if stripped else None
 
 
+class RecategorizeRequest(BaseModel):
+    """Bulk re-tag request: move ``source`` category rows to ``target``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: str = Field(min_length=1, max_length=80)
+    target: str = Field(min_length=1, max_length=80)
+
+    @field_validator("source", "target")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+
+class RecategorizeResponse(BaseModel):
+    """The number of transactions the re-tag moved."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    categorized: int = 0
+    #: Human-readable summary for the UI ("42 transactions → Transfers").
+    message: str = ""
+
+
 class TransactionCreate(BaseModel):
     date: datetime
     description: str = Field(min_length=1, max_length=300)

@@ -24,6 +24,13 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { api } from "@/lib/api";
 import { budgetOverBadge } from "@/lib/budget";
 import { formatDate, formatMoney, safeErrorMessage } from "@/lib/format";
@@ -32,8 +39,10 @@ import { cn } from "@/lib/utils";
 import type {
   BudgetStatusResponse,
   BudgetStatusRow,
+  Category,
   PaymentMonthPoint,
   PaymentReport,
+  RecategorizeResponse,
   Transaction,
 } from "@/types";
 
@@ -83,6 +92,14 @@ export function PaymentsReportTab() {
 
   const [busyIds, setBusyIds] = useState<number[]>([]);
   const [exportBusy, setExportBusy] = useState(false);
+  /** Walkthrough fix path: bulk re-tag one category into another. */
+  const categories = useAsyncData(
+    () => api.get<Category[]>("/api/tracker/categories"),
+    [],
+  );
+  const [recatSource, setRecatSource] = useState("");
+  const [recatTarget, setRecatTarget] = useState("");
+  const [recatBusy, setRecatBusy] = useState(false);
 
   async function deletePayment(id: number) {
     if (!window.confirm("Delete this payment transaction?")) return;
@@ -109,6 +126,27 @@ export function PaymentsReportTab() {
       toast.error(safeErrorMessage(err));
     } finally {
       setExportBusy(false);
+    }
+  }
+
+  async function recategorize() {
+    if (recatSource === "" || recatTarget === "" || recatSource === recatTarget) {
+      toast.error("Pick a source and a different target category.");
+      return;
+    }
+    setRecatBusy(true);
+    try {
+      const result = await api.put<RecategorizeResponse>(
+        "/api/tracker/transactions/recategorize",
+        { source: recatSource, target: recatTarget },
+      );
+      toast.success(result.message);
+      report.reload();
+      budget.reload();
+    } catch (err) {
+      toast.error(safeErrorMessage(err));
+    } finally {
+      setRecatBusy(false);
     }
   }
 
@@ -208,6 +246,93 @@ export function PaymentsReportTab() {
           />
 
           <BudgetStatusCard budget={budget} />
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Re-categorize rows</CardTitle>
+              <CardDescription>
+                Move every transaction in one category into another — the
+                walkthrough fix for mis-filed imports (e.g. a card payment
+                landing in Other Expenses instead of Transfers).
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {categories.error !== null && categories.data === null && (
+                <ErrorState
+                  message={categories.error}
+                  onRetry={categories.reload}
+                />
+              )}
+              {categories.loading && categories.data === null && (
+                <LoadingState label="Loading categories…" />
+              )}
+              {categories.data !== null && categories.data.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select
+                    value={recatSource}
+                    onValueChange={setRecatSource}
+                    disabled={recatBusy}
+                  >
+                    <SelectTrigger
+                      className="w-56"
+                      aria-label="Source category to move from"
+                    >
+                      <SelectValue placeholder="Move from…" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {categories.data.map((category) => (
+                        <SelectItem
+                          key={category.id}
+                          value={category.name}
+                        >
+                          {category.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <span className="text-sm text-muted-foreground">→</span>
+                  <Select
+                    value={recatTarget}
+                    onValueChange={setRecatTarget}
+                    disabled={recatBusy}
+                  >
+                    <SelectTrigger
+                      className="w-56"
+                      aria-label="Target category to move into"
+                    >
+                      <SelectValue placeholder="Move into…" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {categories.data
+                        .filter((category) => category.name !== recatSource)
+                        .map((category) => (
+                          <SelectItem
+                            key={category.id}
+                            value={category.name}
+                          >
+                            {category.name}
+                          </SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={recatBusy || recatSource === "" || recatTarget === ""}
+                    onClick={() => void recategorize()}
+                  >
+                    {recatBusy ? "Moving…" : "Re-categorize"}
+                  </Button>
+                </div>
+              )}
+              {recatSource !== "" && recatSource === recatTarget && (
+                <p className="text-xs text-muted-foreground">
+                  The source and target must differ.
+                </p>
+              )}
+            </CardContent>
+          </Card>
 
           <Card>
             <CardHeader>

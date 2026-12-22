@@ -725,7 +725,10 @@ def test_delete_category_with_explicit_replacement_moves_rows(
     assert len(transactions) == 2
     assert all(row["category"] == "Housing" for row in transactions)
     rules = client.get("/api/imports/rules").json()
-    assert [row["category"] for row in rules] == ["Housing"]
+    # The seeded transfer defaults survive the category delete; the
+    # user's "discover" rule moves to the replacement category.
+    categories = sorted(row["category"] for row in rules)
+    assert categories == sorted(["Transfers"] * 4 + ["Housing"])
     recurring = client.get("/api/tracker/recurring").json()
     assert [row["category"] for row in recurring] == ["Housing"]
 

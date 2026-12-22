@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from sqlalchemy.orm import Session
 
-from api.models import FinancialCategory, KVState
+from api.models import FinancialCategory, KVState, MerchantRule
 from api.services.imports import category_alias_key
 
 #: KVState key holding the bank-category alias map (shared with the
@@ -77,6 +77,18 @@ REFUND_CATEGORY = (
 #: Idempotent — the seed overwrites it when the target changes.
 TRANSFER_ALIASES = (
     ("Payment/Credit", "Transfers"),
+)
+
+#: Seeded merchant rules (D10 transfer family). The descriptions live in
+#: the bank statements the user imports, so the rules make the transfer
+#: category deterministic for the built-in patterns' near-misses (NFCU
+#: spells the card payment "Mobile Pmt"; the built-in list has only
+#: "mobile pymt"). Idempotent insert; a user-edited rule keeps its row.
+DEFAULT_MERCHANT_RULES = (
+    ("mobile pmt", "Transfers"),
+    ("paid to", "Transfers"),
+    ("withdrwl", "Transfers"),
+    ("atm", "Transfers"),
 )
 
 
@@ -163,3 +175,17 @@ def seed_defaults(db: Session) -> None:
         db.add(KVState(key=ALIASES_KEY, value=serialized))
     else:
         alias_row.value = serialized
+
+    # D10: seed the transfer-family merchant rules (mobile pmt / paid to /
+    # withdrwl / atm → Transfers). Idempotent: a rule the user already
+    # created (or edited) keeps its row; only missing patterns insert.
+    existing_rules = {
+        row.pattern: row
+        for row in db.query(MerchantRule).all()
+    }
+    for pattern, category in DEFAULT_MERCHANT_RULES:
+        if pattern in existing_rules:
+            continue
+        if db.query(FinancialCategory.id).filter_by(name=category).first() is None:
+            continue
+        db.add(MerchantRule(pattern=pattern, category=category, priority=0))

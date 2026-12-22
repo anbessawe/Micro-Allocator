@@ -484,16 +484,25 @@ def _sign_agnostic_names(db: Session) -> frozenset:
 #: internal money movement (S2 detection path, D10). Matched before the
 #: merchant rules so a payment/transfer description wins over a
 #: coincidental spend merchant. ``"payment to card"`` covers the card
-#: issuer's own payment description; ``"autopay"``/``"mobile pymt"`` the
-#: Capital One family; the transfer patterns the NFCU legs.
+#: issuer's own payment description; ``"autopay"``/``"mobile pymt"``/
+#: ``"mobile pmt"`` the Capital One family (the NFCU export spells it
+#: "Pmt" — without this the card payment from checking missed the
+#: transfer category); the transfer patterns the NFCU legs; ``"paid to"``
+#: the NFCU outgoing-payment family (``Paid To - …``); ``"atm"``/
+#: ``"withdrwl"`` the BOA cash withdrawals (moving cash to another
+#: account — the card never sees it).
 TRANSFER_PATTERNS: Tuple[str, ...] = (
     "payment to card",
     "autopay",
     "mobile pymt",
+    "mobile pmt",
     "transfer from",
     "transfer to",
     "credit travel reward",
     "credit-travel reward",
+    "paid to",
+    "atm",
+    "withdrwl",
 )
 
 

@@ -27,6 +27,7 @@ from api.schemas import (
     TransactionCreate,
     TransactionResponse,
 )
+from api.schemas import RecategorizeRequest, RecategorizeResponse
 from api.services import tracker as tracker_service
 
 router = APIRouter(prefix="/api/tracker", tags=["tracker"])
@@ -147,6 +148,38 @@ def create_transaction(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
     return TransactionResponse.model_validate(transaction)
+
+
+@router.put(
+    "/transactions/recategorize",
+    response_model=RecategorizeResponse,
+)
+def recategorize_transactions(
+    payload: RecategorizeRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> RecategorizeResponse:
+    """Bulk-move every transaction in one category to another.
+
+    The walkthrough fix path: mis-filed rows (e.g. the NFCU card payment
+    landing in Other Expenses) get re-tagged in place instead of
+    re-imported. ``source`` must be non-empty; ``target`` must exist.
+    """
+    try:
+        count = tracker_service.recategorize_transactions(
+            db, payload.source, payload.target
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return RecategorizeResponse(
+        categorized=count,
+        message=(
+            f"{count} transaction{'s' if count != 1 else ''} moved from "
+            f"{payload.source} to {payload.target}"
+        ),
+    )
 
 
 @router.delete("/transactions/{transaction_id}")

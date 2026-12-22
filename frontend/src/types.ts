@@ -1207,3 +1207,9 @@ export interface DebtSummaryResponse {
   /** Loans with a known balance or payment (the countable rows). */
   loan_count: number;
 }
+
+/** PUT /api/tracker/transactions/recategorize response. */
+export interface RecategorizeResponse {
+  categorized: number;
+  message: string;
+}

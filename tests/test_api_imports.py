@@ -452,7 +452,10 @@ def test_preview_rejects_oversized_row_counts(client: TestClient) -> None:
 
 def test_merchant_rules_crud_and_precedence(client: TestClient) -> None:
     _login(client)
-    assert client.get("/api/imports/rules").json() == []
+    # The seed inserts the D10 transfer-family defaults (mobile pmt /
+    # paid to / withdrwl / atm → Transfers); everything else is user-made.
+    seeded = [item["pattern"] for item in client.get("/api/imports/rules").json()]
+    assert seeded == ["atm", "mobile pmt", "paid to", "withdrwl"]
 
     invalid = client.post(
         "/api/imports/rules",
@@ -492,8 +495,18 @@ def test_merchant_rules_crud_and_precedence(client: TestClient) -> None:
 
     listed = client.get("/api/imports/rules")
     assert listed.status_code == 200
+    # The seeded transfer defaults stay (priority 0); the user's three
+    # follow, ordered by pattern. The high-priority "coffee" (5) leads.
     names = [item["pattern"] for item in listed.json()]
-    assert names == ["coffee", "coffee shop", "shop"]
+    assert names == [
+        "coffee",
+        "atm",
+        "coffee shop",
+        "mobile pmt",
+        "paid to",
+        "shop",
+        "withdrwl",
+    ]
 
     preview = _preview(
         client,
@@ -1274,3 +1287,78 @@ def test_alias_pointing_at_a_deleted_category_is_dropped(
     row = preview["rows"][0]
     assert row["category_source"] == "mapped"
     assert row["category"] == "Food & Dining"
+
+
+def test_transfer_pattern_covers_nfcu_card_payment(client: TestClient) -> None:
+    """The NFCU export spells the card payment "Mobile Pmt" (not "Pymt");
+    the seeded pattern + merchant rule both catch it → Transfers."""
+    _login(client)
+    preview = _preview(
+        client,
+        "Date,Description,Amount\n"
+        "2025-12-15,Paid To - Capital One Mobile Pmt Chk 5607361,-6087.02\n",
+    )
+    row = preview["rows"][0]
+    assert row["category_source"] == "rule"
+    assert row["category"] == "Transfers"
+
+    # The seeded rules are present for every new pattern family.
+    rules = client.get("/api/imports/rules").json()
+    patterns = {item["pattern"] for item in rules}
+    assert {"mobile pmt", "paid to", "withdrwl", "atm"} <= patterns
+
+
+def test_transfer_pattern_covers_atm_withdrawal(client: TestClient) -> None:
+    """A BOA ATM withdrawal ("WITHDRWL") is cash moving between own
+    accounts — a transfer, never an expense."""
+    _login(client)
+    preview = _preview(
+        client,
+        "Date,Description,Amount\n"
+        "2025-12-18,BKOFAMERICA ATM 12/18 #000007555 WITHDRWL,-1200.00\n",
+    )
+    row = preview["rows"][0]
+    assert row["category_source"] == "rule"
+    assert row["category"] == "Transfers"
+
+
+def test_recategorize_moves_rows_in_bulk(client: TestClient) -> None:
+    """PUT /transactions/recategorize re-tags every row of a category."""
+    _login(client)
+    # Create two mis-filed rows, then move them.
+    for index in range(2):
+        created = client.post(
+            "/api/tracker/transactions",
+            json={
+                "date": f"2026-01-0{index + 1}T00:00:00Z",
+                "description": f"MISC PAYMENT {index}",
+                "amount": "-50.00",
+                "category": "Other Expenses",
+            },
+        )
+        assert created.status_code == 201, created.text
+
+    response = client.put(
+        "/api/tracker/transactions/recategorize",
+        json={"source": "Other Expenses", "target": "Debt Payments"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["categorized"] >= 2
+    assert "Debt Payments" in body["message"]
+
+    transactions = client.get("/api/tracker/transactions").json()
+    assert all(row["category"] == "Debt Payments" for row in transactions)
+
+    # Unknown target → 400; a no-op move → 0.
+    missing = client.put(
+        "/api/tracker/transactions/recategorize",
+        json={"source": "Debt Payments", "target": "Nope"},
+    )
+    assert missing.status_code == 400, missing.text
+    noop = client.put(
+        "/api/tracker/transactions/recategorize",
+        json={"source": "Debt Payments", "target": "Debt Payments"},
+    )
+    assert noop.status_code == 200
+    assert noop.json()["categorized"] == 0

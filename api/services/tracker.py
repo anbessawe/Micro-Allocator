@@ -371,6 +371,43 @@ def delete_transaction(db: Session, transaction_id: int) -> bool:
     return True
 
 
+def recategorize_transactions(
+    db: Session,
+    source_category: str,
+    target_category: str,
+) -> int:
+    """Move every transaction in one category to another; returns the count.
+
+    Used when the import walkthrough mis-files rows (e.g. the NFCU card
+    payment landing in Other Expenses instead of Transfers): the fix is a
+    bulk re-tag, not a re-import. The target must exist; the row keeps its
+    amount/sign (transfer and sign-agnostic categories accept either), so
+    only the category changes. A no-op returns 0 without touching the DB.
+    """
+    source = source_category.strip()
+    target = target_category.strip()
+    if not source or not target:
+        raise ValueError("Both categories must be non-empty")
+    if target not in _category_names(db):
+        raise ValueError(f"Unknown category: {target}")
+    if source == target:
+        return 0
+    transactions = db.scalars(
+        select(Transaction).where(Transaction.category == source)
+    ).all()
+    for transaction in transactions:
+        transaction.category = target
+    db.commit()
+    return len(transactions)
+
+
+def _category_names(db: Session) -> set[str]:
+    """Every seeded/known category name (one set for validation)."""
+    return set(
+        db.scalars(select(FinancialCategory.name)).all()
+    )
+
+
 def validate_allocations(
     db: Session,
     transaction: Transaction,
