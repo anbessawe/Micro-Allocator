@@ -52,6 +52,7 @@ export function AccountCreateForm({
   onCancel,
   busy = false,
   labelHint,
+  submitLabel = "Create account",
 }: {
   /** Prefix for the field ids (one form per statement label / CSV item). */
   idPrefix: string;
@@ -62,6 +63,8 @@ export function AccountCreateForm({
   busy?: boolean;
   /** The Label field's hint (e.g. "Defaults to the CSV's account label"). */
   labelHint?: string;
+  /** The submit button's text (the statement flow commits too). */
+  submitLabel?: string;
 }) {
   const [error, setError] = useState<string | null>(null);
 
@@ -146,7 +149,7 @@ export function AccountCreateForm({
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" size="sm" onClick={submit} disabled={busy}>
-          Create account
+          {submitLabel}
         </Button>
         <Button type="button" size="sm" variant="ghost" onClick={onCancel} disabled={busy}>
           Cancel

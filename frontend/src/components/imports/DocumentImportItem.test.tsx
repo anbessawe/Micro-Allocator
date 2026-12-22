@@ -729,4 +729,26 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       expect.objectContaining({ display_name: "Capital One" }),
     );
   });
+
+  it("the form's button commits the item (Create account & commit)", () => {
+    const onCommit = vi.fn();
+    renderBankItem(
+      {
+        accountDrafts: {
+          "EveryDay Checking - 7077096985": {
+            institution: "EveryDay",
+            kind: "checking",
+            account_number: "7077096985",
+            label: "EveryDay Checking - 7077096985",
+            display_name: "My Checking",
+          },
+        },
+      },
+      { onAccountDraftChange: vi.fn(), onCommit },
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Create account & commit" }),
+    );
+    expect(onCommit).toHaveBeenCalledTimes(1);
+  });
 });

@@ -604,9 +604,16 @@ export function DocumentImportItem({
                               idPrefix={`account-new-${item.key}-${index}`}
                               draft={draft}
                               onChange={(next) => onAccountDraftChange?.(label, next)}
-                              onSubmit={() => onAccountDraftChange?.(label, draft)}
+                              onSubmit={() => {
+                                // The form's button commits the item — the
+                                // draft is already in the queue, so the
+                                // commit creates the account and binds the
+                                // label's rows in one step.
+                                attemptCommit();
+                              }}
                               onCancel={() => onAccountDraftChange?.(label, null)}
                               busy={createBusy || busy}
+                              submitLabel="Create account & commit"
                               labelHint="The commit creates this account — edit any field first."
                             />
                           ) : (
