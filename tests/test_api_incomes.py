@@ -344,3 +344,49 @@ def test_waterfall_w2_baseline_variance(client: TestClient) -> None:
     assert data["w2_year"] == this_year
     # Variance = net deposits (window) minus the W-2 gross baseline.
     assert data["deposits_vs_gross"] == "-85000.00"
+
+def test_bind_source_wires_unbound_income_rows(client: TestClient) -> None:
+    """PUT /sources/{id}/bind bulk-binds unbound income rows (the
+    "income from where" wiring for already-imported deposits)."""
+    _login(client)
+    employer = _create_source(client, "ACME Corp")
+
+    # Two payroll deposits land Unassigned; one negative row stays out.
+    _create_transaction(client, description="PAYROLL ACH #1", amount="3500.00")
+    _create_transaction(client, description="PAYROLL ACH #2", amount="3500.00")
+    _create_transaction(
+        client,
+        description="MISC EXPENSE",
+        amount="-50.00",
+        category="Other Expenses",
+    )
+    data = client.get(WATERFALL_URL).json()
+    by_source = {row["source"]: row["amount"] for row in data["by_source"]}
+    assert by_source.get("Unassigned") == "7000.00"
+
+    # Bind every unbound income row.
+    bound = client.put(
+        f"{SOURCES_URL}/{employer['id']}/bind",
+        json={"description_contains": None},
+    )
+    assert bound.status_code == 200, bound.text
+    assert bound.json()["bound"] == 2
+
+    data = client.get(WATERFALL_URL).json()
+    by_source = {row["source"]: row["amount"] for row in data["by_source"]}
+    assert by_source == {"ACME Corp": "7000.00"}
+
+    # The description filter narrows the bind; unknown source is a 404.
+    second = _create_source(client, "OTHER EMPLOYER")
+    _create_transaction(client, description="INFOSYS PAYROLL", amount="2600.00")
+    filtered = client.put(
+        f"{SOURCES_URL}/{second['id']}/bind",
+        json={"description_contains": "infosys"},
+    )
+    assert filtered.status_code == 200, filtered.text
+    assert filtered.json()["bound"] == 1
+
+    missing = client.put(
+        f"{SOURCES_URL}/999/bind", json={"description_contains": None}
+    )
+    assert missing.status_code == 404

@@ -28,6 +28,7 @@ import { groupSourcesByKind, incomeSourceKindLabel } from "@/lib/incomes";
 import type {
   AllocationVocabularyResponse,
   IncomeSource,
+  IncomeSourceBindResponse,
   IncomeSourcesResponse,
 } from "@/types";
 
@@ -49,6 +50,10 @@ export function IncomeSourcesCard() {
   const [addBusy, setAddBusy] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
   const [busyIds, setBusyIds] = useState<number[]>([]);
+  /** "Income from where" wiring: bind unbound income rows to a source. */
+  const [bindSourceId, setBindSourceId] = useState("");
+  const [bindFilter, setBindFilter] = useState("");
+  const [bindBusy, setBindBusy] = useState(false);
 
   async function addSource(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -86,6 +91,28 @@ export function IncomeSourcesCard() {
       toast.error(safeErrorMessage(err));
     } finally {
       setBusyIds((prev) => prev.filter((item) => item !== id));
+    }
+  }
+
+  async function bindUnboundIncome() {
+    if (bindSourceId === "") {
+      toast.error("Pick a source to bind unbound income to.");
+      return;
+    }
+    setBindBusy(true);
+    try {
+      const result = await api.put<IncomeSourceBindResponse>(
+        `/api/incomes/sources/${bindSourceId}/bind`,
+        {
+          description_contains: bindFilter.trim() === "" ? null : bindFilter,
+        },
+      );
+      toast.success(result.message);
+      sources.reload();
+    } catch (err) {
+      toast.error(safeErrorMessage(err));
+    } finally {
+      setBindBusy(false);
     }
   }
 
@@ -154,6 +181,52 @@ export function IncomeSourcesCard() {
                 </ul>
               </div>
             ))}
+          </div>
+        )}
+
+        {data && data.sources.length > 0 && (
+          <div className="space-y-2 border-t pt-4">
+            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+              Bind unbound income
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={bindSourceId} onValueChange={setBindSourceId}>
+                <SelectTrigger className="w-56" aria-label="Income source to bind to">
+                  <SelectValue placeholder="Bind to source…" />
+                </SelectTrigger>
+                <SelectContent>
+                  {data.sources.map((source) => (
+                    <SelectItem key={source.id} value={String(source.id)}>
+                      {source.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Input
+                type="text"
+                value={bindFilter}
+                onChange={(event) => setBindFilter(event.target.value)}
+                disabled={bindBusy}
+                placeholder="Description contains (optional)"
+                aria-label="Only bind rows whose description contains this text"
+                className="w-64"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={bindBusy || bindSourceId === ""}
+                onClick={() => void bindUnboundIncome()}
+              >
+                {bindBusy ? "Binding…" : "Bind unbound income"}
+              </Button>
+            </div>
+            {bindFilter.trim() !== "" && (
+              <p className="text-xs text-muted-foreground">
+                Only rows whose description contains "{bindFilter.trim()}" bind;
+                leave blank to bind every unbound income row.
+              </p>
+            )}
           </div>
         )}
 

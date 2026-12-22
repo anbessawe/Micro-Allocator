@@ -375,14 +375,20 @@ def recategorize_transactions(
     db: Session,
     source_category: str,
     target_category: str,
+    description_contains: Optional[str] = None,
 ) -> int:
-    """Move every transaction in one category to another; returns the count.
+    """Move transactions in one category to another; returns the count.
 
     Used when the import walkthrough mis-files rows (e.g. the NFCU card
     payment landing in Other Expenses instead of Transfers): the fix is a
     bulk re-tag, not a re-import. The target must exist; the row keeps its
     amount/sign (transfer and sign-agnostic categories accept either), so
     only the category changes. A no-op returns 0 without touching the DB.
+
+    ``description_contains`` (case-insensitive substring) narrows the move
+    to matching rows — the walkthrough's per-description fixes
+    (``CHESTNUT PLACE`` → Mortgage) run without touching the rest of the
+    category. ``None``/blank moves the whole category.
     """
     source = source_category.strip()
     target = target_category.strip()
@@ -392,9 +398,11 @@ def recategorize_transactions(
         raise ValueError(f"Unknown category: {target}")
     if source == target:
         return 0
-    transactions = db.scalars(
-        select(Transaction).where(Transaction.category == source)
-    ).all()
+    stmt = select(Transaction).where(Transaction.category == source)
+    needle = (description_contains or "").strip().lower()
+    if needle:
+        stmt = stmt.where(func.lower(Transaction.description).contains(needle))
+    transactions = db.scalars(stmt).all()
     for transaction in transactions:
         transaction.category = target
     db.commit()

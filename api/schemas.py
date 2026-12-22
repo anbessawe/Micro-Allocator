@@ -288,6 +288,9 @@ class RecategorizeRequest(BaseModel):
 
     source: str = Field(min_length=1, max_length=80)
     target: str = Field(min_length=1, max_length=80)
+    #: Optional case-insensitive description substring narrowing the move
+    #: to matching rows (None/blank moves the whole category).
+    description_contains: Optional[str] = Field(default=None, max_length=120)
 
     @field_validator("source", "target")
     @classmethod
@@ -2621,6 +2624,16 @@ class IncomeSourceResponse(BaseModel):
 
 class IncomeSourcesResponse(BaseModel):
     sources: List[IncomeSourceResponse]
+
+
+class IncomeSourceBindRequest(BaseModel):
+    """Bind unbound income transactions to one source."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Optional case-insensitive description substring narrowing the bind
+    #: (None/blank binds every unbound income row).
+    description_contains: Optional[str] = Field(default=None, max_length=120)
 
 
 class AllocationVocabularyResponse(BaseModel):

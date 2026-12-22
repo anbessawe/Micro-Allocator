@@ -167,7 +167,7 @@ def recategorize_transactions(
     """
     try:
         count = tracker_service.recategorize_transactions(
-            db, payload.source, payload.target
+            db, payload.source, payload.target, payload.description_contains
         )
     except ValueError as exc:
         raise HTTPException(

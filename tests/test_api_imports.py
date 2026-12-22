@@ -1362,3 +1362,42 @@ def test_recategorize_moves_rows_in_bulk(client: TestClient) -> None:
     )
     assert noop.status_code == 200
     assert noop.json()["categorized"] == 0
+
+
+def test_recategorize_description_filter_narrows_the_move(client: TestClient) -> None:
+    """The description filter moves only matching rows of the category."""
+    _login(client)
+    for description, amount in [
+        ("CHESTNUT PLACE", "-4487.54"),
+        ("PUBLIX #1777 CHAMBLEE GA", "-9.63"),
+        ("MISC PAYMENT", "-25.00"),
+    ]:
+        created = client.post(
+            "/api/tracker/transactions",
+            json={
+                "date": "2026-01-01T00:00:00Z",
+                "description": description,
+                "amount": amount,
+                "category": "Other Expenses",
+            },
+        )
+        assert created.status_code == 201, created.text
+
+    response = client.put(
+        "/api/tracker/transactions/recategorize",
+        json={
+            "source": "Other Expenses",
+            "target": "Mortgage",
+            "description_contains": "chestnut",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["categorized"] == 1
+
+    transactions = client.get("/api/tracker/transactions").json()
+    moved = [row for row in transactions if row["description"] == "CHESTNUT PLACE"]
+    assert moved and moved[0]["category"] == "Mortgage"
+    others = [
+        row for row in transactions if row["description"] != "CHESTNUT PLACE"
+    ]
+    assert all(row["category"] == "Other Expenses" for row in others)

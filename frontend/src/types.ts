@@ -699,6 +699,12 @@ export interface IncomeSourcesResponse {
   sources: IncomeSource[];
 }
 
+/** PUT /api/incomes/sources/{id}/bind response. */
+export interface IncomeSourceBindResponse {
+  bound: number;
+  message: string;
+}
+
 /** The editable allocation vocabulary (KVState-backed, D12). */
 export interface AllocationVocabularyResponse {
   allocations: string[];

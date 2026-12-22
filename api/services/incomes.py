@@ -28,7 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import json
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
@@ -143,6 +143,53 @@ def delete_source(db: Session, source_id: int) -> bool:
     db.delete(source)
     db.commit()
     return True
+
+
+def bind_transactions_to_source(
+    db: Session,
+    source_id: int,
+    description_contains: Optional[str] = None,
+) -> int:
+    """Bind matching UNBOUND income transactions to one source.
+
+    The "income from where" wiring: payroll/rent deposits land Unassigned
+    at import, and this bulk-binds them once the source exists. Only
+    positive non-transfer rows with ``source_id IS NULL`` match — a row
+    already bound to another source is never overwritten (pass
+    ``overwrite=False`` semantics). ``description_contains``
+    (case-insensitive substring) narrows the match; ``None``/blank binds
+    every unbound income row. Returns the bound count.
+    """
+    source = db.get(IncomeSource, source_id)
+    if source is None:
+        raise IncomeSourceNotFoundError(f"Unknown income source: {source_id}")
+    transfers = _transfer_names(db)
+    stmt = select(Transaction).where(Transaction.source_id.is_(None))
+    needle = (description_contains or "").strip().lower()
+    if needle:
+        stmt = stmt.where(func.lower(Transaction.description).contains(needle))
+    transactions = db.scalars(stmt).all()
+    bound = 0
+    for transaction in transactions:
+        if transaction.category in transfers:
+            continue
+        if parse_decimal(transaction.amount) <= ZERO:
+            continue
+        transaction.source_id = source_id
+        bound += 1
+    db.commit()
+    return bound
+
+
+def _transfer_names(db: Session) -> frozenset:
+    """Every ``is_transfer`` category name (excluded from income binding)."""
+    return frozenset(
+        db.scalars(
+            select(FinancialCategory.name).where(
+                FinancialCategory.is_transfer.is_(True)
+            )
+        ).all()
+    )
 
 
 # ---------------------------------------------------------------------------

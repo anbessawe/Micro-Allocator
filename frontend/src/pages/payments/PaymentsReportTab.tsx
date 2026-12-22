@@ -17,6 +17,7 @@ import {
   type GridActionContext,
 } from "@/components/grid/renderers";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Card,
   CardContent,
@@ -99,6 +100,7 @@ export function PaymentsReportTab() {
   );
   const [recatSource, setRecatSource] = useState("");
   const [recatTarget, setRecatTarget] = useState("");
+  const [recatFilter, setRecatFilter] = useState("");
   const [recatBusy, setRecatBusy] = useState(false);
 
   async function deletePayment(id: number) {
@@ -138,7 +140,11 @@ export function PaymentsReportTab() {
     try {
       const result = await api.put<RecategorizeResponse>(
         "/api/tracker/transactions/recategorize",
-        { source: recatSource, target: recatTarget },
+        {
+          source: recatSource,
+          target: recatTarget,
+          description_contains: recatFilter.trim() === "" ? null : recatFilter,
+        },
       );
       toast.success(result.message);
       report.reload();
@@ -326,6 +332,24 @@ export function PaymentsReportTab() {
                   </Button>
                 </div>
               )}
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  type="text"
+                  value={recatFilter}
+                  onChange={(event) => setRecatFilter(event.target.value)}
+                  disabled={recatBusy}
+                  placeholder="Description contains (optional)"
+                  aria-label="Only move rows whose description contains this text"
+                  className="w-64"
+                />
+                {recatFilter.trim() !== "" && (
+                  <span className="text-xs text-muted-foreground">
+                    Only rows whose description contains
+                    "{recatFilter.trim()}" move; leave blank to move the whole
+                    category.
+                  </span>
+                )}
+              </div>
               {recatSource !== "" && recatSource === recatTarget && (
                 <p className="text-xs text-muted-foreground">
                   The source and target must differ.

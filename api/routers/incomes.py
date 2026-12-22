@@ -17,6 +17,7 @@ from api.database import get_db
 from api.schemas import (
     AllocationCreate,
     AllocationVocabularyResponse,
+    IncomeSourceBindRequest,
     IncomeSourceCreate,
     IncomeSourceResponse,
     IncomeSourceUpdate,
@@ -107,6 +108,33 @@ def delete_source(
             status_code=status.HTTP_404_NOT_FOUND, detail="Income source not found"
         )
     return {"deleted": True}
+
+
+@router.put("/sources/{source_id}/bind")
+def bind_source(
+    source_id: int,
+    payload: IncomeSourceBindRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> dict:
+    """Bulk-bind unbound income transactions to a source.
+
+    The "income from where" wiring: payroll deposits land Unassigned at
+    import; once the source exists this endpoint binds the matching rows
+    (optional description filter). 404 when the source is missing.
+    """
+    try:
+        count = incomes_service.bind_transactions_to_source(
+            db, source_id, payload.description_contains
+        )
+    except incomes_service.IncomeSourceNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+        ) from exc
+    return {
+        "bound": count,
+        "message": f"{count} transaction{'s' if count != 1 else ''} bound to the source",
+    }
 
 
 @router.get("/allocations", response_model=AllocationVocabularyResponse)
