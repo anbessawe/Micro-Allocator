@@ -3,11 +3,13 @@ import { describe, expect, it } from "vitest";
 import type { BankingForecastCurve } from "@/types";
 
 import {
+  balanceAsOfCopy,
   balanceCurveSeries,
   combinedMonthAxis,
   debtSummaryCopy,
   loanLabel,
   paddedSeriesValues,
+  recordedBalanceCount,
 } from "./banking";
 
 function curve(
@@ -131,5 +133,37 @@ describe("loanLabel", () => {
 
   it("handles a missing loan number", () => {
     expect(loanLabel("NFCU", "")).toBe("NFCU");
+  });
+});
+
+describe("balanceAsOfCopy", () => {
+  it("returns the caption for a dated balance", () => {
+    expect(balanceAsOfCopy("1234.56", "2026-12-01")).toBe(
+      "Balance 1234.56 · as of 2026-12-01",
+    );
+  });
+
+  it("flags a missing date on a recorded balance", () => {
+    expect(balanceAsOfCopy("1234.56", null)).toBe(
+      "Balance 1234.56 · no date recorded",
+    );
+  });
+
+  it("returns empty for an unrecorded balance", () => {
+    expect(balanceAsOfCopy(null, null)).toBe("");
+    expect(balanceAsOfCopy(null, "2026-12-01")).toBe("");
+  });
+});
+
+describe("recordedBalanceCount", () => {
+  it("counts only the rows carrying a balance", () => {
+    expect(
+      recordedBalanceCount([
+        { account_id: 1, label: "A", institution: "Bank", kind: "checking", balance: "100.00", balance_as_of: "2026-12-01" },
+        { account_id: 2, label: "B", institution: "Bank", kind: "checking", balance: null, balance_as_of: null },
+        { account_id: 3, label: "C", institution: "Bank", kind: "checking", balance: "-50.00", balance_as_of: "2026-12-02" },
+      ]),
+    ).toBe(2);
+    expect(recordedBalanceCount([])).toBe(0);
   });
 });

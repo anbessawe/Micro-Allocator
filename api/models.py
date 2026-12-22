@@ -109,6 +109,12 @@ class Account(Base):
     lender: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     loan_number: Mapped[str] = mapped_column(String(60), nullable=False, default="")
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    #: Slice A (§12.7l): the account's latest known balance as Decimal TEXT
+    #: (statement-derived or a manual entry); NULL until one is recorded.
+    #: Money never uses float, per the financial-ledger rule.
+    balance: Mapped[Optional[object]] = mapped_column(MoneyColumn, nullable=True)
+    #: The ``YYYY-MM-DD`` date the stored ``balance`` belongs to.
+    balance_as_of: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )

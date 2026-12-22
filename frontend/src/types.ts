@@ -1091,6 +1091,12 @@ export interface Account {
   lender: string;
   loan_number: string;
   notes: string;
+  /** Slice A (§12.7l): the account's latest known balance (null until a
+   * statement import or a manual entry records one). Optional so test
+   * fixtures and partial builders stay terse — the API always sends it. */
+  balance?: string | null;
+  /** The YYYY-MM-DD date the stored balance belongs to. */
+  balance_as_of?: string | null;
   /** Transactions bound to this account. */
   transaction_count: number;
   created_at: string;
@@ -1253,6 +1259,26 @@ export interface DebtSummaryResponse {
   total_monthly_payment: string;
   /** Loans with a known balance or payment (the countable rows). */
   loan_count: number;
+}
+
+/** One asset account's stored balance in the cash-position summary. */
+export interface CashPositionRow {
+  account_id: number;
+  label: string;
+  institution: string;
+  kind: AccountKind;
+  /** The stored balance (null when no statement or manual entry exists). */
+  balance: string | null;
+  /** The YYYY-MM-DD date the balance belongs to (null with it). */
+  balance_as_of: string | null;
+}
+
+/** GET /api/accounts/cash — the true cash view (Slice A / §12.7l). */
+export interface CashPositionResponse {
+  rows: CashPositionRow[];
+  total: string;
+  /** The same total the Overall settings can adopt as starting cash. */
+  suggested_starting_cash: string;
 }
 
 /** PUT /api/tracker/transactions/recategorize response. */

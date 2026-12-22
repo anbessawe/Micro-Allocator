@@ -2569,3 +2569,44 @@ def test_history_average_anchors_at_the_latest_transaction(
     assert Decimal(empty.json()["points"][0]["projected_income"]) == Decimal(
         "0.00"
     )
+
+
+def test_alerts_suggest_adopting_the_recorded_cash(client: TestClient) -> None:
+    """Slice A: recorded account balances + the 0.00 starting-cash default
+    produce one info alert suggesting the adoption (the feed never writes)."""
+    _login(client)
+    account = client.post(
+        "/api/accounts",
+        json={
+            "institution": "Navy Federal",
+            "kind": "checking",
+            "account_number": "7077096985",
+            "label": "EveryDay Checking",
+        },
+    )
+    assert account.status_code == 201, account.text
+    client.put(
+        f"/api/accounts/{account.json()['id']}", json={"balance": "4200.00"}
+    )
+
+    response = client.get(ALERTS_URL)
+    assert response.status_code == 200, response.text
+    alerts = response.json()["alerts"]
+    cash_alerts = [item for item in alerts if item["key"] == "cash:starting"]
+    assert len(cash_alerts) == 1
+    assert "4,200.00" in cash_alerts[0]["message"]
+    assert cash_alerts[0]["severity"] == "info"
+
+    # Adopting the suggested starting cash clears the alert.
+    saved = client.put(
+        "/api/overall/settings",
+        json={
+            "forecast_months": 12,
+            "savings_target_percent": "20.00",
+            "starting_cash": "4200.00",
+            "sweep_surplus": False,
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    after = client.get(ALERTS_URL).json()["alerts"]
+    assert all(item["key"] != "cash:starting" for item in after)

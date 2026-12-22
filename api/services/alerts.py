@@ -206,6 +206,38 @@ def _ocr_alerts(db: Session) -> List[Dict[str, Any]]:
     return alerts
 
 
+def _cash_alerts(db: Session) -> List[Dict[str, Any]]:
+    """Slice A: the true-cash warning — the recorded balances are low.
+
+    The Overall settings' ``starting_cash`` defaults to 0.00, so the dip
+    alerts project phantom negative months. When the Banking accounts carry
+    recorded balances (statement imports or manual entries) but the
+    settings still hold the default, ONE informational alert suggests
+    adopting the cash total as the starting cash — the user decides, the
+    feed never writes settings itself.
+    """
+    from api.services import accounts as accounts_service
+
+    cash = accounts_service.cash_position(db)
+    if cash.total <= Decimal("0"):
+        return []
+    overall_settings = sections_service.get_section_settings(db, "overall")
+    if parse_decimal(overall_settings.starting_cash, field="starting_cash") > Decimal("0"):
+        return []
+    return [
+        {
+            "key": "cash:starting",
+            "severity": "info",
+            "message": (
+                f"Your accounts hold ${cash.total:,.2f} but the Overall "
+                "starting cash is still 0.00 — set it to the cash total so "
+                "the cash-flow calendar and dip alerts start from real money."
+            ),
+            "due_date": None,
+        }
+    ]
+
+
 _SEVERITY_ORDER = {"critical": 0, "warning": 1, "info": 2}
 
 
@@ -228,6 +260,7 @@ def alerts(
         lambda: _dip_alerts(db),
         lambda: _drift_alerts(db, runtime_cfg),
         lambda: _ocr_alerts(db),
+        lambda: _cash_alerts(db),
     ):
         try:
             collected.append(source())

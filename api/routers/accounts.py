@@ -19,6 +19,7 @@ from api.schemas import (
     AccountUpdate,
     AccountsResponse,
     BankingForecastResponse,
+    CashPositionResponse,
     DebtSummaryResponse,
     ReconciliationResponse,
     TransferRow,
@@ -180,6 +181,16 @@ def get_reconciliation(
 ) -> ReconciliationResponse:
     """Deposit/transfer/loan reconciliation summary (S3 / §5.4/R4)."""
     return reconciliation_service.reconciliation_report(db)
+
+
+@router.get("/cash", response_model=CashPositionResponse)
+def cash_position(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> CashPositionResponse:
+    """The true cash view: asset-account balances + the suggested starting
+    cash (Slice A / §12.7l). Balances come from statement imports or the
+    manual ``PUT /api/accounts/{id}`` balance field."""
+    return accounts_service.cash_position(db)
 
 
 @router.get("/forecast", response_model=BankingForecastResponse)

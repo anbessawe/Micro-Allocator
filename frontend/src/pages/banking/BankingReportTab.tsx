@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { DebtSummaryCard } from "@/components/banking/DebtSummaryCard";
+import { CashPositionCard } from "@/components/banking/CashPositionCard";
 import { api } from "@/lib/api";
 import {
   accountDisplayName,
@@ -532,6 +533,8 @@ export function BankingReportTab() {
               hint="Transactions linked to an account"
             />
           </div>
+
+          <CashPositionCard />
 
           <TransfersCard />
 

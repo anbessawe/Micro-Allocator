@@ -4,6 +4,7 @@ import { toast } from "sonner";
 
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { BindBatchesCard } from "@/components/banking/BindBatchesCard";
+import { BalanceEditDialog } from "@/components/banking/BalanceEditDialog";
 import { Field } from "@/components/forms/Field";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -126,6 +127,9 @@ export function BankingSettingsTab() {
       setBusyId(null);
     }
   }
+
+  /** Slice A (§12.7l): the account whose balance dialog is open. */
+  const [balanceAccount, setBalanceAccount] = useState<Account | null>(null);
 
   const data = accounts.data;
 
@@ -334,6 +338,19 @@ export function BankingSettingsTab() {
               <Badge variant={account.is_asset ? "secondary" : "outline"}>
                 {account.is_asset ? "Asset" : "Liability"}
               </Badge>
+              {account.is_asset && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setBalanceAccount(account)}
+                  aria-label={`Record balance for ${accountDisplayName(account)}`}
+                >
+                  {account.balance === null
+                    ? "Record balance"
+                    : `Balance ${account.balance}`}
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="ghost"
@@ -348,6 +365,18 @@ export function BankingSettingsTab() {
           ))}
         </CardContent>
       </Card>
+
+      {balanceAccount !== null && (
+        <BalanceEditDialog
+          account={balanceAccount}
+          onCancel={() => setBalanceAccount(null)}
+          onSaved={() => {
+            setBalanceAccount(null);
+            toast.success("Balance recorded");
+            accounts.reload();
+          }}
+        />
+      )}
     </div>
   );
 }

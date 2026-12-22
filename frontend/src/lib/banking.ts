@@ -1,4 +1,4 @@
-import type { BankingForecastCurve, DebtSummaryResponse } from "@/types";
+import type { BankingForecastCurve, CashPositionRow, DebtSummaryResponse } from "@/types";
 
 /**
  * S5 banking-forecast helpers (architecturalnotes.md §5.5, D6/D13). Pure
@@ -107,4 +107,26 @@ export function debtSummaryCopy(summary: DebtSummaryResponse): string {
 export function loanLabel(lender: string, loanNumber: string): string {
   const parts = [lender.trim(), loanNumber.trim()].filter((part) => part !== "");
   return parts.length > 0 ? parts.join(" ") : "Mortgage";
+}
+/**
+ * Slice A (§12.7l) balance helpers — pure functions for the cash view.
+ *
+ * ``balanceAsOfCopy`` turns a stored ``(balance, balance_as_of)`` pair into
+ * the per-account caption; ``recordedBalanceCount`` counts the rows that
+ * actually carry a balance. Money stays a decimal string end to end.
+ */
+
+/** The caption for one account's stored balance, or "" when unrecorded. */
+export function balanceAsOfCopy(
+  balance: string | null,
+  balanceAsOf: string | null,
+): string {
+  if (balance === null) return "";
+  if (balanceAsOf === null) return `Balance ${balance} · no date recorded`;
+  return `Balance ${balance} · as of ${balanceAsOf}`;
+}
+
+/** How many cash-position rows carry a recorded balance. */
+export function recordedBalanceCount(rows: CashPositionRow[]): number {
+  return rows.filter((row) => row.balance !== null).length;
 }

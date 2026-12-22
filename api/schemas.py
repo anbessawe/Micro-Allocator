@@ -2414,6 +2414,18 @@ class AccountUpdate(BaseModel):
     lender: Optional[str] = Field(default=None, max_length=120)
     loan_number: Optional[str] = Field(default=None, max_length=60)
     notes: Optional[str] = Field(default=None, max_length=2000)
+    #: Slice A (§12.7l): manual balance entry. ``balance`` is the Decimal
+    #: string; ``balance_as_of`` (ISO date) defaults to today when omitted
+    #: with a balance. A null ``balance`` clears the stored balance.
+    balance: Optional[Decimal] = None
+    balance_as_of: Optional[date] = None
+
+    @field_validator("balance", mode="before")
+    @classmethod
+    def _validate_balance(cls, value: object) -> Optional[Decimal]:
+        if value is None:
+            return None
+        return _strict_decimal(value, "balance")
 
     @field_validator(
         "institution", "account_number", "label", "lender", "loan_number", "notes"
@@ -2441,6 +2453,11 @@ class AccountResponse(BaseModel):
     lender: str
     loan_number: str
     notes: str
+    #: Slice A (§12.7l): the account's latest known balance (Decimal TEXT),
+    #: null until a statement import or a manual entry records one.
+    balance: Optional[Decimal] = None
+    #: The ``YYYY-MM-DD`` date the stored balance belongs to.
+    balance_as_of: Optional[date] = None
     #: Transactions bound to this account (attached by the router).
     transaction_count: int = 0
     created_at: datetime
@@ -2449,6 +2466,33 @@ class AccountResponse(BaseModel):
 
 class AccountsResponse(BaseModel):
     accounts: List[AccountResponse]
+
+
+class CashPositionRow(BaseModel):
+    """One asset account's stored balance in the cash-position summary."""
+
+    account_id: int
+    label: str
+    institution: str
+    kind: str
+    #: The stored balance (null when no statement or manual entry exists).
+    balance: Optional[Decimal] = None
+    #: The ``YYYY-MM-DD`` date the balance belongs to (null with it).
+    balance_as_of: Optional[date] = None
+
+
+class CashPositionResponse(BaseModel):
+    """Slice A (§12.7l): the true cash view — what's actually in the bank.
+
+    ``rows`` lists every asset account (balance null until recorded);
+    ``total`` sums the recorded balances only. ``suggested_starting_cash``
+    is the total the Overall settings can adopt so the cash-flow calendar
+    and the dip alerts start from real money.
+    """
+
+    rows: List[CashPositionRow]
+    total: Decimal
+    suggested_starting_cash: Decimal
 
 
 class AccountMatch(BaseModel):

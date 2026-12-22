@@ -1741,3 +1741,239 @@ def test_transfer_delete_unlinks_its_legs(client: TestClient) -> None:
     again = client.request("DELETE", f"/api/accounts/transfers/{transfer_id}")
     assert again.status_code == 404
     assert again.json()["detail"] == "Transfer not found"
+
+
+# ---------------------------------------------------------------------------
+# Slice A (§12.7l) — account balances + the cash view
+# ---------------------------------------------------------------------------
+
+
+def test_cash_position_requires_auth(client: TestClient) -> None:
+    assert client.get("/api/accounts/cash").status_code == 401
+
+
+def test_cash_position_empty_with_no_balances(client: TestClient) -> None:
+    """Every asset account appears with a null balance; the total is 0.00
+    and the suggested starting cash is 0.00 until something is recorded."""
+    _login(client)
+    _create_account(client)
+    data = client.get("/api/accounts/cash").json()
+    assert len(data["rows"]) == 1
+    assert data["rows"][0]["balance"] is None
+    assert data["rows"][0]["balance_as_of"] is None
+    assert data["total"] == "0.00"
+    assert data["suggested_starting_cash"] == "0.00"
+
+
+def test_manual_balance_update_and_cash_total(client: TestClient) -> None:
+    """PUT /accounts/{id} with a balance stores it (Decimal TEXT, cents);
+    the cash view sums the asset accounts and suggests the starting cash."""
+    _login(client)
+    checking = _create_account(client)
+    savings = _create_account(
+        client,
+        institution="Navy Federal",
+        kind="savings",
+        account_number="3097190072",
+        label="Membership Savings",
+    )
+
+    updated = client.put(
+        f"/api/accounts/{checking['id']}",
+        json={"balance": "1234.56", "balance_as_of": "2026-12-01"},
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["balance"] == "1234.56"
+    assert updated.json()["balance_as_of"] == "2026-12-01"
+
+    # A bare balance defaults the date to today.
+    bare = client.put(f"/api/accounts/{savings['id']}", json={"balance": "500.00"})
+    assert bare.status_code == 200, bare.text
+    assert bare.json()["balance_as_of"] is not None
+
+    data = client.get("/api/accounts/cash").json()
+    assert data["total"] == "1734.56"
+    assert data["suggested_starting_cash"] == "1734.56"
+    by_label = {row["label"]: row for row in data["rows"]}
+    assert by_label["BOA Checking"]["balance"] == "1234.56"
+    assert by_label["Membership Savings"]["balance"] == "500.00"
+
+    # An explicit null balance clears the pair.
+    cleared = client.put(f"/api/accounts/{savings['id']}", json={"balance": None})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["balance"] is None
+    assert cleared.json()["balance_as_of"] is None
+    after = client.get("/api/accounts/cash").json()
+    assert after["total"] == "1234.56"
+
+
+def test_cash_position_omits_non_asset_accounts(client: TestClient) -> None:
+    """A credit card (not an asset) is excluded from the cash side."""
+    _login(client)
+    card = _create_account(
+        client,
+        institution="Capital One",
+        kind="credit_card",
+        account_number="4400 6600 2720 2802",
+        label="CapOne Card",
+        is_asset=False,
+    )
+    client.put(f"/api/accounts/{card['id']}", json={"balance": "-900.00"})
+    data = client.get("/api/accounts/cash").json()
+    assert data["rows"] == []
+    assert data["total"] == "0.00"
+
+
+def test_balance_requires_a_decimal_string(client: TestClient) -> None:
+    """A JSON float balance is rejected — money never arrives as a float."""
+    _login(client)
+    account = _create_account(client)
+    response = client.put(f"/api/accounts/{account['id']}", json={"balance": 12.5})
+    assert response.status_code == 422, response.text
+
+
+def test_bank_commit_stores_the_statement_ending_balance(
+    client: TestClient, monkeypatch
+) -> None:
+    """Slice A: a bank-statement commit stores its last running balance on
+    the bound account (the cash view then sees real money)."""
+    from ai import extract as ai_extract
+
+    account = _login_and_seed(client)
+    bank = BankStatementFields(
+        account="BOA Checking 3340 2895 5110",
+        rows=[
+            BankRow(
+                date="2026-01-15",
+                description="ACME PAYROLL",
+                amount="2500.00",
+                running_balance="3500.00",
+            ),
+            BankRow(
+                date="2026-01-16",
+                description="COFFEE SHOP",
+                amount="-4.50",
+                running_balance="3495.50",
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    commit = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "boa.txt",
+            "content_type": "text/plain",
+            "text": "Bank statement",
+            "kind": "bank_statement",
+            "account_ids": [account["id"]],
+        },
+    )
+    assert commit.status_code == 201, commit.text
+
+    from api.models import Account
+
+    with SessionLocal() as db:
+        row = db.get(Account, account["id"])
+        assert row is not None
+        assert row.balance is not None
+        assert str(row.balance) == "3495.50"
+        assert row.balance_as_of is not None
+        assert row.balance_as_of.isoformat() == "2026-01-16"
+
+    cash = client.get("/api/accounts/cash").json()
+    assert cash["total"] == "3495.50"
+    assert cash["suggested_starting_cash"] == "3495.50"
+
+
+def test_bank_commit_balance_never_regresses(client: TestClient, monkeypatch) -> None:
+    """Re-committing an OLDER statement never overwrites a newer balance."""
+    from ai import extract as ai_extract
+
+    account = _login_and_seed(client)
+
+    def _commit(rows, filename):
+        bank = BankStatementFields(account="checking", rows=rows)
+        monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+        commit = client.post(
+            "/api/documents/commit",
+            json={
+                "filename": filename,
+                "content_type": "text/plain",
+                "text": "Bank statement",
+                "kind": "bank_statement",
+                "account_ids": [account["id"]],
+            },
+        )
+        assert commit.status_code == 201, commit.text
+
+    from api.models import Account
+
+    _commit(
+        [
+            BankRow(
+                date="2026-02-15",
+                description="NEWER",
+                amount="100.00",
+                running_balance="900.00",
+            )
+        ],
+        "newer.txt",
+    )
+    with SessionLocal() as db:
+        row = db.get(Account, account["id"])
+        assert row is not None and row.balance is not None
+        assert str(row.balance) == "900.00"
+
+    # An older statement (Jan) must NOT regress the February balance.
+    _commit(
+        [
+            BankRow(
+                date="2026-01-15",
+                description="OLDER",
+                amount="100.00",
+                running_balance="300.00",
+            )
+        ],
+        "older.txt",
+    )
+    with SessionLocal() as db:
+        row = db.get(Account, account["id"])
+        assert row is not None and row.balance is not None
+        assert str(row.balance) == "900.00"
+        assert row.balance_as_of is not None
+        assert row.balance_as_of.isoformat() == "2026-02-15"
+
+
+def test_bank_commit_without_balance_rows_leaves_the_account_null(
+    client: TestClient, monkeypatch
+) -> None:
+    """A statement whose rows carry no running_balance stores nothing."""
+    from ai import extract as ai_extract
+
+    account = _login_and_seed(client)
+    bank = BankStatementFields(
+        account="checking",
+        rows=[
+            BankRow(date="2026-01-15", description="ACME PAYROLL", amount="2500.00")
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    commit = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "nobalance.txt",
+            "content_type": "text/plain",
+            "text": "Bank statement",
+            "kind": "bank_statement",
+            "account_ids": [account["id"]],
+        },
+    )
+    assert commit.status_code == 201, commit.text
+
+    from api.models import Account
+
+    with SessionLocal() as db:
+        row = db.get(Account, account["id"])
+        assert row is not None
+        assert row.balance is None
+        assert row.balance_as_of is None

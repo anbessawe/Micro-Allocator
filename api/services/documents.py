@@ -20,7 +20,7 @@ import os
 import re
 import subprocess
 import tempfile
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
@@ -1629,6 +1629,74 @@ def _commit_bank_group(
     )
 
 
+def _statement_balance(row: BankRow) -> Optional[Decimal]:
+    """Parse one statement row's ``running_balance`` (slice A), or None.
+
+    The statement's running-balance column is the only balance signal a
+    bank statement carries; a blank or unparseable cell simply means this
+    row contributes no balance (the caller keeps the last good one).
+    """
+    raw = (row.running_balance or "").strip()
+    if not raw:
+        return None
+    try:
+        return money(parse_decimal(raw, field="running_balance"), field="running_balance")
+    except (ValueError, TypeError):
+        return None
+
+
+def _latest_statement_balance(group: List[Tuple[int, BankRow]]) -> Optional[Decimal]:
+    """The last non-blank ``running_balance`` in an account's row group.
+
+    Statement rows are chronological, so the LAST parsed running balance is
+    the statement's ending balance for that account — the balance the commit
+    stores on the bound account. Returns None when no row carries one.
+    """
+    latest: Optional[Decimal] = None
+    for _index, row in group:
+        parsed = _statement_balance(row)
+        if parsed is not None:
+            latest = parsed
+    return latest
+
+
+def _statement_as_of_date(group: List[Tuple[int, BankRow]]) -> date:
+    """The balance's as-of date: the last parseable row date, else today."""
+    for _index, row in reversed(group):
+        raw = (row.date or "").strip()
+        if not raw:
+            continue
+        try:
+            return date.fromisoformat(raw)
+        except ValueError:
+            continue
+    return date.today()
+
+
+def _store_account_balance(
+    db: Session,
+    account_id: int,
+    balance: Decimal,
+    as_of: date,
+) -> None:
+    """Persist one statement-derived balance onto its bound account (A).
+
+    Only moves the stored balance FORWARD: a re-commit of an older statement
+    (or a newer one whose date is older) never overwrites a more recent
+    balance. ``balance_as_of`` comes from the statement's last row date when
+    the rows carry parseable dates, else today.
+    """
+    account = db.get(Account, account_id)
+    if account is None:
+        return
+    if account.balance is not None and account.balance_as_of is not None:
+        if account.balance_as_of > as_of:
+            return
+    account.balance = money(balance, field="balance")
+    account.balance_as_of = as_of
+    account.updated_at = datetime.now(timezone.utc)
+
+
 def _commit_bank(
     db: Session,
     fields: BankStatementFields,
@@ -1701,6 +1769,15 @@ def _commit_bank(
         _commit_bank_group(
             db, account, account_id, commit_rows, filename, accumulator
         )
+        # Slice A (§12.7l): store the statement's ending balance on the
+        # bound account. The last row's running balance IS the statement's
+        # ending balance; a fully-duplicate group (zero committed rows)
+        # still carries the balance signal, so the store runs regardless.
+        if account_id is not None:
+            balance = _latest_statement_balance(group)
+            if balance is not None:
+                as_of = _statement_as_of_date(group)
+                _store_account_balance(db, account_id, balance, as_of)
         if account_id is not None:
             account_row = db.get(Account, account_id)
             if account_row is not None:

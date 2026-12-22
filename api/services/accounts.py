@@ -10,7 +10,7 @@ money math is ``Decimal`` with ROUND_HALF_UP to cents; floats never enter.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -24,6 +24,8 @@ from api.schemas import (
     AccountActivityResponse,
     AccountCreate,
     AccountUpdate,
+    CashPositionResponse,
+    CashPositionRow,
     TransferRow,
     TransferUpdate,
     TransfersResponse,
@@ -188,6 +190,19 @@ def update_account(
             setattr(account, name, _collapse(str(value)))
         else:
             setattr(account, name, value)
+    # Slice A (§12.7l): the manual balance override. ``exclude_unset``
+    # means an explicit ``"balance": null`` clears the pair while an
+    # absent key leaves it untouched — ``value is None`` above skipped
+    # both, so this branch runs only for a key that was actually sent.
+    if "balance" in fields:
+        if fields["balance"] is None:
+            account.balance = None
+            account.balance_as_of = None
+        else:
+            account.balance = money(
+                parse_decimal(fields["balance"], field="balance"), field="balance"
+            )
+            account.balance_as_of = payload.balance_as_of or date.today()
     institution = account.institution
     number = account.account_number
     for existing in _list_accounts(db):
@@ -256,6 +271,45 @@ def bind_transactions(
         transaction.account_id = account_id
     db.commit()
     return len(transactions)
+
+
+def cash_position(db: Session) -> CashPositionResponse:
+    """The true cash view: every asset account's stored balance (A).
+
+    Deterministic and Decimal-only. Rows cover every ``is_asset`` account
+    (a null ``balance`` means no statement or manual entry has recorded
+    one yet); ``total`` sums the recorded balances; ``suggested_starting_cash``
+    is the same total so the Overall settings can adopt real money instead
+    of the 0.00 default (which made the dip alerts project phantom
+    negative months). Non-asset accounts (credit cards excluded from the
+    cash side) are omitted.
+    """
+    rows: List[CashPositionRow] = []
+    total = ZERO
+    for account in _list_accounts(db):
+        if not account.is_asset:
+            continue
+        balance: Optional[Decimal] = None
+        if account.balance is not None:
+            balance = money(
+                parse_decimal(account.balance, field="balance"), field="balance"
+            )
+            total += balance
+        rows.append(
+            CashPositionRow(
+                account_id=account.id,
+                label=account.label,
+                institution=account.institution,
+                kind=account.kind,
+                balance=balance,
+                balance_as_of=account.balance_as_of,
+            )
+        )
+    return CashPositionResponse(
+        rows=rows,
+        total=money(total, field="total"),
+        suggested_starting_cash=money(total, field="suggested_starting_cash"),
+    )
 
 
 def _month_label(moment: datetime) -> str:
