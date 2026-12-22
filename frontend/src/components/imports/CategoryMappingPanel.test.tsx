@@ -44,6 +44,7 @@ function preview(rows: ImportPreviewRow[]): ImportPreview {
         !item.duplicate &&
         item.category_source === "new",
     ).length,
+    account_match: null,
   };
 }
 

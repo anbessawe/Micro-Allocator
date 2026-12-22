@@ -828,6 +828,10 @@ export interface ImportPreview {
   invalid_rows: number;
   /** Clean (non-error, non-duplicate) rows proposing a NEW bank category. */
   new_category_rows: number;
+  /** The existing account the preview's label matches (D11 rule), or
+   *  null when the label matches nothing — the review UI then offers
+   *  select-existing or create-new instead of an unbound commit. */
+  account_match: Account | null;
 }
 
 export interface ImportCommitRow {

@@ -471,6 +471,13 @@ class ImportPreviewResponse(BaseModel):
     #: Clean (non-error, non-duplicate) rows whose category is a *proposed
     #: new* one; these need a create-or-map decision before committing.
     new_category_rows: int = 0
+    #: S1 (CSV analogue of the statement path's account_matches): the
+    #: existing accounts row the preview's account label matches by the
+    #: deterministic D11 rule (normalized account number when the label
+    #: carries 4+ digits, else institution+label). ``None`` when the label
+    #: matches nothing — the review UI then offers select-existing or
+    #: create-new instead of silently committing unbound.
+    account_match: Optional[AccountResponse] = None
 
 
 class ImportCommitRow(BaseModel):

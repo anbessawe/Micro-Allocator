@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CsvImportItem } from "@/components/imports/CsvImportItem";
 import { api } from "@/lib/api";
 import type { CsvQueueItem } from "@/lib/importQueue";
-import type { Category, ImportPreview, ImportPreviewRow } from "@/types";
+import type { Account, Category, ImportPreview, ImportPreviewRow } from "@/types";
 
 vi.mock("@/lib/api", () => ({
   api: {
@@ -88,6 +88,7 @@ function preview(
         !item.duplicate &&
         item.category_source === "new",
     ).length,
+    account_match: null,
   };
 }
 
@@ -455,6 +456,107 @@ describe("CsvImportItem — empty rows", () => {
     renderItem(csvItem({ status: "review", preview: preview([]) }));
     expect(
       await screen.findByText("No rows parsed from this file."),
+    ).toBeInTheDocument();
+  });
+});
+
+const ACCOUNT: Account = {
+  id: 7,
+  institution: "Capital One",
+  kind: "credit_card",
+  account_number: "6132",
+  label: "Capital One Card 6132",
+  is_asset: false,
+  interest_rate_percent: null,
+  lender: "",
+  loan_number: "",
+  notes: "",
+  transaction_count: 0,
+  created_at: "2026-12-22T00:00:00Z",
+  updated_at: "2026-12-22T00:00:00Z",
+};
+
+describe("CsvImportItem — account match suggestion", () => {
+  function renderItemWithMatch(match: Account | null, extra: Partial<CsvQueueItem> = {}) {
+    const handlers: ItemHandlers = {
+      onAccountChange: vi.fn(),
+      onAccountSelectionChange: vi.fn(),
+      onPreview: vi.fn(),
+      onOverride: vi.fn(),
+      onCategoryCreated: vi.fn(),
+      onCommit: vi.fn(),
+      onRemove: vi.fn(),
+      onRetry: vi.fn(),
+    };
+    render(
+      <CsvImportItem
+        item={csvItem({
+          status: "review",
+          preview: { ...preview([row()]), account_match: match },
+          ...extra,
+        })}
+        categories={CATEGORIES}
+        accounts={[ACCOUNT]}
+        {...handlers}
+      />,
+    );
+    return handlers;
+  }
+
+  it("pre-selects the matched account in the bind Select", () => {
+    renderItemWithMatch(ACCOUNT);
+    const trigger = screen.getByRole("combobox", {
+      name: "Bind the committed rows to a Banking account",
+    });
+    expect(trigger.textContent).toContain("Capital One Card 6132");
+  });
+
+  it("shows the matched-account hint on the bind field", () => {
+    renderItemWithMatch(ACCOUNT);
+    expect(
+      screen.getByText(/Matches the existing account/),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the missing-account alert when nothing matches", () => {
+    renderItemWithMatch(null);
+    expect(screen.getByText("Account missing")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Create a new account" }),
+    ).toBeInTheDocument();
+  });
+
+  it("the create-account form posts the account and pre-selects it", async () => {
+    const post = vi.mocked(api.post);
+    post.mockResolvedValue(ACCOUNT as never);
+    renderItemWithMatch(null);
+    fireEvent.click(screen.getByRole("button", { name: "Create a new account" }));
+    fireEvent.change(screen.getByLabelText("Institution"), {
+      target: { value: "Capital One" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        "/api/accounts",
+        expect.objectContaining({
+          institution: "Capital One",
+          label: "capital-one-2026",
+          account_number: "capital-one-2026",
+        }),
+      ),
+    );
+  });
+
+  it("the create-account button opens the form and Cancel closes it", () => {
+    renderItemWithMatch(null);
+    fireEvent.click(screen.getByRole("button", { name: "Create a new account" }));
+    expect(screen.getByLabelText("Institution")).toBeInTheDocument();
+    // The label defaults to the CSV's account label.
+    expect(screen.getByLabelText("Label")).toHaveValue("capital-one-2026");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByLabelText("Institution")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Create a new account" }),
     ).toBeInTheDocument();
   });
 });

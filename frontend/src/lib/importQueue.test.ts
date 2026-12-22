@@ -91,6 +91,7 @@ function csvPreview(
         !row.duplicate &&
         row.category_source === "new",
     ).length,
+    account_match: null,
   };
 }
 

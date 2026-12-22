@@ -92,6 +92,7 @@ deterministic side never calls it.
 | `AccountCreate` / `AccountUpdate` / `AccountResponse` | 2240/2265/2311 | accounts backbone; `ACCOUNT_KINDS` at 2229 |
 | `AccountMatch` / `AccountBindRequest` / `AccountBindResult` | 2336/2349/2358 | import-path account resolution + bind |
 | `DocumentPreview` (`.account_labels`, `.account_matches`) | 2020 | bank-statement binding preview |
+| `ImportPreviewResponse` (`.account_match`) | 470+ | CSV-path account suggestion (D11 digits-first, institution/label, then `_KIND_LABELS` type-style); `None` = missing-account flow |
 | `DocumentCommitRequest` (`.account_ids`) / `DocumentCommitResult` (`.bound_accounts`) | 2044/2081 | commit contract: ids align with `_bank_account_groups` order; `bound_accounts` feeds the confirmation panel |
 | `MortgageSuggestionResponse` | 2142 | shape == `RecurringEntryCreate`; POST straight to `/api/tracker/recurring` |
 | `RecurringEntryCreate` | 625 | schedule create payload |
@@ -115,7 +116,7 @@ deterministic side never calls it.
 | `lib/format.ts` | `safeErrorMessage`, `formatDateTime`, money formatters |
 | `lib/` (others) | `banking.ts`, `budget.ts`, `cashflow.ts`, `incomes.ts`, `mortgage.ts`, `recurring.ts`, `scenarios.ts`, `tax.ts`, `alerts.ts`, `baselines.ts`, `deflate.ts` — each with a co-located `.test.ts` |
 | `components/ui/` | shadcn-style primitives (Button, Card, Select, Alert, Input, Label, Badge…). **No Dialog/Modal primitive exists** — popups are inline panels or sonner toasts |
-| `components/imports/` | `ImportsInbox.tsx` (queue owner, ~1030 lines) + `DocumentImportItem.tsx` (incl. `CommitConfirmation` panel), `CsvImportItem.tsx` (+ tests) |
+| `components/imports/` | `ImportsInbox.tsx` (queue owner, ~1030 lines) + `DocumentImportItem.tsx` (incl. `CommitConfirmation` panel), `CsvImportItem.tsx` (+ tests) — the CSV item pre-selects `preview.account_match` and shows the missing-account create/select flow |
 | `components/banking/`, `mortgage/`, `incomes/`, `recurring/`, `section/`, `scenarios/`, `alerts/`, `charts/`, `grid/`, `forms/`, `layout/`, `common/` | Per-section cards; `MortgageSummaryCard.tsx` shows the schedule-seed POST pattern (74–92); `banking/BindBatchesCard.tsx` (bind-batch card, `BankingSettingsTab`); `common/PeriodPicker.tsx` (`PeriodRange`, `thisMonthRange`, `rangeQuery` — the report-tabs period control) |
 | `pages/` | `BankingPage.tsx`, `ImportsPage.tsx`, `IncomesPage.tsx` + per-page tab dirs |
 
@@ -133,9 +134,9 @@ deterministic side never calls it.
 
 | Suite | Command | Baseline |
 |---|---|---|
-| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **346 green** (at `278a5bb`) |
+| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **349 green** (account-suggestion slice, unpushed) |
 | Backend (venv alt) | `PY=…/ma-venv/bin/python; $PY -m pytest` | same |
-| Frontend | `cd frontend && npm run test` (vitest) | **431 green** |
+| Frontend | `cd frontend && npm run test` (vitest) | **436 green** |
 | Frontend build/typecheck | `cd frontend && npm run build` + `npx tsc --noEmit` | must pass |
 | Golden fixtures | `tests/test_golden_fixtures.py` — pins the full prod-shaped statement commits incl. `account_ids` alignment/dup/short-list degradation |
 
@@ -174,9 +175,9 @@ co-located `*.test.ts(x)` next to sources.
 
 ## 8. Current state / open threads (as of this commit)
 
-- **Shipped:** S1–S5 + pair_legs fix + mortgage-sniff + docs + import auto-create slice (`fa93f6f`) + password slice (`87400af`) + runner fix (`4622070`) + bind-batch card (`fb24c25`) + PeriodPicker (`278a5bb`). CI green (346 backend / 430 frontend). Prod runs `278a5bb` with a **wiped DB** (fresh import pending — Banking settings first).
+- **Shipped:** S1–S5 + pair_legs fix + mortgage-sniff + docs + import auto-create slice (`fa93f6f`) + password slice (`87400af`) + runner fix (`4622070`) + bind-batch card (`fb24c25`) + PeriodPicker (`278a5bb`) + **account-suggestion slice** (PDF digitless-label upgrade + CSV `account_match` pre-selection/missing-account flow — unpushed; note.md §12.7b). CI green (349 backend / 436 frontend). Prod runs `278a5bb` with a **wiped DB** (fresh import pending — the user drives the inbox UI; Banking settings first).
 - **Queued (user's order):** 1. mortgage schedule-seed offer at commit; 2. incomes/forecast latest-tx anchoring fix; 3. router `ValueError→400` boilerplate collapse (58 blocks across 8 routers).
-- **Blocked on user:** S6 (W-2 template + investment statements, D7/D12).
+- **Blocked on user:** S6 (W-2 template + investment statements, D7/D12); the re-import walkthrough (reports correlation analysis) waits on the user's inbox re-import.
 
 ---
 

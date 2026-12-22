@@ -32,6 +32,7 @@ from api.models import (
 )
 from api.schemas import (
     MAX_IMPORT_ROWS,
+    AccountResponse,
     ImportCommitRequest,
     ImportCommitResult,
     ImportCommitRow,
@@ -873,7 +874,89 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
         duplicate_rows=duplicate_count,
         invalid_rows=invalid_count,
         new_category_rows=new_category_count,
+        account_match=_match_preview_account(db, payload.account),
     )
+
+
+#: The label forms that mean "an account of this kind" — the generic
+#: export labels a user types when the file carries no account identity
+#: (``Credit Card``, ``Debit``, ``Mortgage`` …). Matched against an
+#: account's ``kind`` (first match wins; unnumbered accounts first so the
+#: generic label never binds to a specific numbered card).
+_KIND_LABELS: Dict[str, str] = {
+    "credit card": "credit_card",
+    "credit": "credit_card",
+    "debit": "checking",
+    "checking": "checking",
+    "savings": "savings",
+    "mortgage": "mortgage",
+    "investment": "investment",
+    "employer": "employer",
+}
+
+
+def _match_preview_account(
+    db: Session, account_label: str
+) -> Optional[AccountResponse]:
+    """The existing account the CSV's label matches (S1 CSV analogue).
+
+    Deterministic and fail-safe:
+    1. A label carrying a 4+ digit run matches by normalized account number
+       (D11), the strongest signal.
+    2. Otherwise a label whose normalized form equals an account's
+       ``institution`` or ``label`` matches that account.
+    3. Otherwise a type-style label (``credit card`` / ``debit`` /
+       ``mortgage`` …) matches the first account of that kind — unnumbered
+       accounts first, then the list's own order.
+    4. Failing that, institution+label matching where the account's own
+       number is empty (a blank never collides with a numbered account).
+
+    ``None`` when nothing matches (the review UI offers select-existing or
+    create-new).
+    """
+    from api.services import accounts as accounts_service
+
+    label = account_label.strip()
+    if not label:
+        return None
+    accounts = accounts_service.list_accounts(db)
+    digits = accounts_service.normalize_account_number(label)
+    if len(digits) >= 4:
+        for account in accounts:
+            if (
+                accounts_service.normalize_account_number(
+                    account.account_number
+                )
+                == digits
+            ):
+                return AccountResponse.model_validate(account)
+        # A numbered label that matches nothing falls through to the
+        # institution/label match below rather than stopping at None.
+    normalized_label = _collapse_label(label).lower()
+    for account in accounts:
+        if normalized_label in (
+            _collapse_label(account.institution).lower(),
+            _collapse_label(account.label).lower(),
+        ):
+            return AccountResponse.model_validate(account)
+    kind = _KIND_LABELS.get(normalized_label)
+    if kind is not None:
+        ranked = sorted(
+            (account for account in accounts if account.kind == kind),
+            key=lambda account: (
+                accounts_service.normalize_account_number(account.account_number)
+                != ""
+            ),
+        )
+        if ranked:
+            return AccountResponse.model_validate(ranked[0])
+    match = accounts_service.find_account(db, label, "")
+    return AccountResponse.model_validate(match) if match is not None else None
+
+
+def _collapse_label(value: str) -> str:
+    """Collapse internal whitespace runs to single spaces and strip ends."""
+    return " ".join(value.strip().split())
 
 
 def commit_import(

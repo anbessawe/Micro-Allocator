@@ -230,6 +230,28 @@ def suggest_account_label(filename: str, text: str) -> str:
     return _collapse(_filename_stem(filename))
 
 
+def _prefer_numbered_label(extracted: str, filename: str, text: str) -> str:
+    """Prefer the statement's account-number line over a digitless label.
+
+    The LLM sometimes returns the cardholder's name (``MICHAEL DAMTE
+    HAILE``) as the top-level account even when the statement carries an
+    ``Account number: 3340 2895 5110`` line — a digitless label can never
+    match an existing account by number (D11) and reads poorly in the
+    Banking views. When the extracted label carries NO 4+ digit run and the
+    deterministic :func:`suggest_account_label` fallback finds a label that
+    DOES (an account-number line), the numbered label wins. A digitless
+    suggestion (keyword/filename fallbacks) never replaces the extraction:
+    combined statements like ``Navy Federal Checking + Savings`` keep
+    their (intentionally digitless) labels.
+    """
+    if _ACCOUNT_NUMBER_HINT_RE.search(extracted):
+        return extracted
+    suggested = suggest_account_label(filename, text)
+    if _ACCOUNT_NUMBER_HINT_RE.search(suggested):
+        return suggested
+    return extracted
+
+
 def _parse_tesseract_tsv_confidence(tsv_path: str) -> Optional[float]:
     """Return the mean Tesseract word confidence (0-100) for one OCR'd page.
 
@@ -595,7 +617,12 @@ def bank_prompt() -> str:
         "negative = debit), running_balance (or null) and account (or null) "
         "for every transaction line. Only include real transaction lines in "
         "rows: skip balance-summary rows (Beginning Balance, Ending Balance, "
-        "Totals, Statement Period). When the statement covers more than one "
+        "Totals, Statement Period). For the top-level account prefer the "
+        "statement's OWN account-identity line — an 'Account number: …' / "
+        "'Account# …' line that carries the account or card number (e.g. "
+        "\"Account number: 3340 2895 5110\") — over the cardholder or "
+        "account-holder name; keep the digits in the label. When the "
+        "statement covers more than one "
         "account (a combined statement with a section heading per account, "
         "e.g. \"EveryDay Checking - 7077096985\" and \"Membership Savings - "
         "3097190072\"), set each row's account to the heading of the section "
@@ -1066,7 +1093,10 @@ def _build_preview(
     # §12.2: a blank extracted bank account gets the deterministic
     # fallback label (account-number line > keyword line > filename stem)
     # BEFORE the fields payload is built, so the bridge/duplicate status
-    # runs the same account the commit will. The §11.5a edited-fields
+    # runs the same account the commit will. A digitless extraction (the
+    # LLM returning the cardholder name) is upgraded to the statement's
+    # account-number line when one exists — the numbered label is what
+    # matches an existing account (D11). The §11.5a edited-fields
     # commit path never reaches this — a client-supplied account stays
     # verbatim there.
     if resolved_kind == "bank_statement" and isinstance(
@@ -1078,6 +1108,12 @@ def _build_preview(
                     "account": suggest_account_label(filename, joined),
                 }
             )
+        else:
+            upgraded = _prefer_numbered_label(
+                fields_model.account, filename, joined
+            )
+            if upgraded != fields_model.account:
+                fields_model = fields_model.model_copy(update={"account": upgraded})
         account_labels = [
             account for account, _group in _bank_account_groups(fields_model)
         ]
@@ -1763,6 +1799,28 @@ def commit_document(
         )
     else:
         fields_model, field_warnings = _extract_fields(payload.kind, joined)
+        # The re-extract path upgrades a digitless bank account to the
+        # statement's account-number line, exactly like the preview does —
+        # an edited-fields commit keeps the client's account verbatim.
+        if payload.kind == "bank_statement" and isinstance(
+            fields_model, BankStatementFields
+        ):
+            if not fields_model.account.strip():
+                fields_model = fields_model.model_copy(
+                    update={
+                        "account": suggest_account_label(
+                            payload.filename, joined
+                        ),
+                    }
+                )
+            else:
+                upgraded = _prefer_numbered_label(
+                    fields_model.account, payload.filename, joined
+                )
+                if upgraded != fields_model.account:
+                    fields_model = fields_model.model_copy(
+                        update={"account": upgraded}
+                    )
     warnings.extend(field_warnings)
 
     kind = payload.kind

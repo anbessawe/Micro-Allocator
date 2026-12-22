@@ -119,6 +119,24 @@ Notes:
   skipped using `transactions.import_hash` (account + date + amount +
   description), comparing occurrences so genuinely identical same-day rows are
   preserved.
+- **CSV account suggestion** — the CSV preview carries `account_match`: the
+  existing account the file's account label resolves to (4+ digit run →
+  normalized account number per D11; then institution/label equality; then
+  type-style labels — "credit card" / "debit" / "mortgage" → the first
+  account of that kind, unnumbered accounts ranked first). The Bind Select
+  **pre-selects the match** with a hint; when nothing matches the review shows
+  an **"Account missing"** alert offering select-existing or an inline
+  create-account form (POST `/api/accounts`; the account number defaults to
+  the typed label so future exports of the same account match by number), and
+  the account list reloads immediately.
+- **Bank-statement label preference** — a statement whose extracted label
+  carries no 4+ digit run (the LLM returning the cardholder name) is
+  upgraded to the statement's **account-number line**
+  (`Account number: 3340 2895 5110`) when the deterministic fallback finds
+  one — the numbered label is what matches an existing account. Digitless
+  combined-statement labels (`Navy Federal Checking + Savings`) survive:
+  the upgrade only replaces a digitless label when the suggestion itself
+  carries digits.
 - **Import history + undo** (Imports → History): every committed CSV/statement
   import is one `ImportBatch`
   (migration `0008_import_batches`) and can be reverted — the batch's tracker
@@ -727,7 +745,10 @@ cd frontend && npm test && npm run build
   dedupe via `transactions.import_hash`). Every commit that inserts rows
   records an `ImportBatch` (migration `0008_import_batches`) and links the
   inserted transactions via `transactions.import_batch_id`; a fully-duplicate
-  commit inserts nothing and creates no batch.
+  commit inserts nothing and creates no batch. The preview response carries
+  `account_match` — the existing account the file's account label resolves to
+  (D11 number match, then institution/label, then type-style labels);
+  `null` means the review UI's select-existing/create-new flow.
 - `GET /api/imports/batches`,
   `POST /api/imports/batches/{id}/revert` — import history (newest first)
   and one-click undo: revert deletes the batch's tracker transactions
@@ -777,6 +798,9 @@ cd frontend && npm test && npm run build
   existing account, unmatched labels start "Leave unbound". The preview
   response carries `account_labels` and per-label `account_matches`
   (normalized-number match first, then institution-with-empty-number, D11).
+  A digitless extracted label (the LLM returning the cardholder name) is
+  upgraded to the statement's account-number line when the deterministic
+  fallback carries digits — both in the preview and the re-extract commit.
   CSV commits accept an optional `account_id` on `ImportCommitRequest`.
 - `GET /api/documents`, `DELETE /api/documents/{id}` — document-upload audit
   history (newest first) and per-row delete.

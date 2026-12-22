@@ -163,6 +163,7 @@ function csvPreview(rows: ImportPreviewRow[]): ImportPreview {
         !row.duplicate &&
         row.category_source === "new",
     ).length,
+    account_match: null,
   };
 }
 

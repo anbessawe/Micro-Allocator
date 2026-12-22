@@ -571,6 +571,156 @@ def test_preview_bank_statement_offers_account_matches(
     assert matches[0] is not None
     assert matches[0]["id"] == account["id"]
 
+
+def test_digitless_statement_label_upgrades_to_account_number_line(
+    client: TestClient, monkeypatch
+) -> None:
+    """The LLM returning the cardholder name (no digits) is upgraded to the
+    statement's ``Account number:`` line so the label can match an account
+    (D11) — both in the preview and in the re-extract commit path."""
+    from ai import extract as ai_extract
+
+    account = _login_and_seed(client)
+    bank = BankStatementFields(
+        account="MICHAEL DAMTE HAILE",
+        rows=[BankRow(date="2026-01-15", description="ACME PAYROLL", amount="2500.00")],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    text = (
+        "MICHAEL DAMTE HAILE\n"
+        "Account number: 3340 2895 5110\n"
+        "December 6, 2025 to January 6, 2026\n"
+    )
+    preview = client.post(
+        "/api/documents/preview",
+        json={
+            "filename": "boa.txt",
+            "content_type": "text/plain",
+            "text": text,
+            "kind": "bank_statement",
+        },
+    )
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+    assert body["account_labels"] == ["Account number: 3340 2895 5110"]
+    matches = body["account_matches"]
+    assert matches[0] is not None
+    assert matches[0]["id"] == account["id"]
+
+    # The re-extract commit path (fields=None) upgrades the same way.
+    commit = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "boa.txt",
+            "content_type": "text/plain",
+            "text": text,
+            "kind": "bank_statement",
+        },
+    )
+    assert commit.status_code == 201, commit.text
+    assert commit.json()["bound_accounts"][0]["account"]["id"] == account["id"]
+
+
+def test_digitless_combined_label_survives_the_upgrade(
+    client: TestClient, monkeypatch
+) -> None:
+    """A digitless extraction whose deterministic fallback is ALSO digitless
+    (keyword/filename fallbacks) keeps the extraction: the combined-statement
+    label ``Navy Federal Checking + Savings`` must not be replaced."""
+    from ai import extract as ai_extract
+
+    _login_and_seed(client)
+    bank = BankStatementFields(
+        account="Navy Federal Checking + Savings",
+        rows=[
+            BankRow(
+                date="2026-01-15",
+                description="TRANSFER TO CHECKING",
+                amount="-100.00",
+                account="Membership Savings - 3097190072",
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    preview = client.post(
+        "/api/documents/preview",
+        json={
+            "filename": "navy.txt",
+            "content_type": "text/plain",
+            "text": "Navy Federal statement\nEveryDay Checking\n",
+            "kind": "bank_statement",
+        },
+    )
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+    assert body["account_labels"] == ["Membership Savings - 3097190072"]
+
+
+def test_csv_preview_offers_an_account_match(client: TestClient) -> None:
+    """The CSV preview's ``account_match``: the D11 match of the preview's
+    account label against the existing accounts (number first, then
+    institution/label/type-style labels), or null when nothing matches."""
+    _login(client)
+    account = _create_account(client)
+    csv_text = (
+        "Date,Description,Amount\n"
+        "01/15/2026,TRADER JOE'S #123,-45.67\n"
+        "01/20/2026,ACME PAYROLL,2500.00\n"
+    )
+    # A label carrying the account number matches by number.
+    matched = client.post(
+        "/api/imports/preview",
+        json={"csv_text": csv_text, "account": "BOA Checking 3340 2895 5110"},
+    )
+    assert matched.status_code == 200, matched.text
+    assert matched.json()["account_match"]["id"] == account["id"]
+
+    # An unmatched label is null (the UI offers select-existing/create-new).
+    unmatched = client.post(
+        "/api/imports/preview",
+        json={"csv_text": csv_text, "account": "Some Other Bank"},
+    )
+    assert unmatched.status_code == 200, unmatched.text
+    assert unmatched.json()["account_match"] is None
+
+    # An institution match works when the label names the institution.
+    by_institution = client.post(
+        "/api/imports/preview",
+        json={"csv_text": csv_text, "account": "Bank of America"},
+    )
+    assert by_institution.status_code == 200, by_institution.text
+    assert by_institution.json()["account_match"]["id"] == account["id"]
+
+    # A label matching the account's LABEL matches too.
+    by_label = client.post(
+        "/api/imports/preview",
+        json={"csv_text": csv_text, "account": "BOA Checking"},
+    )
+    assert by_label.status_code == 200, by_label.text
+    assert by_label.json()["account_match"]["id"] == account["id"]
+
+    # A type-style label ("credit card") matches the first account of that
+    # kind (the BOA Visa is a credit_card; the seeded checking is not).
+    visa = _create_account(
+        client,
+        institution="Bank of America",
+        kind="credit_card",
+        account_number="4400 6600 2720 2802",
+        label="BOA Visa Signature",
+        is_asset=False,
+    )
+    by_type = client.post(
+        "/api/imports/preview",
+        json={"csv_text": csv_text, "account": "Credit Card"},
+    )
+    assert by_type.status_code == 200, by_type.text
+    assert by_type.json()["account_match"]["id"] == visa["id"]
+
+    # A blank label never matches.
+    blank = client.post("/api/imports/preview", json={"csv_text": csv_text, "account": ""})
+    assert blank.status_code == 200, blank.text
+    assert blank.json()["account_match"] is None
+
 # ---------------------------------------------------------------------------
 # Transfer ledger (S2 / §5.1 / D2+D10)
 # ---------------------------------------------------------------------------

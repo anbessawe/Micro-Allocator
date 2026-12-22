@@ -669,3 +669,41 @@ migration head assertion updated, README route/IA table updated,
   "This month" dropdown entry is gone; the **This month reset button
   stays** (one-click back to the default). 346 backend / 431 frontend
   green, tsc + build clean.
+- 2026-12-22: **Account-suggestion slice (`HEAD`, unpushed).** User
+  decisions: the PDF label gets BOTH the prompt guidance AND the
+  deterministic heuristic; the CSV path shows "Account missing" with
+  select-existing or create-new; institution/type-style labels
+  ("credit card" / "debit" / "mortgage") should match. Backend
+  (`api/services/documents.py`, `api/services/imports.py`,
+  `api/schemas.py`): `bank_prompt()` now tells the LLM to prefer the
+  statement's OWN account-identity line (`Account number: 3340 2895
+  5110`) over the cardholder name, keeping the digits; new
+  `_prefer_numbered_label(extracted, filename, text)` upgrades a
+  digitless extracted label to the deterministic
+  `suggest_account_label` result ONLY when the suggestion carries a 4+
+  digit run (NFCU's digitless combined labels survive) — wired into
+  both `_build_preview` and `commit_document`'s re-extract path (the
+  edited-fields path keeps the client's account verbatim); the
+  cardholder-name root cause (BOA templates extracted
+  `MICHAEL DAMTE HAILE`, no digits → never matched D11). New
+  `ImportPreviewResponse.account_match` + `_match_preview_account`:
+  digits-first (D11 normalized number), then institution/label
+  equality, then type-style labels (`_KIND_LABELS`: credit card →
+  credit_card, debit/checking → checking, savings, mortgage,
+  investment, employer; first account of that kind, unnumbered
+  accounts ranked first), then institution+label with an empty
+  account number; `None` when nothing matches. Frontend
+  (`CsvImportItem.tsx`, `ImportsInbox.tsx`, `types.ts`): the Bind
+  Select pre-selects the preview's match with a hint; the
+  missing-account alert offers select-existing or an inline
+  create-account form (POST `/api/accounts`, `account_number` = the
+  CSV's typed label so future exports match by number) and
+  `accounts.reload()`; `ImportPreview.account_match: Account | null`.
+  Gotchas found: `preview?.account_match ?? undefined` collapses the
+  null into undefined (the two states must stay distinct — use
+  `preview === null ? undefined : preview.account_match`); the
+  create-account form lives INSIDE the missing-account block, so
+  `creatingAccount` must NOT gate the block's visibility. Tests: +3
+  backend (digitless-upgrade preview+commit, digitless-combined
+  survival, CSV match matrix) + 5 frontend — **349 backend / 436
+  frontend green**, tsc clean, build green.

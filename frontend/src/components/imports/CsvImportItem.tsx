@@ -116,6 +116,10 @@ export interface CsvImportItemProps {
    *  the hub uses it to refetch its category list so the new category shows
    *  up in every override/mapping Select immediately. */
   onCategoryCreated?: (name: string) => void;
+  /** Called with the created account after a successful create-account POST —
+   *  the hub uses it to refetch the account list so the new account shows up
+   *  in the bind Select and gets pre-selected. */
+  onAccountCreated?: (account: Account) => void;
   /** Commits the resolved rows via the parent's runner. */
   onCommit: () => void;
   /** Removes the item from the queue (pre-commit only). */
@@ -142,6 +146,7 @@ export function CsvImportItem({
   onPreview,
   onOverride,
   onCategoryCreated,
+  onAccountCreated,
   onCommit,
   onRemove,
   onRetry,
@@ -151,6 +156,10 @@ export function CsvImportItem({
   // parent (it pre-fills the filename stem); once a preview exists the new
   // value only lands via "Preview again" (which resets the overrides).
   const [accountDraft, setAccountDraft] = useState(item.account);
+  /** The create-account form's open state + draft fields (missing-account flow). */
+  const [creatingAccount, setCreatingAccount] = useState(false);
+  const [newInstitution, setNewInstitution] = useState("");
+  const [newLabel, setNewLabel] = useState("");
   const preview = item.preview;
   const summary = preview ? importSummary(preview) : null;
   const pendingNewRows = preview ? newCategoryRows(preview) : [];
@@ -158,6 +167,32 @@ export function CsvImportItem({
   const commitRows = preview ? buildCommitRows(preview, item.overrides) : [];
   const previewAgain =
     preview !== null && accountDraft.trim() !== item.account.trim();
+
+  /**
+   * The preview's account match (the D11 rule): the account the CSV's label
+   * resolves to among the existing rows. ``undefined`` = no preview yet;
+   * ``null`` = a preview exists but nothing matched (the missing-account
+   * alert). Note: `?? undefined` would collapse the null into undefined —
+   * the two states must stay distinct.
+   */
+  const matchedAccount = preview === null ? undefined : preview.account_match;
+
+  /** The Bind Select's effective value: the user's selection wins; otherwise
+   *  the preview match pre-selects; otherwise "unbound". */
+  const bindValue =
+    item.accountId !== null
+      ? String(item.accountId)
+      : matchedAccount !== undefined && matchedAccount !== null
+        ? String(matchedAccount.id)
+        : "unbound";
+  /** The missing-account block shows when the preview exists but nothing
+   *  matched AND the user has not explicitly chosen an account (null = the
+   *  explicit "unbound" choice, which hides it). The create-account form
+   *  lives INSIDE this block, so `creatingAccount` must NOT gate it. */
+  const accountMissing =
+    preview !== null &&
+    matchedAccount === null &&
+    item.accountId === null;
 
   /**
    * The account Input's change handler: pre-preview the parent adopts the
@@ -196,6 +231,32 @@ export function CsvImportItem({
     });
     toast.success(`"${bankCategory}" now maps to ${category}`);
     onPreview();
+  }
+
+  /**
+   * Create a Banking account from the create-account form (the
+   * missing-account flow), pre-select it for the bind, and let the hub
+   * refresh its account list. The account number defaults to the CSV's
+   * account label (the fingerprint the user typed) so a future export of
+   * the same account matches by number.
+   */
+  async function createAccount() {
+    const institution = newInstitution.trim();
+    const label = newLabel.trim() || accountDraft.trim();
+    if (institution === "" || label === "") return;
+    const account = await api.post<Account>("/api/accounts", {
+      institution,
+      kind: "credit_card",
+      account_number: accountDraft.trim(),
+      label,
+      is_asset: false,
+    });
+    toast.success(`Account "${accountDisplayName(account)}" created`);
+    onAccountCreated?.(account);
+    onAccountSelectionChange(account.id);
+    setCreatingAccount(false);
+    setNewInstitution("");
+    setNewLabel("");
   }
 
   function attemptCommit() {
@@ -276,10 +337,14 @@ export function CsvImportItem({
         <Field
           label="Bind to account"
           htmlFor={`csv-bind-${item.key}`}
-          hint="Optional: commit the rows against an existing Banking account — leave unbound to pair them later from Banking settings"
+          hint={
+            matchedAccount !== null && matchedAccount !== undefined
+              ? `Matches the existing account "${accountDisplayName(matchedAccount)}" — change it only if these rows belong elsewhere`
+              : "Optional: commit the rows against an existing Banking account — leave unbound to pair them later from Banking settings"
+          }
         >
           <Select
-            value={item.accountId === null ? "unbound" : String(item.accountId)}
+            value={bindValue}
             onValueChange={(value) =>
               onAccountSelectionChange(value === "unbound" ? null : Number(value))
             }
@@ -302,6 +367,86 @@ export function CsvImportItem({
             </SelectContent>
           </Select>
         </Field>
+
+        {accountMissing && (
+          <Alert variant="warning">
+            <TriangleAlert className="size-4" />
+            <AlertTitle>Account missing</AlertTitle>
+            <AlertDescription className="space-y-3">
+              <p>
+                No Banking account matches "{item.account.trim() ||
+                  "this file"}". Select an existing account above, or create
+                a new one:
+              </p>
+              {creatingAccount ? (
+                <div className="space-y-3">
+                  <Field
+                    label="Institution"
+                    htmlFor={`csv-new-institution-${item.key}`}
+                  >
+                    <Input
+                      id={`csv-new-institution-${item.key}`}
+                      placeholder="Capital One"
+                      value={newInstitution}
+                      onChange={(event) => setNewInstitution(event.target.value)}
+                      disabled={busy}
+                    />
+                  </Field>
+                  <Field
+                    label="Label"
+                    htmlFor={`csv-new-label-${item.key}`}
+                    hint="Defaults to the CSV's account label"
+                  >
+                    <Input
+                      id={`csv-new-label-${item.key}`}
+                      placeholder={item.account.trim()}
+                      value={newLabel}
+                      onChange={(event) => setNewLabel(event.target.value)}
+                      disabled={busy}
+                    />
+                  </Field>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => void createAccount()}
+                      disabled={busy || newInstitution.trim() === ""}
+                    >
+                      Create account
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setCreatingAccount(false);
+                        setNewInstitution("");
+                        setNewLabel("");
+                      }}
+                      disabled={busy}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setNewInstitution("");
+                    setNewLabel(item.account.trim());
+                    setCreatingAccount(true);
+                  }}
+                  disabled={busy}
+                >
+                  Create a new account
+                </Button>
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
 
         <div className="flex flex-wrap gap-2">
           <Badge variant="secondary">Total: {preview.total_rows}</Badge>
