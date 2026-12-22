@@ -856,6 +856,8 @@ export interface ImportBatch {
   source_label: string;
   transaction_count: number;
   reverted_at: string | null;
+  /** How many of this batch's rows are still unbound (no account). */
+  unbound_count: number;
 }
 
 export interface ImportBatchRevertResult {

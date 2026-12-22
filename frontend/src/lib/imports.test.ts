@@ -487,6 +487,7 @@ function batch(overrides: Partial<ImportBatch> = {}): ImportBatch {
     source_label: "CSV Import",
     transaction_count: 2,
     reverted_at: null,
+    unbound_count: 0,
     ...overrides,
   };
 }

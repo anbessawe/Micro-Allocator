@@ -1142,6 +1142,31 @@ def list_import_batches(db: Session) -> List[ImportBatch]:
     )
 
 
+def unbound_counts_by_batch(db: Session) -> Dict[int, int]:
+    """Unbound-transaction counts per import batch (fail-safe on bad rows).
+
+    The Banking-settings bind-batch card offers a bulk bind for exactly
+    these rows. A batch whose rows are all bound (or reverted) is absent
+    from the map; callers default to 0.
+    """
+    try:
+        rows = db.execute(
+            select(Transaction.import_batch_id, func.count())
+            .where(
+                Transaction.import_batch_id.is_not(None),
+                Transaction.account_id.is_(None),
+            )
+            .group_by(Transaction.import_batch_id)
+        ).all()
+        return {
+            int(batch_id): int(count)
+            for batch_id, count in rows
+            if batch_id is not None
+        }
+    except Exception:
+        return {}
+
+
 def revert_import_batch(db: Session, batch_id: int) -> int:
     """Delete one batch's transactions and stamp ``reverted_at``.
 

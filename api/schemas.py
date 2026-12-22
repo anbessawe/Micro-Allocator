@@ -543,6 +543,10 @@ class ImportBatchResponse(BaseModel):
     source_label: str
     transaction_count: int
     reverted_at: Optional[datetime] = None
+    #: How many of this batch's rows are still unbound (no ``account_id``).
+    #: The Banking-settings bind-batch card offers a bulk bind for exactly
+    #: these rows; 0 for reverted batches (their rows are gone).
+    unbound_count: int = 0
 
 
 class ImportBatchRevertResponse(BaseModel):

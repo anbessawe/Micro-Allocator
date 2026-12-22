@@ -3,6 +3,7 @@ import { Landmark, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { ErrorState, LoadingState } from "@/components/common/States";
+import { BindBatchesCard } from "@/components/banking/BindBatchesCard";
 import { Field } from "@/components/forms/Field";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -130,6 +131,8 @@ export function BankingSettingsTab() {
 
   return (
     <div className="space-y-6">
+      <BindBatchesCard />
+
       <Card>
         <CardHeader>
           <CardTitle>Add account</CardTitle>

@@ -73,9 +73,19 @@ def list_import_batches(
     db: Session = Depends(get_db),
     _user: str = Depends(require_user),
 ) -> List[ImportBatchResponse]:
-    """Import history (CSV + statement commits), newest first."""
+    """Import history (CSV + statement commits), newest first.
+
+    Each row carries its ``unbound_count`` so the Banking-settings
+    bind-batch card can offer a bulk bind for the still-unbound rows.
+    """
+    unbound = imports_service.unbound_counts_by_batch(db)
     return [
-        ImportBatchResponse.model_validate(batch)
+        ImportBatchResponse(
+            **{
+                **ImportBatchResponse.model_validate(batch).model_dump(),
+                "unbound_count": unbound.get(batch.id, 0),
+            }
+        )
         for batch in imports_service.list_import_batches(db)
     ]
 

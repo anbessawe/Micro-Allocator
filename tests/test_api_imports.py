@@ -750,6 +750,63 @@ def test_batch_list_is_newest_first(client: TestClient) -> None:
     assert batches[0]["filename"] == "march.csv"
 
 
+def test_batch_unbound_count_reflects_the_bind_state(client: TestClient) -> None:
+    """``unbound_count`` is the bind-batch card's feed: unbound rows count,
+    binding the batch zeroes it, and a revert empties it."""
+    _login(client)
+    account = client.post(
+        "/api/accounts",
+        json={
+            "institution": "Navy Federal",
+            "kind": "checking",
+            "account_number": "3340",
+            "label": "NFCU Checking",
+            "is_asset": True,
+            "interest_rate_percent": None,
+            "lender": "",
+            "loan_number": "",
+            "notes": "",
+        },
+    )
+    assert account.status_code == 201, account.text
+    account_id = account.json()["id"]
+
+    first = _commit_csv(client, BATCH_CSV, "feb.csv")
+    batches = client.get("/api/imports/batches").json()
+    by_id = {batch["id"]: batch for batch in batches}
+    assert by_id[first["batch_id"]]["unbound_count"] == 2
+
+    bind = client.post(
+        "/api/accounts/bind",
+        json={"account_id": account_id, "import_batch_id": first["batch_id"]},
+    )
+    assert bind.status_code == 200, bind.text
+    assert bind.json()["bound"] == 2
+    batches = client.get("/api/imports/batches").json()
+    by_id = {batch["id"]: batch for batch in batches}
+    assert by_id[first["batch_id"]]["unbound_count"] == 0
+
+    # A second unbound batch still reports its own count independently.
+    second = _commit_csv(
+        client,
+        "Date,Description,Amount,Category\n2026-02-12,COFFEE,-6.00,Food & Dining\n",
+        "march.csv",
+    )
+    batches = client.get("/api/imports/batches").json()
+    by_id = {batch["id"]: batch for batch in batches}
+    assert by_id[first["batch_id"]]["unbound_count"] == 0
+    assert by_id[second["batch_id"]]["unbound_count"] == 1
+
+    # Reverting the second batch empties its rows — its unbound count is 0.
+    assert (
+        client.post(f"/api/imports/batches/{second['batch_id']}/revert").status_code
+        == 200
+    )
+    batches = client.get("/api/imports/batches").json()
+    by_id = {batch["id"]: batch for batch in batches}
+    assert by_id[second["batch_id"]]["unbound_count"] == 0
+
+
 # ---------------------------------------------------------------------------
 # Bank-category resolution (§12.1)
 # ---------------------------------------------------------------------------
