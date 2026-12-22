@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from api.auth import require_user
 from api.config import get_settings
 from api.database import get_db
+from api.routers._errors import bad_request
 from api.schemas import (
     DashboardResponse,
     DepositRequest,
@@ -85,9 +86,7 @@ def update_trading_mode(
         if ledger_reset:
             ledger_service.reset_ledger(db)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return TradingModeResponse(mode=mode, ledger_reset=ledger_reset)
 
 
@@ -119,9 +118,7 @@ def create_payout(
             tax_rate=Decimal(str(cfg.get("tax_rate", "0.27"))),
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return {
         "recorded": recorded,
         "message": "Payout recorded" if recorded else "Payout already recorded",
@@ -160,9 +157,7 @@ def simulate_deposit(
             splits=cfg.get("splits"),
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return {
         "recorded": recorded,
         "message": "Deposit recorded" if recorded else "Deposit already recorded",

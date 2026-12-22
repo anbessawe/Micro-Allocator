@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from api.auth import require_user
 from api.database import get_db
 from api.models import Transaction
+from api.routers._errors import bad_request
 from api.schemas import (
     CategoryCreate,
     CategoryDeleteRequest,
@@ -79,9 +80,7 @@ def create_category(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
         ) from exc
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return CategoryResponse.model_validate(category)
 
 
@@ -105,9 +104,7 @@ def delete_category(
             db, category_id, replacement
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     if not deleted:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Category not found"
@@ -126,9 +123,7 @@ def get_transactions(
     try:
         rows = tracker_service.list_transactions(db, start, end, category)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return [TransactionResponse.model_validate(row) for row in rows]
 
 
@@ -145,9 +140,7 @@ def create_transaction(
     try:
         transaction = tracker_service.create_transaction(db, payload)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return TransactionResponse.model_validate(transaction)
 
 
@@ -171,9 +164,7 @@ def recategorize_transactions(
             db, payload.source, payload.target, payload.description_contains
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return RecategorizeResponse(
         categorized=count,
         message=(
@@ -201,9 +192,7 @@ def update_transaction(
     try:
         transaction = tracker_service.update_transaction(db, transaction_id, payload)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     if transaction is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -250,9 +239,7 @@ def replace_transaction_allocations(
             db, transaction, [(item.allocation, item.amount) for item in payload]
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     tracker_service.replace_transaction_allocations(db, transaction, entries)
     return [
         IncomeAllocationResponse(allocation=allocation, amount=amount)
@@ -282,9 +269,7 @@ def get_monthly_report(
     try:
         report = tracker_service.monthly_report(db, year, month)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return MonthlyReportResponse.model_validate(report)
 
 
@@ -334,9 +319,7 @@ def get_recurring_suggestions(
             db, months=months, min_occurrences=min_occurrences, kind=kind
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return RecurringSuggestionsResponse(
         suggestions=[RecurringSuggestion.model_validate(row) for row in rows],
         window_months=months,
@@ -353,9 +336,7 @@ def get_recurring_entries(
     try:
         rows = tracker_service.list_recurring_entries(db, kind)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return [_recurring_response(row) for row in rows]
 
 
@@ -372,9 +353,7 @@ def create_recurring_entry(
     try:
         entry = tracker_service.create_recurring_entry(db, payload)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return _recurring_response(entry)
 
 
@@ -388,9 +367,7 @@ def update_recurring_entry(
     try:
         entry = tracker_service.update_recurring_entry(db, entry_id, payload)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     if entry is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

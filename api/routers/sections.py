@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from api.auth import require_user
 from api.config import get_settings
 from api.database import get_db, parse_decimal
+from api.routers._errors import bad_request
 from api.schemas import (
     AlertsResponse,
     BudgetStatusResponse,
@@ -152,9 +153,7 @@ def overall_report(
             db, _runtime_config(db), days, start=window_start, end=window_end
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return OverallReportResponse.model_validate(data)
 
 
@@ -172,9 +171,7 @@ def overall_cash_flow_calendar(
             db, months if months is not None else 6
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return CashFlowCalendarResponse.model_validate(data)
 
 
@@ -189,9 +186,7 @@ def overall_forecast(
             db, _runtime_config(db), _months(months)
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return OverallForecastResponse.model_validate(data)
 
 
@@ -214,9 +209,7 @@ def overall_scenario(
             payload.payment_amounts,
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return OverallScenarioResponse.model_validate(data)
 
 
@@ -232,9 +225,7 @@ def overall_forecast_export_csv(
             db, _runtime_config(db), _months(months)
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return Response(
         content=content,
         media_type="text/csv",
@@ -259,9 +250,7 @@ def scenario_overlays(
             db, _runtime_config(db), payload
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return ScenarioOverlayResponse.model_validate(data)
 
 
@@ -294,9 +283,7 @@ def overall_sensitivity(
             db, _runtime_config(db), payload
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return SensitivityResponse.model_validate(data)
 
 
@@ -316,9 +303,7 @@ def overall_confidence_bands(
             db, _runtime_config(db), payload
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return ConfidenceBandsResponse.model_validate(data)
 
 
@@ -333,9 +318,7 @@ def deflate(
     try:
         values = sections_service.deflate_values(payload)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return DeflateResponse(values=values)
 
 
@@ -358,9 +341,7 @@ def calibration(
     try:
         data = sections_service.calibration_report(db, _runtime_config(db), section)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return CalibrationResponse.model_validate(data)
 
 
@@ -392,9 +373,7 @@ def calibration_snapshot_list(
     try:
         rows = sections_service.calibration_snapshots(db, section)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return [CalibrationSnapshotResponse.model_validate(row) for row in rows]
 
 
@@ -419,9 +398,7 @@ def calibration_capture(
             db, _runtime_config(db), sections=sections
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return CaptureSnapshotsResponse.model_validate(data)
 
 
@@ -479,9 +456,7 @@ def investments_forecast(
             db, _runtime_config(db), _months(months), overrides
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return InvestmentsForecastResponse.model_validate(data)
 
 
@@ -516,9 +491,7 @@ def investments_forecast_preview(
             db, _runtime_config(db), payload.months, overrides
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return InvestmentsForecastResponse.model_validate(data)
 
 
@@ -537,9 +510,7 @@ def investments_goal(
             db, _runtime_config(db), payload
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return GoalSolveResponse.model_validate(data)
 
 
@@ -563,9 +534,7 @@ def investments_forecast_scenarios(
             db, _runtime_config(db)
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return ForecastScenariosResponse.model_validate(data)
 
 
@@ -657,9 +626,7 @@ def invest_transfer(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
         ) from exc
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -750,9 +717,7 @@ def incomes_report(
             db, days, start=window_start, end=window_end
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return IncomeReportResponse.model_validate(data)
 
 
@@ -799,9 +764,7 @@ def incomes_forecast(
             baseline_exclude_outliers=baseline_exclude_outliers,
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return IncomeForecastResponse.model_validate(data)
 
 
@@ -835,9 +798,7 @@ def incomes_forecast_preview(
             baseline_exclude_outliers=payload.baseline_exclude_outliers,
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return IncomeForecastResponse.model_validate(data)
 
 
@@ -876,9 +837,7 @@ def payments_report(
             db, days, start=window_start, end=window_end
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return PaymentReportResponse.model_validate(data)
 
 
@@ -957,9 +916,7 @@ def payments_forecast(
             baseline_exclude_outliers=baseline_exclude_outliers,
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return PaymentForecastResponse.model_validate(data)
 
 
@@ -993,9 +950,7 @@ def payments_forecast_preview(
             baseline_exclude_outliers=payload.baseline_exclude_outliers,
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return PaymentForecastResponse.model_validate(data)
 
 
@@ -1009,9 +964,7 @@ def payments_budget_status(
     try:
         data = sections_service.budget_status(db, months)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return BudgetStatusResponse.model_validate(data)
 
 

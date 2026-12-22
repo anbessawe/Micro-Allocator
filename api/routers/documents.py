@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from api.auth import require_user
 from api.database import get_db, parse_decimal
 from api.models import MortgageStatement
+from api.routers._errors import bad_request
 from api.schemas import (
     DocumentCommitRequest,
     DocumentCommitResult,
@@ -26,10 +27,6 @@ from api.schemas import (
 from api.services import documents as documents_service
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
-
-
-def _bad_request(exc: ValueError) -> HTTPException:
-    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
 
 @router.post("/preview", response_model=DocumentPreview)
@@ -50,7 +47,7 @@ def preview_document(
             kind=payload.kind,
         )
     except ValueError as exc:
-        raise _bad_request(exc) from exc
+        raise bad_request(exc) from exc
 
 
 @router.post(
@@ -75,7 +72,7 @@ def commit_document(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
     except ValueError as exc:
-        raise _bad_request(exc) from exc
+        raise bad_request(exc) from exc
 
 
 @router.get("", response_model=List[DocumentImportResponse])
@@ -178,9 +175,7 @@ def mortgage_planner(
             statement, extra_principal=extra, months=months
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     data = MortgagePlannerResponse.model_validate(plan)
     # The service returns the ORM statement; the response schema reads it
     # via from_attributes.

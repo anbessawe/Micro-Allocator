@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from api.auth import require_user
 from api.database import get_db
+from api.routers._errors import bad_request
 from api.schemas import (
     NamedScenarioCreate,
     NamedScenarioResponse,
@@ -56,9 +57,7 @@ def create_named_scenario(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
         ) from exc
     except scenarios_service.ScenarioLimitError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return NamedScenarioResponse.model_validate(scenario)
 
 
@@ -77,9 +76,7 @@ def update_named_scenario(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
         ) from exc
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     if scenario is None:
         raise _not_found()
     return NamedScenarioResponse.model_validate(scenario)

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from api.auth import require_user
 from api.database import get_db
+from api.routers._errors import bad_request
 from api.schemas import (
     AllocationCreate,
     AllocationVocabularyResponse,
@@ -63,9 +64,7 @@ def create_source(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
         ) from exc
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return IncomeSourceResponse.model_validate(source)
 
 
@@ -90,9 +89,7 @@ def update_source(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
         ) from exc
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return IncomeSourceResponse.model_validate(source)
 
 
@@ -161,9 +158,7 @@ def add_allocation(
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT, detail=str(exc)
             ) from exc
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return AllocationVocabularyResponse(allocations=values)
 
 
@@ -177,9 +172,7 @@ def remove_allocation(
     try:
         values = incomes_service.remove_allocation(db, name)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return AllocationVocabularyResponse(allocations=values)
 
 

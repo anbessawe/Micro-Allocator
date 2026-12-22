@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from api.auth import require_user
 from api.database import get_db
+from api.routers._errors import bad_request
 from api.schemas import (
     BankCategoryAlias,
     BankCategoryAliasCreate,
@@ -28,10 +29,6 @@ from api.services import imports as imports_service
 router = APIRouter(prefix="/api/imports", tags=["imports"])
 
 
-def _bad_request(exc: ValueError) -> HTTPException:
-    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
-
-
 def _aliases_response(entries: List[dict]) -> ImportAliasesResponse:
     return ImportAliasesResponse(
         aliases=[BankCategoryAlias.model_validate(entry) for entry in entries]
@@ -48,7 +45,7 @@ def preview_import(
     try:
         return imports_service.preview_import(db, payload)
     except ValueError as exc:
-        raise _bad_request(exc) from exc
+        raise bad_request(exc) from exc
 
 
 @router.post(
@@ -65,7 +62,7 @@ def commit_import(
     try:
         return imports_service.commit_import(db, payload)
     except ValueError as exc:
-        raise _bad_request(exc) from exc
+        raise bad_request(exc) from exc
 
 
 @router.get("/batches", response_model=List[ImportBatchResponse])
@@ -107,7 +104,7 @@ def revert_import_batch(
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
             ) from exc
-        raise _bad_request(exc) from exc
+        raise bad_request(exc) from exc
     return ImportBatchRevertResponse(batch_id=batch_id, reverted=reverted)
 
 
@@ -139,7 +136,7 @@ def create_rule(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
         ) from exc
     except ValueError as exc:
-        raise _bad_request(exc) from exc
+        raise bad_request(exc) from exc
     return MerchantRuleResponse.model_validate(rule)
 
 
@@ -157,7 +154,7 @@ def update_rule(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
         ) from exc
     except ValueError as exc:
-        raise _bad_request(exc) from exc
+        raise bad_request(exc) from exc
     if rule is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Merchant rule not found"
@@ -202,7 +199,7 @@ def create_alias(
             db, payload.bank_category, payload.category
         )
     except ValueError as exc:
-        raise _bad_request(exc) from exc
+        raise bad_request(exc) from exc
     return _aliases_response(entries)
 
 

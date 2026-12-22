@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from api.auth import require_user
 from api.database import get_db, money, parse_decimal
 from api.models import Transfer
+from api.routers._errors import bad_request
 from api.schemas import (
     AccountActivityResponse,
     AccountBindRequest,
@@ -72,9 +73,7 @@ def create_account(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
         ) from exc
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return _account_response(account, {})
 
 
@@ -92,9 +91,7 @@ def get_account_activity(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
         ) from exc
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
 
 
 @router.get("/transfers", response_model=TransfersResponse)
@@ -124,9 +121,7 @@ def update_transfer(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
         ) from exc
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return _transfer_row_response(transfer, db)
 
 
@@ -206,9 +201,7 @@ def banking_forecast(
             db, months=months, projection_months=projection_months
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return BankingForecastResponse.model_validate(data)
 
 
@@ -254,9 +247,7 @@ def update_account(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
         ) from exc
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
+        raise bad_request(exc) from exc
     return _account_response(account, accounts_service.transaction_counts(db))
 
 
