@@ -520,8 +520,12 @@ def _category_baselines(
         raise ValueError("Baseline months must be positive")
     if method not in CATEGORY_BASELINE_METHODS:
         raise ValueError("Baseline method must be 'mean' or 'median'")
-    today = date.today()
-    first_index = today.year * 12 + (today.month - 1)
+    # Same latest-tx anchor as ``_forecast_series``: the baselines seed the
+    # playground's category levers, so they must share the forecast's data
+    # horizon (an empty ledger falls back to the calendar month).
+    latest = _latest_transaction_date(db)
+    anchor = latest if latest is not None else date.today()
+    first_index = anchor.year * 12 + (anchor.month - 1)
     start_index = first_index - (months - 1)
     start_year, start_month0 = divmod(start_index, 12)
     start = datetime(start_year, start_month0 + 1, 1)
@@ -707,6 +711,37 @@ def overall_report(
     }
 
 
+def _latest_transaction_date(db: Session) -> Optional[date]:
+    """The latest stored transaction's date — the forecast's data anchor.
+
+    ``suggest_recurring_entries`` anchors on the latest transaction so the
+    result stays stable and testable without freezing wall-clock time; the
+    section forecasts use the SAME anchor for their trailing-average
+    window so the history basis never counts months the data hasn't
+    reached (a calendar-anchored window would dilute the average with
+    empty future months). ``None`` when no transaction exists.
+    """
+    latest = db.scalars(
+        select(Transaction.date).order_by(Transaction.date.desc())
+    ).first()
+    return latest.date() if latest is not None else None
+
+
+def _earliest_transaction_date(db: Session) -> Optional[date]:
+    """The earliest stored transaction's date — the window's data floor.
+
+    Together with :func:`_latest_transaction_date` this defines the
+    trailing-average window's true month span: the window starts at the
+    earliest month the data covers, never earlier, so an average over a
+    sparse ledger divides by the months that exist. ``None`` when no
+    transaction exists.
+    """
+    earliest = db.scalars(
+        select(Transaction.date).order_by(Transaction.date.asc())
+    ).first()
+    return earliest.date() if earliest is not None else None
+
+
 def _forecast_series(
     db: Session,
     section: str,
@@ -720,11 +755,35 @@ def _forecast_series(
     if count < 1 or count > 120:
         raise ValueError("Forecast months must be between 1 and 120")
     history_months = int(settings.history_months)
-    today = date.today()
-    first_month_index = today.year * 12 + (today.month - 1)
-    start_index = first_month_index - (history_months - 1)
-    start_year, start_month0 = divmod(start_index, 12)
-    start = datetime(start_year, start_month0 + 1, 1)
+    # The trailing-average window is anchored at the LATEST stored
+    # transaction (the data's own horizon) — not the calendar month — so
+    # the history basis never dilutes with months the data hasn't reached.
+    # The window spans from the EARLIEST stored transaction through the
+    # anchor (capped at ``history_months`` for an extremely long ledger),
+    # and the average divides by that actual month span, so a sparse
+    # ledger's average stays undiluted; an empty ledger (no transactions)
+    # falls back to the calendar anchor, which keeps the empty-state
+    # behavior unchanged.
+    latest = _latest_transaction_date(db)
+    earliest = _earliest_transaction_date(db)
+    if latest is not None and earliest is not None:
+        first_month_index = latest.year * 12 + (latest.month - 1)
+        earliest_index = earliest.year * 12 + (earliest.month - 1)
+        span = first_month_index - earliest_index + 1
+        if span > history_months:
+            start_index = first_month_index - (history_months - 1)
+            span = history_months
+        else:
+            start_index = earliest_index
+        start_year, start_month0 = divmod(start_index, 12)
+        start = datetime(start_year, start_month0 + 1, 1)
+    else:
+        anchor = latest if latest is not None else date.today()
+        first_month_index = anchor.year * 12 + (anchor.month - 1)
+        start_index = first_month_index - (history_months - 1)
+        start_year, start_month0 = divmod(start_index, 12)
+        start = datetime(start_year, start_month0 + 1, 1)
+        span = history_months
     end = datetime.now()
     transactions = _transactions(db, start, end)
     total_income, _, total_payments, _ = _split(
@@ -732,7 +791,7 @@ def _forecast_series(
     )
     is_income = section == "incomes"
     total = total_income if is_income else total_payments
-    average = money(total / Decimal(history_months))
+    average = money(total / Decimal(span))
     labels = _next_month_labels(count)
     return settings, count, labels, average
 

@@ -64,6 +64,11 @@ describe("DocumentImportsHistoryCard", () => {
     // Unknown kinds render their raw string instead of crashing.
     expect(screen.getByText("custom_kind")).toBeInTheDocument();
     expect(screen.getByText("1 warning")).toBeInTheDocument();
+    // The badge counts the warnings; the full stored text is listed under
+    // the row so the notes are readable, not just counted.
+    expect(
+      screen.getByText("Low confidence OCR page."),
+    ).toBeInTheDocument();
     // The status text shares its node with the timestamp ("… · committed").
     expect(
       screen.getAllByText((content) => content.includes("· committed")).length,

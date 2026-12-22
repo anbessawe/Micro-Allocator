@@ -116,6 +116,17 @@ export function DocumentImportsHistoryCard() {
                       </Badge>
                     )}
                   </p>
+                  {/* The stored commit-time notes, spelled out: the badge
+                      above only counts them, so without this list the
+                      warnings were unreadable (auto-created accounts,
+                      skipped zero-amount rows, low-confidence OCR pages). */}
+                  {row.warnings.length > 0 && (
+                    <ul className="list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
+                      {row.warnings.map((warning, index) => (
+                        <li key={`${row.id}-warning-${index}`}>{warning}</li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
                 <Button
                   type="button"

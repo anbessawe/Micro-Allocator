@@ -2471,3 +2471,101 @@ def test_alerts_sorting_and_fail_safe(client: TestClient, monkeypatch) -> None:
     assert severities == sorted(
         severities, key=lambda value: {"critical": 0, "warning": 1, "info": 2}[value]
     )
+
+
+def _four_months_back(months_back: int) -> date:
+    """The first of the month ``months_back`` calendar months ago."""
+    today = date.today()
+    index = today.year * 12 + today.month - 1 - months_back
+    year, month0 = divmod(index, 12)
+    return date(year, month0 + 1, 1)
+
+
+def test_history_average_anchors_at_the_latest_transaction(
+    client: TestClient,
+) -> None:
+    """The trailing-average window anchors at the latest stored transaction,
+    not at ``date.today()`` — a data horizon that lags the calendar (e.g.
+    the last import stopped four months ago) must not dilute the history
+    basis with empty months the data never reached.
+
+    Scenario: the latest stored transaction is four months back. The
+    calendar-anchored window (settings ``history_months = 6``) would count
+    four empty months and average 3000.00 / 6 = 500.00; the anchored window
+    (the latest tx month and the three before it) averages 3000.00 / 4 =
+    750.00. The mean forecast, the median baseline fallback (which must
+    share the same window) and the lever-slider seeding all read the
+    anchored number.
+    """
+    _login(client)
+
+    # Widen the income settings' history window to 6 so a calendar-anchored
+    # average would be visibly diluted (3000.00 / 6 = 500.00).
+    saved = client.put("/api/incomes/settings", json={"history_months": 6})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["history_months"] == 6
+
+    # Four salary months ending four calendar months ago: the data horizon
+    # lags the calendar, and the anchored window must cover exactly these
+    # four months.
+    for months_back in (4, 5, 6, 7):
+        moment = _four_months_back(months_back)
+        response = client.post(
+            "/api/tracker/transactions",
+            json={
+                "date": f"{moment.isoformat()}T12:00:00",
+                "description": f"Salary {months_back} back",
+                "amount": "3000.00",
+                "category": "Salary",
+            },
+        )
+        assert response.status_code == 201, response.text
+
+    # Mean history basis: 3000.00 x 4 / 4 = 3000.00 — no dilution.
+    forecast = client.get("/api/incomes/forecast?months=2")
+    assert forecast.status_code == 200, forecast.text
+    forecast_data = forecast.json()
+    assert forecast_data["recurring_schedule_count"] == 0
+    assert Decimal(
+        forecast_data["history_monthly_average"]
+    ) == Decimal("3000.00")
+    assert Decimal(
+        forecast_data["points"][0]["projected_income"]
+    ) == Decimal("3000.00")
+    assert Decimal(
+        forecast_data["points"][1]["projected_income"]
+    ) == Decimal("3000.00")
+
+    # Median fallback recomputes over the SAME anchored window, so it must
+    # agree with the mean here (every anchored month is active at 3000.00).
+    median_preview = client.post(
+        "/api/incomes/forecast/preview",
+        json={"months": 2, "baseline_method": "median", "recurring_entries": []},
+    )
+    assert median_preview.status_code == 200, median_preview.text
+    assert Decimal(
+        median_preview.json()["history_monthly_average"]
+    ) == Decimal("3000.00")
+
+    # The lever-slider seeding reads the anchored baselines: the 3-month
+    # window ends at the latest tx month, so Salary averages 3000.00 x 3 / 3
+    # = 3000.00 — not the calendar-diluted 3000.00 x 2 / 3 = 2000.00.
+    baselines = client.get("/api/incomes/category-baselines")
+    assert baselines.status_code == 200, baselines.text
+    baseline_data = baselines.json()
+    assert baseline_data["baseline_months"] == 3
+    assert baseline_data["categories"]["Salary"] == "3000.00"
+
+    # An empty ledger keeps the calendar-anchored fallback (average zero).
+    client.put("/api/incomes/settings", json={"history_months": 6})
+    listed = client.get("/api/tracker/transactions").json()
+    assert listed, "fixture rows should exist before the cleanup"
+    for row in listed:
+        delete = client.delete(f"/api/tracker/transactions/{row['id']}")
+        assert delete.status_code == 200, delete.text
+    empty = client.get("/api/incomes/forecast?months=2")
+    assert empty.status_code == 200, empty.text
+    assert Decimal(empty.json()["history_monthly_average"]) == Decimal("0.00")
+    assert Decimal(empty.json()["points"][0]["projected_income"]) == Decimal(
+        "0.00"
+    )
