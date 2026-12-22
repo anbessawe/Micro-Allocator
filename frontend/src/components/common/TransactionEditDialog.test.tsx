@@ -95,12 +95,15 @@ function stubGet(overrides: Record<string, unknown> = {}) {
  * Find the dialog's "Income source" SelectTrigger by its aria-label — the
  * Radix Select trigger is a `<button role="combobox">`, but matching by
  * the aria-label attribute avoids relying on the computed accessible name
- * (the dialog's own title participates in it).
+ * (the dialog's own title participates in it). Returns `null` while the
+ * sources fetch is still loading (the placeholder renders instead), so
+ * callers must re-query inside `waitFor` — a captured reference goes stale
+ * on slow CI runners.
  */
-function sourceSelectTrigger(): HTMLElement | undefined {
+function sourceSelectTrigger(): HTMLElement | null {
   return document.querySelector("[aria-label='Income source']") as
     | HTMLElement
-    | undefined;
+    | null;
 }
 
 describe("TransactionEditDialog", () => {
@@ -252,13 +255,16 @@ describe("TransactionEditDialog", () => {
     await waitFor(() => {
       expect(screen.getByText("Loading sources…")).toBeInTheDocument();
     });
-    const sourceSelect = sourceSelectTrigger();
-    expect(sourceSelect).not.toBeUndefined();
+    // Re-query inside waitFor: on slow runners the sources fetch resolves
+    // after the first capture, replacing the placeholder with the trigger.
     await waitFor(() => {
-      expect(sourceSelect).toHaveTextContent("Unassigned");
+      const trigger = sourceSelectTrigger();
+      expect(trigger).not.toBeNull();
+      expect(trigger).toHaveTextContent("Unassigned");
     });
+    const sourceSelect = sourceSelectTrigger() as HTMLElement;
     // Open the Select.
-    fireEvent.click(sourceSelect as HTMLElement);
+    fireEvent.click(sourceSelect);
     await waitFor(() => {
       // The hidden native <option> and the rendered item both carry the name.
       expect(screen.getAllByText("Assurecare").length).toBeGreaterThan(0);
