@@ -37,6 +37,7 @@ import {
   fileToBase64,
   MAX_DOCUMENT_TEXT_CHARS,
   MAX_UPLOAD_BYTES,
+  mortgageScheduleSeed,
 } from "@/lib/documents";
 import { safeErrorMessage } from "@/lib/format";
 import { buildCommitRows } from "@/lib/imports";
@@ -69,6 +70,8 @@ import type {
   DocumentPreview,
   ImportCommitResult,
   ImportPreview,
+  MortgageSuggestion,
+  RecurringEntry,
 } from "@/types";
 
 /** A scanned file held until its pipeline runs: scan metadata + the File.
@@ -284,6 +287,7 @@ export function ImportsInbox() {
           accountSelections: {},
           tinRevealed: false,
           commitResult: null,
+          seedBusy: false,
         });
       }
     }
@@ -449,6 +453,8 @@ export function ImportsInbox() {
           result.account_labels ?? [],
           result.account_matches ?? [],
         ),
+        commitResult: null,
+        seedBusy: false,
         error: null,
       }));
     } catch (err) {
@@ -510,6 +516,8 @@ export function ImportsInbox() {
       preview: null,
       editedFields: {},
       tinRevealed: false,
+      commitResult: null,
+      seedBusy: false,
       error: null,
     }));
     pendingRef.current.push({
@@ -635,6 +643,30 @@ export function ImportsInbox() {
       item.accountSelections,
     );
     return ids.length > 0 ? ids : undefined;
+  }
+
+  /**
+   * §12.7f follow-up: seed the mortgage schedule from a committed
+   * statement's suggestion (the confirmation panel's one-step action).
+   * Posts the suggestion straight to POST /api/tracker/recurring — the
+   * same shape the MortgageSummaryCard's seed button uses.
+   */
+  async function seedMortgageSchedule(
+    item: DocumentQueueItem,
+    suggestion: MortgageSuggestion,
+  ): Promise<void> {
+    patchDocumentItem(item.key, (entry) => ({ ...entry, seedBusy: true }));
+    try {
+      await api.post<RecurringEntry>("/api/tracker/recurring", {
+        kind: suggestion.kind,
+        ...mortgageScheduleSeed(suggestion),
+      });
+      toast.success("Mortgage schedule seeded — edit it in Recurring schedules.");
+    } catch (err) {
+      toast.error(safeErrorMessage(err));
+    } finally {
+      patchDocumentItem(item.key, (entry) => ({ ...entry, seedBusy: false }));
+    }
   }
 
   /** Commit a document item with its EDITED fields (its own Commit button). */
@@ -1023,6 +1055,9 @@ export function ImportsInbox() {
                 }
                 onToggleTin={() => handleToggleTin(item.key)}
                 onCommit={() => void commitDocument(documentItem)}
+                onSeedSchedule={(suggestion) =>
+                  void seedMortgageSchedule(documentItem, suggestion)
+                }
               />
             );
           })}

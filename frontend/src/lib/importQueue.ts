@@ -100,6 +100,8 @@ export interface DocumentQueueItem extends QueueItemBase {
   /** §11.5b: whether this item's TIN/EIN row is revealed. */
   tinRevealed: boolean;
   commitResult: DocumentCommitResult | null;
+  /** §12.7f follow-up: whether the mortgage schedule-seed POST is in flight. */
+  seedBusy: boolean;
 }
 
 /**

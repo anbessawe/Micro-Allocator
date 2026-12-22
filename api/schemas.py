@@ -2204,6 +2204,12 @@ class DocumentCommitResult(BaseModel):
     #: whose rows are bound — either to a user-selected/pre-matched account
     #: or to an account the commit auto-created. Empty when nothing bound.
     bound_accounts: List[CommittedAccountLabel] = []
+    #: Mortgage commits only: the suggested recurring-schedule payload
+    #: (identical shape to :class:`MortgageSuggestionResponse`) so the
+    #: commit response can offer "seed the monthly schedule" in one step.
+    #: Null when the statement cannot seed one (missing/non-positive
+    #: ``total_payment``).
+    schedule_suggestion: Optional[MortgageSuggestionResponse] = None
     warnings: List[str]
 
 

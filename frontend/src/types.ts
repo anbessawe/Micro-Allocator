@@ -966,6 +966,13 @@ export interface DocumentCommitResult {
    * whose rows are bound — either to a user-selected/pre-matched account or
    * to an account the commit auto-created. Empty when nothing bound. */
   bound_accounts?: CommittedAccountLabel[];
+  /**
+   * Mortgage commits only: the suggested recurring-schedule payload the
+   * confirmation panel offers as a one-step "Seed monthly schedule"
+   * action. Null when the statement cannot seed one (missing or
+   * non-positive ``total_payment``).
+   */
+  schedule_suggestion?: MortgageSuggestion | null;
   warnings: string[];
 }
 

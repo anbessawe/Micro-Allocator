@@ -41,6 +41,7 @@ from api.schemas import (
     ImportCommitRequest,
     ImportCommitRow,
     ImportPreviewRequest,
+    MortgageSuggestionResponse,
 )
 from api.services import imports as imports_service
 
@@ -1829,6 +1830,7 @@ def commit_document(
     skipped_duplicates = 0
     batch_ids: List[int] = []
     bound_accounts: List[CommittedAccountLabel] = []
+    schedule_suggestion: Optional[MortgageSuggestionResponse] = None
 
     if kind == "w2":
         assert isinstance(fields_model, W2Fields)
@@ -1839,7 +1841,25 @@ def commit_document(
         warnings.extend(_tax1099_commit_warnings(db, fields_model))
     elif kind == "mortgage":
         assert isinstance(fields_model, MortgageFields)
-        document_id = _commit_mortgage(db, fields_model, fingerprint)
+        statement_id = _commit_mortgage(db, fields_model, fingerprint)
+        document_id = statement_id
+        # The schedule-seed offer (§12.7f follow-up): the commit response
+        # carries the suggestion so the confirmation panel can offer
+        # "seed the monthly schedule" in one step — no second navigation.
+        statement = db.get(MortgageStatement, statement_id)
+        if statement is not None:
+            suggestion = mortgage_schedule_suggestion(db, statement)
+            if suggestion is not None:
+                schedule_suggestion = MortgageSuggestionResponse(
+                    kind=suggestion["kind"],  # type: ignore[arg-type]
+                    description=str(suggestion["description"]),
+                    category=str(suggestion["category"]),
+                    amount=suggestion["amount"],  # type: ignore[arg-type]
+                    start_date=suggestion["start_date"],  # type: ignore[arg-type]
+                    duration_months=int(suggestion["duration_months"]),  # type: ignore[arg-type]
+                    cadence=str(suggestion["cadence"]),
+                    notes=str(suggestion["notes"]),
+                )
     else:
         assert isinstance(fields_model, BankStatementFields)
         if fields_model.rows:
@@ -1876,6 +1896,7 @@ def commit_document(
         batch_id=batch_ids[0] if batch_ids else None,
         batch_ids=batch_ids,
         bound_accounts=bound_accounts,
+        schedule_suggestion=schedule_suggestion,
         warnings=warnings,
     )
 

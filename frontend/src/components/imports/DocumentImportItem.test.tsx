@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DocumentImportItem } from "@/components/imports/DocumentImportItem";
 import type { DocumentQueueItem } from "@/lib/importQueue";
-import type { Account, DocumentKind, DocumentPreview } from "@/types";
+import type { Account, DocumentKind, DocumentPreview, MortgageSuggestion } from "@/types";
 
 vi.mock("@/lib/api", () => ({
   api: {
@@ -64,6 +64,7 @@ function documentItem(
     accountSelections: {},
     tinRevealed: false,
     commitResult: null,
+    seedBusy: false,
     ...overrides,
   };
 }
@@ -95,19 +96,22 @@ interface ItemHandlers {
   onEditedFieldChange: (key: string, value: string) => void;
   onToggleTin: () => void;
   onCommit: () => void;
+  onSeedSchedule?: (suggestion: MortgageSuggestion) => void;
 }
 
 function renderReviewed(
   previewOverrides: Partial<DocumentPreview> = {},
   extra: Partial<DocumentQueueItem> = {},
+  handlers: Partial<ItemHandlers> = {},
 ) {
-  const handlers: ItemHandlers = {
+  const allHandlers: ItemHandlers = {
     onChangeKind: vi.fn(),
     onRetry: vi.fn(),
     onRemove: vi.fn(),
     onEditedFieldChange: vi.fn(),
     onToggleTin: vi.fn(),
     onCommit: vi.fn(),
+    ...handlers,
   };
   const base = documentItem({
     preview: preview({ fields: W2_FIELDS, ...previewOverrides }),
@@ -130,10 +134,10 @@ function renderReviewed(
   render(
     <DocumentImportItem
       item={base}
-      {...handlers}
+      {...allHandlers}
     />,
   );
-  return { handlers, item: base };
+  return { handlers: allHandlers, item: base };
 }
 
 beforeEach(() => {
@@ -482,6 +486,76 @@ describe("DocumentImportItem — lifecycle states", () => {
     const { handlers } = renderReviewed();
     fireEvent.click(screen.getByRole("button", { name: /Remove/i }));
     expect(handlers.onRemove).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers the one-step schedule seed for a mortgage commit (§12.7f)", () => {
+    const suggestion: MortgageSuggestion = {
+      kind: "payment",
+      description: "PIEDMONT MORTGAGE mortgage",
+      category: "Mortgage",
+      amount: "1850.00",
+      start_date: "2026-11-15",
+      duration_months: 225,
+      cadence: "monthly",
+      notes: "Auto-filled from the 2026-11-01 mortgage statement.",
+    };
+    const onSeedSchedule = vi.fn();
+    renderReviewed(
+      { kind: "mortgage" },
+      {
+        kind: "mortgage",
+        status: "committed",
+        commitResult: {
+          status: "committed",
+          document_id: 7,
+          imported: 0,
+          skipped_duplicates: 0,
+          batch_id: null,
+          batch_ids: [],
+          schedule_suggestion: suggestion,
+          warnings: [],
+        },
+      },
+      { onSeedSchedule },
+    );
+
+    expect(
+      screen.getByText((content) =>
+        content.startsWith("Saved mortgage statement."),
+      ),
+    ).toBeInTheDocument();
+    // The horizon is surfaced in the offer copy.
+    expect(screen.getByText(/225 months to payoff/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Seed monthly schedule/i }));
+    expect(onSeedSchedule).toHaveBeenCalledWith(suggestion);
+  });
+
+  it("keeps the plain summary when the mortgage commit has no suggestion", () => {
+    renderReviewed(
+      { kind: "mortgage" },
+      {
+        kind: "mortgage",
+        status: "committed",
+        commitResult: {
+          status: "committed",
+          document_id: 8,
+          imported: 0,
+          skipped_duplicates: 0,
+          batch_id: null,
+          batch_ids: [],
+          schedule_suggestion: null,
+          warnings: [],
+        },
+      },
+    );
+    expect(
+      screen.getByText((content) =>
+        content.startsWith("Saved mortgage statement."),
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Seed monthly schedule/i }),
+    ).not.toBeInTheDocument();
   });
 });
 

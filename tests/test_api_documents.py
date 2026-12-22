@@ -1733,6 +1733,117 @@ def test_mortgage_schedule_suggestion_seeds_payment_payload(
     assert "2026-11-01" in payload["notes"]
 
 
+def test_commit_mortgage_carries_schedule_suggestion(
+    client: TestClient, monkeypatch
+) -> None:
+    """The mortgage commit response offers the schedule-seed suggestion.
+
+    §12.7f follow-up: the commit result now carries the suggestion (the
+    same payload GET .../schedule-suggestion returns) so the confirmation
+    panel can seed the schedule in one step.
+    """
+    _login(client)
+    statement = MortgageFields(
+        lender="PIEDMONT MORTGAGE",
+        loan_number="PM-99001",
+        statement_date="2026-11-01",
+        due_day=15,
+        total_payment="1850.00",
+        principal="900.00",
+        interest="650.00",
+        escrow="300.00",
+        remaining_balance="240000.00",
+        interest_rate_percent="6.5000",
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(statement))
+    committed = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "mortgage.txt",
+            "content_type": "text/plain",
+            "text": "Mortgage statement",
+            "kind": "mortgage",
+        },
+    )
+    assert committed.status_code == 201, committed.text
+    body = committed.json()
+    suggestion = body["schedule_suggestion"]
+    assert suggestion is not None
+    assert suggestion["kind"] == "payment"
+    assert "PIEDMONT MORTGAGE" in suggestion["description"]
+    assert suggestion["category"] == "Mortgage"
+    assert suggestion["amount"] == "1850.00"
+    assert suggestion["start_date"] == "2026-11-15"
+    assert suggestion["cadence"] == "monthly"
+    assert suggestion["duration_months"] == 225
+    # The committed statement id matches the suggestion's source statement.
+    assert body["document_id"] is not None
+
+
+def test_commit_mortgage_without_total_payment_has_no_suggestion(
+    client: TestClient, monkeypatch
+) -> None:
+    """A statement without a usable payment carries no schedule suggestion."""
+    _login(client)
+    statement = MortgageFields(
+        lender="PIEDMONT MORTGAGE",
+        loan_number="PM-99001",
+        statement_date="2026-11-01",
+        due_day=15,
+        total_payment=None,
+        principal=None,
+        interest=None,
+        escrow=None,
+        remaining_balance=None,
+        interest_rate_percent=None,
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(statement))
+    committed = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "mortgage-no-payment.txt",
+            "content_type": "text/plain",
+            "text": "Mortgage statement",
+            "kind": "mortgage",
+        },
+    )
+    assert committed.status_code == 201, committed.text
+    assert committed.json()["schedule_suggestion"] is None
+
+
+def test_commit_w2_has_no_schedule_suggestion(
+    client: TestClient, monkeypatch
+) -> None:
+    """Non-mortgage kinds never carry a schedule suggestion."""
+    _login(client)
+    w2 = W2Fields(
+        employer="ACME ROBOTICS INC",
+        ein="12-3456789",
+        tax_year=2025,
+        box1_wages="85000.00",
+        box2_federal_withheld="12000.00",
+        box3_ss_wages="85000.00",
+        box4_ss_tax="5270.00",
+        box5_medicare_wages="85000.00",
+        box6_medicare_tax="1232.50",
+        box16_state_wages="85000.00",
+        box17_state_tax="3400.00",
+        state="GA",
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(w2))
+    committed = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "w2.txt",
+            "content_type": "text/plain",
+            "text": "W-2",
+            "kind": "w2",
+        },
+    )
+    assert committed.status_code == 201, committed.text
+    assert committed.json()["schedule_suggestion"] is None
+
+
 def test_mortgage_schedule_suggestion_clamps_out_of_range_due_day(
     client: TestClient, monkeypatch
 ) -> None:

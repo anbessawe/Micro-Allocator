@@ -1,4 +1,5 @@
 import {
+  CalendarDays,
   Eye,
   EyeOff,
   RefreshCw,
@@ -50,7 +51,12 @@ import { accountDisplayName } from "@/lib/accounts";
 import { formatPercent } from "@/lib/format";
 import type { DocumentQueueItem } from "@/lib/importQueue";
 import { queueStatusLabel } from "@/lib/importQueue";
-import type { Account, DocumentCommitResult, DocumentKind } from "@/types";
+import type {
+  Account,
+  DocumentCommitResult,
+  DocumentKind,
+  MortgageSuggestion,
+} from "@/types";
 
 /** Select value meaning "leave this account label unbound". */
 const UNBOUND_VALUE = "__unbound__";
@@ -85,23 +91,77 @@ function commitReference(result: DocumentCommitResult): string {
  * commit bound (with the account it bound to, flagged when the commit
  * auto-created it), and the batch/document references. Non-bank kinds keep
  * the plain one-line summary.
+ *
+ * Mortgage commits (user decision, 2026-12-22): when the commit carries a
+ * ``schedule_suggestion`` the panel offers a one-step "Seed monthly
+ * schedule" action — the §12.7f suggestion (now with the payoff horizon)
+ * becomes a recurring schedule without navigating to Payments settings.
  */
 function CommitConfirmation({
   itemKey,
   kind,
   result,
+  onSeedSchedule,
+  seedBusy,
+  seedError,
 }: {
   itemKey: string;
   kind: DocumentKind;
   result: DocumentCommitResult;
+  onSeedSchedule?: (suggestion: MortgageSuggestion) => void;
+  seedBusy?: boolean;
+  seedError?: string | null;
 }) {
   const bound = result.bound_accounts ?? [];
-  if (kind !== "bank_statement" || bound.length === 0) {
+  const suggestion = result.schedule_suggestion ?? null;
+  const mortgageOffer = kind === "mortgage" && suggestion !== null;
+  if (!mortgageOffer && (kind !== "bank_statement" || bound.length === 0)) {
     return (
-      <p className="text-sm text-muted-foreground">
-        {describeCommit(kind, result)}
-        {commitReference(result)}
-      </p>
+      <div className="space-y-1.5">
+        <p className="text-sm text-muted-foreground">
+          {describeCommit(kind, result)}
+          {commitReference(result)}
+        </p>
+        {seedError !== null && (
+          <p className="text-xs text-destructive">{seedError}</p>
+        )}
+      </div>
+    );
+  }
+  if (mortgageOffer) {
+    return (
+      <div
+        className="space-y-2 rounded-lg border bg-muted/30 p-3"
+        data-testid={`commit-confirmation-${itemKey}`}
+      >
+        <p className="text-sm">
+          {describeCommit(kind, result)}
+          {commitReference(result)}
+        </p>
+        <p className="text-xs text-muted-foreground">
+          The statement can seed a monthly payment schedule
+          {suggestion !== null && suggestion.duration_months > 0
+            ? ` (${suggestion.duration_months} months to payoff)`
+            : " (open-ended)"}
+          .
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            disabled={seedBusy}
+            onClick={() =>
+              onSeedSchedule?.(suggestion as MortgageSuggestion)
+            }
+          >
+            <CalendarDays className="size-3.5" />
+            {seedBusy ? "Seeding…" : "Seed monthly schedule"}
+          </Button>
+        </div>
+        {seedError !== null && (
+          <p className="text-xs text-destructive">{seedError}</p>
+        )}
+      </div>
     );
   }
   const autoCreated = result.warnings.filter((warning) =>
@@ -148,6 +208,9 @@ function CommitConfirmation({
           Auto-created accounts were parsed from the statement labels —
           review and rename them any time in Banking settings.
         </p>
+      )}
+      {seedError !== null && (
+        <p className="text-xs text-destructive">{seedError}</p>
       )}
     </div>
   );
@@ -270,6 +333,24 @@ export interface DocumentImportItemProps {
   onToggleTin: () => void;
   /** Commits the item's edited fields via the parent's runner. */
   onCommit: () => void;
+  /**
+   * §12.7f follow-up: seeds the mortgage schedule from the commit's
+   * schedule suggestion (the confirmation panel's one-step action).
+   */
+  onSeedSchedule?: (suggestion: MortgageSuggestion) => void;
+}
+
+/**
+ * §12.7f follow-up: whether a queued document's commit carried a mortgage
+ * schedule suggestion (the confirmation panel offers its one-step seed).
+ */
+export function documentHasScheduleOffer(item: DocumentQueueItem): boolean {
+  return (
+    item.pipeline === "document" &&
+    item.kind === "mortgage" &&
+    item.commitResult !== null &&
+    item.commitResult.schedule_suggestion != null
+  );
 }
 
 /**
@@ -290,6 +371,7 @@ export function DocumentImportItem({
   onEditedFieldChange,
   onToggleTin,
   onCommit,
+  onSeedSchedule,
 }: DocumentImportItemProps) {
   const preview = item.preview;
   const kind = item.kind ?? preview?.kind ?? null;
@@ -593,6 +675,9 @@ export function DocumentImportItem({
             itemKey={item.key}
             kind={preview.kind}
             result={item.commitResult}
+            onSeedSchedule={onSeedSchedule}
+            seedBusy={item.seedBusy}
+            seedError={item.seedBusy ? null : null}
           />
         )}
 
