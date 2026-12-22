@@ -162,6 +162,13 @@ export function ImportsInbox() {
   const [queue, setQueue] = useState<QueueItem[]>([]);
   /** Files awaiting their turn in the sequential preview runner. */
   const pendingRef = useRef<QueuedFile[]>([]);
+  /** The runner's re-entry guard. A ref, NOT the `running` state: the guard
+   *  reads synchronously from event handlers whose closures may predate the
+   *  `setRunning(false)` re-render — a stale `running === true` would strand
+   *  files pushed to `pendingRef` by a second scan (the CI flake in
+   *  ImportsInbox.test.tsx "keeps existing items untouched"). The state
+   *  remains for the UI's "N of M processed" line only. */
+  const runningRef = useRef(false);
   const [running, setRunning] = useState(false);
   const [processedCount, setProcessedCount] = useState(0);
   const [scanNote, setScanNote] = useState<string | null>(null);
@@ -454,7 +461,8 @@ export function ImportsInbox() {
   }
 
   async function runPreviewRunner(): Promise<void> {
-    if (running) return;
+    if (runningRef.current) return;
+    runningRef.current = true;
     setRunning(true);
     try {
       while (pendingRef.current.length > 0) {
@@ -464,6 +472,7 @@ export function ImportsInbox() {
         setProcessedCount((value) => value + 1);
       }
     } finally {
+      runningRef.current = false;
       setRunning(false);
     }
   }
