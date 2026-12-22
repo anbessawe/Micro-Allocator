@@ -1439,3 +1439,200 @@ def test_debt_summary_two_loans_combined(client: TestClient) -> None:
     assert by_lender["NewRez"]["remaining_balance"] == "150000.00"
     assert data["total_balance"] == "360000.00"
     assert data["total_monthly_payment"] == "3250.00"
+
+
+# ---------------------------------------------------------------------------
+# Transfer edit + delete (the Banking-settings repair surface)
+# ---------------------------------------------------------------------------
+
+
+def _seed_transfer_pair(
+    client: TestClient,
+) -> tuple[dict, dict, dict, dict]:
+    """Two accounts + one paired transfer with its two legs.
+
+    Returns ``(from_account, to_account, outflow_leg, inflow_leg)``:
+    the money leaves ``from`` (negative leg, ``direction="outflow"``)
+    and arrives at ``to`` (positive leg, ``direction="inflow"``).
+    """
+    from api.models import Transaction, Transfer
+    from api.database import SessionLocal
+
+    from_account = _create_account(client)
+    to_account = _create_account(
+        client,
+        institution="Navy Federal",
+        kind="savings",
+        account_number="3097190072",
+        label="NFCU Savings",
+    )
+    day = datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc)
+    outflow = Transaction(
+        date=day,
+        description="Transfer To Checking",
+        amount="-250.00",
+        category="Transfers",
+        account_id=from_account["id"],
+    )
+    inflow = Transaction(
+        date=day,
+        description="Transfer From Shares",
+        amount="250.00",
+        category="Transfers",
+        account_id=to_account["id"],
+    )
+    with SessionLocal() as db:
+        db.add(outflow)
+        db.add(inflow)
+        db.flush()
+        from api.services.imports import pair_legs
+
+        pair_legs(db, [outflow, inflow])
+        db.commit()
+        transfer = db.query(Transfer).one()
+        transfer_id = transfer.id
+        outflow_id, inflow_id = outflow.id, inflow.id
+    return from_account, to_account, {"id": outflow_id}, {"id": inflow_id} | {"transfer_id": transfer_id}
+
+
+def test_transfer_update_requires_auth(client: TestClient) -> None:
+    response = client.put("/api/accounts/transfers/1", json={"note": "x"})
+    assert response.status_code == 401
+    response = client.request("DELETE", "/api/accounts/transfers/1")
+    assert response.status_code == 401
+
+
+def test_transfer_update_edits_sides_note_and_amount(client: TestClient) -> None:
+    """PUT /accounts/transfers/{id} mutates the row in place."""
+    _login(client)
+    _from, _to, outflow, rest = _seed_transfer_pair(client)
+    transfer_id = rest["transfer_id"]
+
+    response = client.put(
+        f"/api/accounts/transfers/{transfer_id}",
+        json={"note": "  monthly sweep  ", "amount": "300.00"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["id"] == transfer_id
+    assert body["note"] == "monthly sweep"
+    assert body["amount"] == "300.00"
+    assert body["from_label"] == "BOA Checking"
+    assert body["to_label"] == "NFCU Savings"
+    assert body["partially_bound"] is False
+
+    # The ledger reflects the edit.
+    ledger = client.get("/api/accounts/transfers").json()
+    row = next(
+        item for item in ledger["transfers"] if item["id"] == transfer_id
+    )
+    assert row["amount"] == "300.00"
+    assert row["note"] == "monthly sweep"
+
+
+def test_transfer_update_relinks_legs_and_clears_the_flag(client: TestClient) -> None:
+    """Re-linking the legs re-stamps pair id + direction and un-flags."""
+    _login(client)
+    from_account, to_account, outflow, rest = _seed_transfer_pair(client)
+    transfer_id = rest["transfer_id"]
+
+    # Detach both legs, then re-link them in reverse roles.
+    response = client.put(
+        f"/api/accounts/transfers/{transfer_id}",
+        json={
+            "outflow_leg_id": outflow["id"],
+            "inflow_leg_id": rest["id"],
+            "amount": "250.00",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["amount"] == "250.00"
+
+    # The reconciliation row is paired again (both legs linked, sides bound).
+    reconciliation = client.get("/api/accounts/reconciliation").json()
+    flagged = [row for row in reconciliation["transfers"] if not row["paired"]]
+    assert len(flagged) == 0
+
+
+def test_transfer_update_amount_leg_mismatch_is_rejected(client: TestClient) -> None:
+    """An explicit amount that disagrees with the outflow leg → 400."""
+    _login(client)
+    _from, _to, outflow, rest = _seed_transfer_pair(client)
+    transfer_id = rest["transfer_id"]
+
+    response = client.put(
+        f"/api/accounts/transfers/{transfer_id}",
+        json={"outflow_leg_id": outflow["id"], "amount": "999.99"},
+    )
+    assert response.status_code == 400, response.text
+    assert "does not match" in response.json()["detail"]
+
+
+def test_transfer_update_unknown_ids_are_not_found(client: TestClient) -> None:
+    _login(client)
+    _from, _to, _outflow, rest = _seed_transfer_pair(client)
+    transfer_id = rest["transfer_id"]
+
+    missing_transfer = client.put(
+        "/api/accounts/transfers/99999", json={"note": "ghost"}
+    )
+    assert missing_transfer.status_code == 404
+    assert missing_transfer.json()["detail"] == "Transfer not found"
+
+    missing_leg = client.put(
+        f"/api/accounts/transfers/{transfer_id}", json={"outflow_leg_id": 99999}
+    )
+    assert missing_leg.status_code == 404
+    assert missing_leg.json()["detail"] == "Outflow leg not found"
+
+    missing_account = client.put(
+        f"/api/accounts/transfers/{transfer_id}", json={"from_account_id": 99999}
+    )
+    assert missing_account.status_code == 404
+
+
+def test_transfer_update_blank_payload_is_rejected(client: TestClient) -> None:
+    _login(client)
+    _from, _to, _outflow, rest = _seed_transfer_pair(client)
+    response = client.put(f"/api/accounts/transfers/{rest['transfer_id']}", json={})
+    assert response.status_code == 400
+    assert "at least one field" in response.json()["detail"]
+
+
+def test_transfer_update_leg_collision_is_rejected(client: TestClient) -> None:
+    """The same leg on both sides → 400."""
+    _login(client)
+    _from, _to, outflow, rest = _seed_transfer_pair(client)
+    transfer_id = rest["transfer_id"]
+    response = client.put(
+        f"/api/accounts/transfers/{transfer_id}",
+        json={"outflow_leg_id": outflow["id"], "inflow_leg_id": outflow["id"]},
+    )
+    assert response.status_code == 400
+    assert "must differ" in response.json()["detail"]
+
+
+def test_transfer_delete_unlinks_its_legs(client: TestClient) -> None:
+    """DELETE removes the transfer; the legs survive as standalone rows."""
+    _login(client)
+    from api.models import Transaction, Transfer
+    from api.database import SessionLocal
+
+    _from, _to, outflow, rest = _seed_transfer_pair(client)
+    transfer_id = rest["transfer_id"]
+
+    response = client.request("DELETE", f"/api/accounts/transfers/{transfer_id}")
+    assert response.status_code == 200
+    assert response.json() == {"deleted": True}
+
+    with SessionLocal() as db:
+        assert db.get(Transfer, transfer_id) is None
+        for leg_id in (outflow["id"], rest["id"]):
+            leg = db.get(Transaction, leg_id)
+            assert leg is not None
+            assert leg.transfer_pair_id is None
+            assert leg.direction == "transfer"
+
+    again = client.request("DELETE", f"/api/accounts/transfers/{transfer_id}")
+    assert again.status_code == 404
+    assert again.json()["detail"] == "Transfer not found"

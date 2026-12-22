@@ -1147,6 +1147,22 @@ export interface TransfersResponse {
   transfer_count: number;
 }
 
+/**
+ * PUT /api/accounts/transfers/{id} body — every key present is updated.
+ * ``outflow_leg_id``/``inflow_leg_id`` re-link the pair's legs (the
+ * outflow leg is the money-leaving side); ``amount`` must then match the
+ * outflow leg's magnitude.
+ */
+export interface TransferUpdate {
+  transfer_date?: string;
+  amount?: string;
+  from_account_id?: number | null;
+  to_account_id?: number | null;
+  note?: string;
+  outflow_leg_id?: number | null;
+  inflow_leg_id?: number | null;
+}
+
 
 /** One calendar month of expected-vs-actual deposited income (S3). */
 export interface DepositReconciliationRow {

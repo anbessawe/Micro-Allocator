@@ -2472,6 +2472,52 @@ class AccountBindResult(BaseModel):
     account_id: int
 
 
+class TransferUpdate(BaseModel):
+    """Partial edit of one transfer row (the Banking-settings surface).
+
+    Every field is optional — the keys present are the fields updated.
+    ``outflow_leg_id``/``inflow_leg_id`` re-link the pair's legs: the
+    outflow leg is the money-LEAVING side (its account becomes
+    ``from_account_id`` unless ``from_account_id`` is given), the
+    inflow leg the money-ARRIVING side. When both legs are provided the
+    transfer amount is re-derived from the outflow leg's magnitude; a
+    given ``amount`` must then match. ``None`` on a leg id unlinks that
+    leg (keeping the other side's stamp).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    transfer_date: Optional[datetime] = None
+    amount: Optional[Decimal] = None
+    #: Account the money leaves (null unbinds the side).
+    from_account_id: Optional[int] = None
+    #: Account the money enters (null unbinds the side).
+    to_account_id: Optional[int] = None
+    note: Optional[str] = Field(default=None, max_length=300)
+    #: The money-leaving leg transaction to re-link to this transfer.
+    outflow_leg_id: Optional[int] = None
+    #: The money-arriving leg transaction to re-link to this transfer.
+    inflow_leg_id: Optional[int] = None
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def _validate_amount(cls, value: object) -> Optional[Decimal]:
+        if value is None:
+            return None
+        parsed = _strict_decimal(value, "amount")
+        if parsed <= Decimal("0.00"):
+            raise ValueError("Transfer amount must be positive")
+        return parsed
+
+    @field_validator("note")
+    @classmethod
+    def _strip_note(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped if stripped else ""
+
+
 class AccountActivityPoint(BaseModel):
     """One calendar month of one account's flows (Banking report)."""
 

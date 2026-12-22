@@ -25,6 +25,7 @@ from api.schemas import (
     AccountCreate,
     AccountUpdate,
     TransferRow,
+    TransferUpdate,
     TransfersResponse,
 )
 
@@ -365,6 +366,165 @@ def _account_label(account: Optional[Account]) -> str:
     if number != "":
         return f"{institution} {number}" if institution else number
     return institution
+
+
+def update_transfer(
+    db: Session, transfer_id: int, payload: TransferUpdate
+) -> Transfer:
+    """Apply one partial edit to a transfer; ``AccountNotFoundError`` missing.
+
+    The Banking-settings repair surface for the flagged reconciliation
+    rows. Semantics (mirroring ``pair_legs``'s conventions):
+
+    - ``outflow_leg_id`` re-links the money-LEAVING leg (the negative
+      one) — its ``account_id`` becomes ``from_account_id`` unless the
+      payload also names one; ``direction`` becomes ``"outflow"``.
+    - ``inflow_leg_id`` re-links the money-ARRIVING leg — same rule for
+      ``to_account_id``; ``direction`` becomes ``"inflow"``.
+    - ``None`` on a leg id UNLINKS that leg (``transfer_pair_id``/
+      ``direction`` cleared) without touching the other side.
+    - ``amount`` (when given) must match the outflow leg's magnitude
+      once the legs are settled — a mismatch is a ``ValueError`` (400).
+    - ``from_account_id``/``to_account_id`` validate against existing
+      accounts; ``note`` collapses whitespace.
+
+    The transfer date follows the outflow leg when one is provided
+    (``pair_legs`` stores the outflow leg's date) unless
+    ``transfer_date`` is given.
+    """
+    transfer = db.get(Transfer, transfer_id)
+    if transfer is None:
+        raise AccountNotFoundError("Transfer not found")
+
+    fields = payload.model_dump(exclude_unset=True)
+    if not fields:
+        raise ValueError("Provide at least one field to update")
+
+    outflow_leg: Optional[Transaction] = None
+    inflow_leg: Optional[Transaction] = None
+    if "outflow_leg_id" in fields:
+        if payload.outflow_leg_id is not None:
+            outflow_leg = db.get(Transaction, payload.outflow_leg_id)
+            if outflow_leg is None:
+                raise AccountNotFoundError("Outflow leg not found")
+            if outflow_leg.transfer_pair_id is not None and outflow_leg.transfer_pair_id != transfer_id:
+                raise ValueError(
+                    "The outflow leg already belongs to another transfer"
+                )
+        else:
+            # Unlink the current outflow leg (if this transfer owns one).
+            for leg in db.scalars(
+                select(Transaction).where(
+                    Transaction.transfer_pair_id == transfer_id,
+                    Transaction.direction == "outflow",
+                )
+            ).all():
+                leg.transfer_pair_id = None
+                leg.direction = None
+
+    if "inflow_leg_id" in fields:
+        if payload.inflow_leg_id is not None:
+            inflow_leg = db.get(Transaction, payload.inflow_leg_id)
+            if inflow_leg is None:
+                raise AccountNotFoundError("Inflow leg not found")
+            if inflow_leg.transfer_pair_id is not None and inflow_leg.transfer_pair_id != transfer_id:
+                raise ValueError(
+                    "The inflow leg already belongs to another transfer"
+                )
+        else:
+            for leg in db.scalars(
+                select(Transaction).where(
+                    Transaction.transfer_pair_id == transfer_id,
+                    Transaction.direction == "inflow",
+                )
+            ).all():
+                leg.transfer_pair_id = None
+                leg.direction = None
+
+    if outflow_leg is not None and inflow_leg is not None and outflow_leg.id == inflow_leg.id:
+        raise ValueError("The outflow and inflow legs must differ")
+
+    # Sides: an explicit account id wins; otherwise derive from the legs.
+    if "from_account_id" in fields:
+        if payload.from_account_id is not None:
+            if db.get(Account, payload.from_account_id) is None:
+                raise AccountNotFoundError("From account not found")
+            transfer.from_account_id = payload.from_account_id
+        elif outflow_leg is not None:
+            transfer.from_account_id = outflow_leg.account_id
+        else:
+            transfer.from_account_id = None
+    elif outflow_leg is not None and outflow_leg.account_id is not None:
+        transfer.from_account_id = outflow_leg.account_id
+
+    if "to_account_id" in fields:
+        if payload.to_account_id is not None:
+            if db.get(Account, payload.to_account_id) is None:
+                raise AccountNotFoundError("To account not found")
+            transfer.to_account_id = payload.to_account_id
+        elif inflow_leg is not None:
+            transfer.to_account_id = inflow_leg.account_id
+        else:
+            transfer.to_account_id = None
+    elif inflow_leg is not None and inflow_leg.account_id is not None:
+        transfer.to_account_id = inflow_leg.account_id
+
+    # Legs: stamp pair id + direction; the date follows the outflow leg.
+    if outflow_leg is not None:
+        outflow_leg.transfer_pair_id = transfer_id
+        outflow_leg.direction = "outflow"
+        if "transfer_date" not in fields:
+            transfer.transfer_date = outflow_leg.date
+    if inflow_leg is not None:
+        inflow_leg.transfer_pair_id = transfer_id
+        inflow_leg.direction = "inflow"
+
+    # Amount: explicit value wins, else the outflow leg's magnitude.
+    if "amount" in fields:
+        amount = money(payload.amount, field="amount")
+        if outflow_leg is not None:
+            leg_magnitude = abs(
+                money(parse_decimal(outflow_leg.amount, field="amount"), field="amount")
+            )
+            if amount != leg_magnitude:
+                raise ValueError(
+                    f"Transfer amount {amount} does not match the outflow "
+                    f"leg's {leg_magnitude}"
+                )
+        transfer.amount = amount
+    elif outflow_leg is not None:
+        transfer.amount = abs(
+            money(parse_decimal(outflow_leg.amount, field="amount"), field="amount")
+        )
+
+    if "transfer_date" in fields and payload.transfer_date is not None:
+        transfer.transfer_date = payload.transfer_date
+    if "note" in fields and payload.note is not None:
+        transfer.note = _collapse(payload.note)
+
+    db.commit()
+    db.refresh(transfer)
+    return transfer
+
+
+def delete_transfer(db: Session, transfer_id: int) -> bool:
+    """Delete one transfer row; unlink (don't delete) its legs.
+
+    The legs survive as standalone transfer rows (``direction`` resets
+    to ``"transfer"`` so the Banking-settings backfill can re-pair
+    them); ``False`` when the transfer is missing.
+    """
+    transfer = db.get(Transfer, transfer_id)
+    if transfer is None:
+        return False
+    for leg in db.scalars(
+        select(Transaction).where(Transaction.transfer_pair_id == transfer_id)
+    ).all():
+        leg.transfer_pair_id = None
+        leg.direction = "transfer"
+    db.delete(transfer)
+    db.commit()
+    return True
 
 
 def transfers_ledger(db: Session) -> TransfersResponse:

@@ -39,6 +39,8 @@ export interface GridActionContext {
   onDelete?: (id: number) => void;
   /** Open the inline edit dialog for the row (Payments/Incomes grids). */
   onEdit?: (row: Record<string, unknown>) => void;
+  /** Open the transfer edit dialog (Banking transfer grids). */
+  onEditTransfer?: (row: Record<string, unknown>) => void;
   busyIds?: number[];
 }
 
@@ -86,6 +88,32 @@ export function EditActionCell(params: ICellRendererParams) {
       disabled={busy}
       aria-label={`Edit record ${row.id}`}
       onClick={() => context.onEdit?.(row)}
+    >
+      <Pencil className="size-3.5" />
+      {busy ? "…" : "Edit"}
+    </Button>
+  );
+}
+
+/**
+ * Edit action for transfer-ledger rows: opens the transfer edit dialog
+ * (sides, legs, note, amount). Renders nothing when the parent did not
+ * wire ``onEditTransfer`` into the grid context.
+ */
+export function EditTransferActionCell(params: ICellRendererParams) {
+  const context = (params.context ?? {}) as GridActionContext;
+  const row = params.data as GridRow | null | undefined;
+  if (!row || typeof row.id !== "number" || !context.onEditTransfer) return null;
+  const busy = context.busyIds?.includes(row.id) ?? false;
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="h-7 px-2"
+      disabled={busy}
+      aria-label={`Edit transfer ${row.id}`}
+      onClick={() => context.onEditTransfer?.(row)}
     >
       <Pencil className="size-3.5" />
       {busy ? "…" : "Edit"}

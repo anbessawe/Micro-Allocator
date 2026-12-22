@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from typing import List
+from typing import Dict, List
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from api.auth import require_user
-from api.database import get_db
+from api.database import get_db, money, parse_decimal
+from api.models import Transfer
 from api.schemas import (
     AccountActivityResponse,
     AccountBindRequest,
@@ -20,6 +21,8 @@ from api.schemas import (
     BankingForecastResponse,
     DebtSummaryResponse,
     ReconciliationResponse,
+    TransferRow,
+    TransferUpdate,
     TransfersResponse,
 )
 from api.services import accounts as accounts_service
@@ -99,6 +102,76 @@ def list_transfers(
 ) -> TransfersResponse:
     """The transfer ledger: one row per inter-account move (S2 / D2)."""
     return accounts_service.transfers_ledger(db)
+
+
+@router.put("/transfers/{transfer_id}", response_model=TransferRow)
+def update_transfer(
+    transfer_id: int,
+    payload: TransferUpdate,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> TransferRow:
+    """Partial edit of one transfer (sides, legs, note, amount, date).
+
+    404 for an unknown transfer/leg/account id; 400 on a validation
+    failure (leg collision, amount mismatch, blank update).
+    """
+    try:
+        transfer = accounts_service.update_transfer(db, transfer_id, payload)
+    except accounts_service.AccountNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+    return _transfer_row_response(transfer, db)
+
+
+@router.delete("/transfers/{transfer_id}")
+def delete_transfer(
+    transfer_id: int,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> dict:
+    """Delete one transfer; its legs survive as standalone rows."""
+    if not accounts_service.delete_transfer(db, transfer_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Transfer not found",
+        )
+    return {"deleted": True}
+
+
+def _transfer_row_response(transfer: Transfer, db: Session) -> TransferRow:
+    """The ledger row for one (possibly just-edited) transfer.
+
+    Mirrors the service's ``transfers_ledger`` row shape: the account
+    labels come from the bound sides and ``partially_bound`` flags a
+    missing side.
+    """
+    labels: Dict[int, str] = {
+        account.id: accounts_service._account_label(account)
+        for account in accounts_service._list_accounts(db)
+    }
+    amount = money(
+        parse_decimal(transfer.amount, field="transfers.amount"),
+        field="transfers.amount",
+    )
+    return TransferRow(
+        id=transfer.id,
+        transfer_date=transfer.transfer_date,
+        amount=amount,
+        from_account_id=transfer.from_account_id,
+        to_account_id=transfer.to_account_id,
+        from_label=labels.get(transfer.from_account_id or -1, ""),
+        to_label=labels.get(transfer.to_account_id or -1, ""),
+        note=accounts_service._collapse(transfer.note),
+        partially_bound=(
+            transfer.from_account_id is None or transfer.to_account_id is None
+        ),
+    )
 
 
 @router.get("/reconciliation", response_model=ReconciliationResponse)

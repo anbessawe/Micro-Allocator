@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BankingReportTab } from "@/pages/banking/BankingReportTab";
@@ -177,5 +177,75 @@ describe("BankingReportTab", () => {
       expect(screen.getByText("Something went wrong")).toBeInTheDocument();
     });
     expect(screen.getByText("Recon blew up")).toBeInTheDocument();
+  });
+
+  it("opens the transfer edit dialog from a flagged reconciliation row", async () => {
+    stubApiGet({
+      "/api/accounts/reconciliation": {
+        ...RECONCILIATION,
+        flagged_transfer_count: 1,
+        status: "review",
+        transfers: [
+          {
+            transfer: {
+              id: 8,
+              transfer_date: "2026-12-15T00:00:00",
+              amount: "300.00",
+              from_account_id: 1,
+              to_account_id: null,
+              from_label: "BOA Checking",
+              to_label: "",
+              note: "Single leg",
+              partially_bound: true,
+            },
+            paired: false,
+            flag: "An account side is unbound",
+          },
+        ],
+      },
+      "/api/accounts/transfers": {
+        transfers: [
+          {
+            id: 8,
+            transfer_date: "2026-12-15T00:00:00",
+            amount: "300.00",
+            from_account_id: 1,
+            to_account_id: null,
+            from_label: "BOA Checking",
+            to_label: "",
+            note: "Single leg",
+            partially_bound: true,
+          },
+        ],
+        total_transfers: "300.00",
+        transfer_count: 1,
+      },
+    });
+    vi.mocked(api.put).mockResolvedValue({ id: 8 } as never);
+    render(<BankingReportTab />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Transfer leg accounting")).toBeInTheDocument();
+    });
+    // The reconciliation grid carries the Edit action; open it.
+    fireEvent.click(screen.getAllByRole("button", { name: /Edit transfer/ })[0]);
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: "Edit transfer" })).toBeInTheDocument();
+    });
+    // Pre-filled from the row.
+    expect(screen.getByLabelText("Note")).toHaveValue("Single leg");
+    expect(screen.getByLabelText("Amount")).toHaveValue("300.00");
+
+    // Change the note and save via PUT.
+    fireEvent.change(screen.getByLabelText("Note"), {
+      target: { value: "Fixed leg pairing" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => {
+      expect(api.put).toHaveBeenCalledWith(
+        "/api/accounts/transfers/8",
+        expect.objectContaining({ note: "Fixed leg pairing" }),
+      );
+    });
   });
 });

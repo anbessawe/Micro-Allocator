@@ -4,11 +4,14 @@ import { Landmark, RefreshCw } from "lucide-react";
 
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
+import { TransferEditDialog } from "@/components/banking/TransferEditDialog";
 import { DataGrid } from "@/components/grid/DataGrid";
 import {
   dateFormatter,
   moneyFormatter,
   signedMoneyFormatter,
+  EditTransferActionCell,
+  type GridActionContext,
 } from "@/components/grid/renderers";
 import { Button } from "@/components/ui/button";
 import {
@@ -29,6 +32,7 @@ import {
 import { formatMoney } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
+import { toast } from "sonner";
 import type {
   Account,
   AccountActivityPoint,
@@ -56,6 +60,15 @@ const transferColumns: ColDef<TransferRow>[] = [
   { field: "to_label", headerName: "To", minWidth: 170 },
   { field: "amount", headerName: "Amount", valueFormatter: moneyFormatter },
   { field: "note", headerName: "Note", minWidth: 200 },
+  {
+    colId: "edit",
+    headerName: "",
+    maxWidth: 120,
+    sortable: false,
+    filter: false,
+    resizable: false,
+    cellRenderer: EditTransferActionCell,
+  },
 ];
 
 const depositColumns: ColDef<DepositReconciliationRow>[] = [
@@ -95,6 +108,15 @@ const transferReconciliationColumns: ColDef<TransferReconciliationRow>[] = [
       params.value ? "Paired" : "Flagged",
   },
   { field: "flag", headerName: "Flag", minWidth: 160 },
+  {
+    colId: "edit",
+    headerName: "",
+    maxWidth: 120,
+    sortable: false,
+    filter: false,
+    resizable: false,
+    cellRenderer: EditTransferActionCell,
+  },
 ];
 
 function ReconcileCards() {
@@ -102,6 +124,12 @@ function ReconcileCards() {
     () => api.get<ReconciliationResponse>("/api/accounts/reconciliation"),
     [],
   );
+  const accounts = useAsyncData<AccountsResponse>(
+    () => api.get<AccountsResponse>("/api/accounts"),
+    [],
+  );
+  /** The transfer row currently open in the edit dialog (null = closed). */
+  const [editRow, setEditRow] = useState<TransferRow | null>(null);
   const data = reconciliation.data;
   return (
     <Card>
@@ -187,6 +215,14 @@ function ReconcileCards() {
                     280,
                     Math.max(140, 92 + data.transfers.length * 40),
                   )}
+                  context={
+                    {
+                      onEditTransfer: (row: Record<string, unknown>) =>
+                        setEditRow(
+                          (row as unknown as TransferReconciliationRow).transfer,
+                        ),
+                    } satisfies GridActionContext
+                  }
                   getRowId={({ data: row }) => String(row.transfer.id)}
                 />
               ) : (
@@ -216,6 +252,28 @@ function ReconcileCards() {
                 />
               )}
             </div>
+
+            {editRow !== null && (
+              <TransferEditDialog
+                row={editRow}
+                accounts={accounts.data?.accounts ?? []}
+                accountsLoading={accounts.loading && accounts.data === null}
+                accountsError={accounts.error}
+                onRetryAccounts={accounts.reload}
+                onCancel={() => setEditRow(null)}
+                onSaved={() => {
+                  setEditRow(null);
+                  toast.success("Transfer updated");
+                  reconciliation.reload();
+                  accounts.reload();
+                }}
+                onDeleted={() => {
+                  setEditRow(null);
+                  toast.success("Transfer deleted");
+                  reconciliation.reload();
+                }}
+              />
+            )}
           </>
         )}
       </CardContent>
@@ -320,6 +378,12 @@ function TransfersCard() {
     [],
   );
   const data = transfers.data;
+  const accounts = useAsyncData<AccountsResponse>(
+    () => api.get<AccountsResponse>("/api/accounts"),
+    [],
+  );
+  /** The transfer row currently open in the edit dialog (null = closed). */
+  const [editRow, setEditRow] = useState<TransferRow | null>(null);
   return (
     <Card>
       <CardHeader>
@@ -358,12 +422,39 @@ function TransfersCard() {
                   320,
                   Math.max(140, 92 + data.transfers.length * 40),
                 )}
+                context={
+                  {
+                    onEditTransfer: (row: Record<string, unknown>) =>
+                      setEditRow(row as unknown as TransferRow),
+                  } satisfies GridActionContext
+                }
                 getRowId={({ data: row }) => String(row.id)}
               />
             ) : (
               <EmptyState
                 title="No transfers yet"
                 description="Import a card payment (Payment/Credit rows) or a combined statement with internal transfer legs to build the ledger."
+              />
+            )}
+            {editRow !== null && (
+              <TransferEditDialog
+                row={editRow}
+                accounts={accounts.data?.accounts ?? []}
+                accountsLoading={accounts.loading && accounts.data === null}
+                accountsError={accounts.error}
+                onRetryAccounts={accounts.reload}
+                onCancel={() => setEditRow(null)}
+                onSaved={() => {
+                  setEditRow(null);
+                  toast.success("Transfer updated");
+                  transfers.reload();
+                  accounts.reload();
+                }}
+                onDeleted={() => {
+                  setEditRow(null);
+                  toast.success("Transfer deleted");
+                  transfers.reload();
+                }}
               />
             )}
           </>
