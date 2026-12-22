@@ -4,7 +4,7 @@ import { Download, RefreshCw, Wallet } from "lucide-react";
 import { toast } from "sonner";
 
 import { CategoryBreakdownCard } from "@/components/common/CategoryBreakdown";
-import { PeriodSelect } from "@/components/common/PeriodSelect";
+import { PeriodPicker, rangeQuery, thisMonthRange, type PeriodRange } from "@/components/common/PeriodPicker";
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { IncomeWaterfallCard } from "@/components/incomes/IncomeWaterfallCard";
@@ -36,10 +36,10 @@ const monthColumns: ColDef<IncomeMonthPoint>[] = [
 ];
 
 export function IncomesReportTab() {
-  const [days, setDays] = useState(90);
+  const [period, setPeriod] = useState<PeriodRange>(thisMonthRange);
   const report = useAsyncData(
-    () => api.get<IncomeReport>(`/api/incomes/report?days=${days}`),
-    [days],
+    () => api.get<IncomeReport>(`/api/incomes/report${rangeQuery(period)}`),
+    [period],
   );
 
   const [busyIds, setBusyIds] = useState<number[]>([]);
@@ -97,7 +97,7 @@ export function IncomesReportTab() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <PeriodSelect value={days} onChange={setDays} />
+          <PeriodPicker value={period} onChange={setPeriod} />
           {data && (
             <span className="text-sm text-muted-foreground">
               {formatDate(data.period_start)} – {formatDate(data.period_end)}

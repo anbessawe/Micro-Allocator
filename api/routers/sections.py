@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime
 from decimal import Decimal
-from typing import List, Literal, Optional
+from typing import List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
@@ -90,6 +91,35 @@ def _days(days: int) -> int:
     return days
 
 
+def _period_range(
+    start: Optional[date], end: Optional[date], days: int
+) -> Tuple[datetime, datetime]:
+    """Resolve a report window: explicit ``start``/``end`` dates win, else ``days``.
+
+    The PeriodPicker UI sends an explicit range (month preset, year+month,
+    or a custom from/to); ``days`` remains the legacy day-count fallback for
+    callers that only know the trailing-window API. ``start``/``end`` arrive
+    as ISO dates from the query string; an inverted or oversized range is a
+    400 with the picker's wording.
+    """
+    if start is not None and end is not None:
+        if start > end:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="The range start must be on or before its end.",
+            )
+        if (end - start).days > 3650:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="The range must span at most 3650 days.",
+            )
+        return (
+            datetime(start.year, start.month, start.day),
+            datetime(end.year, end.month, end.day, 23, 59, 59, 999999),
+        )
+    return sections_service._period(_days(days))
+
+
 def _months(months: Optional[int]) -> Optional[int]:
     if months is not None and (months < 1 or months > 120):
         raise HTTPException(
@@ -107,11 +137,16 @@ def _months(months: Optional[int]) -> Optional[int]:
 @router.get("/overall/report", response_model=OverallReportResponse)
 def overall_report(
     days: int = Query(default=90, ge=1, le=3650),
+    start: Optional[date] = Query(default=None),
+    end: Optional[date] = Query(default=None),
     db: Session = Depends(get_db),
     _user: str = Depends(require_user),
 ) -> OverallReportResponse:
     try:
-        data = sections_service.overall_report(db, _runtime_config(db), _days(days))
+        window_start, window_end = _period_range(start, end, days)
+        data = sections_service.overall_report(
+            db, _runtime_config(db), days, start=window_start, end=window_end
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
@@ -665,11 +700,16 @@ def tax_package_csv(
 @router.get("/incomes/report", response_model=IncomeReportResponse)
 def incomes_report(
     days: int = Query(default=90, ge=1, le=3650),
+    start: Optional[date] = Query(default=None),
+    end: Optional[date] = Query(default=None),
     db: Session = Depends(get_db),
     _user: str = Depends(require_user),
 ) -> IncomeReportResponse:
     try:
-        data = sections_service.income_report(db, _days(days))
+        window_start, window_end = _period_range(start, end, days)
+        data = sections_service.income_report(
+            db, days, start=window_start, end=window_end
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
@@ -786,11 +826,16 @@ def update_incomes_settings(
 @router.get("/payments/report", response_model=PaymentReportResponse)
 def payments_report(
     days: int = Query(default=90, ge=1, le=3650),
+    start: Optional[date] = Query(default=None),
+    end: Optional[date] = Query(default=None),
     db: Session = Depends(get_db),
     _user: str = Depends(require_user),
 ) -> PaymentReportResponse:
     try:
-        data = sections_service.payment_report(db, _days(days))
+        window_start, window_end = _period_range(start, end, days)
+        data = sections_service.payment_report(
+            db, days, start=window_start, end=window_end
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)

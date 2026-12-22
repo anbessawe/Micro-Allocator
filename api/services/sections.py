@@ -606,9 +606,15 @@ def _investment_period_flows(
 
 
 def overall_report(
-    db: Session, cfg: Mapping[str, Any], days: int = 90
+    db: Session,
+    cfg: Mapping[str, Any],
+    days: int = 90,
+    *,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    start, end = _period(days)
+    window = (start, end) if start is not None and end is not None else _period(days)
+    start, end = window
     transactions = _transactions(db, start, end)
     total_income, income_by_category, total_payments, payments_by_category = _split(
         transactions, _transfer_category_names(db)
@@ -1977,8 +1983,18 @@ def overall_sensitivity(
 # ---------------------------------------------------------------------------
 
 
-def income_report(db: Session, days: int = 90) -> Dict[str, Any]:
-    start, end = _period(days)
+def income_report(
+    db: Session,
+    days: int = 90,
+    *,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    start, end = (
+        (start, end)
+        if start is not None and end is not None
+        else _period(days)
+    )
     transfers = _transfer_category_names(db)
     transactions = [
         tx
@@ -2028,8 +2044,18 @@ def income_report(db: Session, days: int = 90) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def payment_report(db: Session, days: int = 90) -> Dict[str, Any]:
-    start, end = _period(days)
+def payment_report(
+    db: Session,
+    days: int = 90,
+    *,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    start, end = (
+        (start, end)
+        if start is not None and end is not None
+        else _period(days)
+    )
     all_transactions = _transactions(db, start, end)
     transfers = _transfer_category_names(db)
     transactions = [

@@ -13,7 +13,7 @@ import {
 import { Link } from "react-router-dom";
 
 import { CategoryBreakdownCard } from "@/components/common/CategoryBreakdown";
-import { PeriodSelect } from "@/components/common/PeriodSelect";
+import { PeriodPicker, rangeQuery, thisMonthRange, type PeriodRange } from "@/components/common/PeriodPicker";
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { AlertsFeedCard } from "@/components/alerts/AlertsFeedCard";
@@ -57,10 +57,10 @@ const ledgerColumns: ColDef<LedgerEntry>[] = [
 ];
 
 export function OverallReportTab() {
-  const [days, setDays] = useState(90);
+  const [period, setPeriod] = useState<PeriodRange>(thisMonthRange);
   const report = useAsyncData(
-    () => api.get<OverallReport>(`/api/overall/report?days=${days}`),
-    [days],
+    () => api.get<OverallReport>(`/api/overall/report${rangeQuery(period)}`),
+    [period],
   );
   const data = report.data;
 
@@ -93,7 +93,7 @@ export function OverallReportTab() {
           </Badge>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <PeriodSelect value={days} onChange={setDays} />
+          <PeriodPicker value={period} onChange={setPeriod} />
           <Button
             type="button"
             variant="outline"

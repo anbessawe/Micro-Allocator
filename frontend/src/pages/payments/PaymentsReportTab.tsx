@@ -5,7 +5,7 @@ import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { CategoryBreakdownCard } from "@/components/common/CategoryBreakdown";
-import { PeriodSelect } from "@/components/common/PeriodSelect";
+import { PeriodPicker, rangeQuery, thisMonthRange, type PeriodRange } from "@/components/common/PeriodPicker";
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { DataGrid } from "@/components/grid/DataGrid";
@@ -70,10 +70,10 @@ const budgetColumns: ColDef<BudgetStatusRow>[] = [
   },
 ];
 export function PaymentsReportTab() {
-  const [days, setDays] = useState(90);
+  const [period, setPeriod] = useState<PeriodRange>(thisMonthRange);
   const report = useAsyncData(
-    () => api.get<PaymentReport>(`/api/payments/report?days=${days}`),
-    [days],
+    () => api.get<PaymentReport>(`/api/payments/report${rangeQuery(period)}`),
+    [period],
   );
   /** §11.8: budget targets vs. trailing-3-month actual spend. */
   const budget = useAsyncData(
@@ -140,7 +140,7 @@ export function PaymentsReportTab() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <PeriodSelect value={days} onChange={setDays} />
+          <PeriodPicker value={period} onChange={setPeriod} />
           {data && (
             <span className="text-sm text-muted-foreground">
               {formatDate(data.period_start)} – {formatDate(data.period_end)}

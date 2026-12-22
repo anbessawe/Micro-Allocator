@@ -1384,6 +1384,78 @@ def test_sections_end_to_end(client: TestClient) -> None:
     assert client.get("/api/tracker/recurring").json() == []
 
 
+def test_reports_accept_an_explicit_start_end_range(client: TestClient) -> None:
+    """The PeriodPicker sends ``start``/``end`` ISO dates; the reports filter
+    on that window instead of the trailing ``days`` count, and an inverted
+    or oversized range is a 400."""
+    _login(client)
+    today = date.today()
+    # One transaction well inside "this month" and one 200 days ago.
+    for offset, description, amount, category in (
+        (0, "Salary this month", "5000.00", "Salary"),
+        (200, "Old salary", "4000.00", "Salary"),
+    ):
+        moment = today - timedelta(days=offset)
+        response = client.post(
+            "/api/tracker/transactions",
+            json={
+                "date": f"{moment.isoformat()}T12:00:00",
+                "description": description,
+                "amount": amount,
+                "category": category,
+            },
+        )
+        assert response.status_code == 201, response.text
+
+    # An explicit month window sees ONLY the in-window row.
+    month_start = today.replace(day=1)
+    income = client.get(
+        f"/api/incomes/report?start={month_start.isoformat()}&end={today.isoformat()}"
+    )
+    assert income.status_code == 200, income.text
+    assert income.json()["total_income"] == "5000.00"
+
+    # A window that excludes everything reports zero.
+    empty = client.get(
+        f"/api/incomes/report?start={(today - timedelta(days=400)).isoformat()}"
+        f"&end={(today - timedelta(days=300)).isoformat()}"
+    )
+    assert empty.status_code == 200, empty.text
+    assert empty.json()["total_income"] == "0.00"
+
+    # The overall report honours the window too.
+    overall = client.get(
+        f"/api/overall/report?start={month_start.isoformat()}&end={today.isoformat()}"
+    )
+    assert overall.status_code == 200, overall.text
+
+    # Payments accept the same window.
+    payments = client.get(
+        f"/api/payments/report?start={month_start.isoformat()}&end={today.isoformat()}"
+    )
+    assert payments.status_code == 200, payments.text
+
+    # Inverted range → 400; oversized range → 400.
+    inverted = client.get(
+        f"/api/incomes/report?start={today.isoformat()}&end={month_start.isoformat()}"
+    )
+    assert inverted.status_code == 400, inverted.text
+    assert "start must be on or before" in inverted.json()["detail"]
+    oversized = client.get(
+        f"/api/incomes/report?start={(today - timedelta(days=4000)).isoformat()}"
+        f"&end={today.isoformat()}"
+    )
+    assert oversized.status_code == 400, oversized.text
+    assert "3650 days" in oversized.json()["detail"]
+
+    # A start-only or end-only pair falls back to the legacy days window.
+    start_only = client.get(
+        f"/api/incomes/report?start={month_start.isoformat()}&days=90"
+    )
+    assert start_only.status_code == 200, start_only.text
+    assert start_only.json()["total_income"] == "5000.00"
+
+
 def test_calibration_snapshots_and_report(client: TestClient) -> None:
     """
     Saved assumptions capture forecast snapshots; the calibration endpoint
