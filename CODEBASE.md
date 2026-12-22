@@ -135,9 +135,9 @@ deterministic side never calls it.
 
 | Suite | Command | Baseline |
 |---|---|---|
-| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **407 green** (loan paid-to-date slice C) |
+| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **410 green** (account display names) |
 | Backend (venv alt) | `PY=…/ma-venv/bin/python; $PY -m pytest` | same |
-| Frontend | `cd frontend && npm run test` (vitest) | **487 green** |
+| Frontend | `cd frontend && npm run test` (vitest) | **493 green** |
 | Frontend build/typecheck | `cd frontend && npm run build` + `npx tsc --noEmit` | must pass |
 | Golden fixtures | `tests/test_golden_fixtures.py` — pins the full prod-shaped statement commits incl. `account_ids` alignment/dup/short-list degradation |
 
@@ -169,7 +169,7 @@ co-located `*.test.ts(x)` next to sources.
 - **Cadence occurrence math lives in `sections._occurrence_offsets`** — returns `(label_index, months_from_start)` pairs; `months_from_start` is what `duration_months` cuts off against. Legacy named scenarios saved before cadence default to `monthly` on apply.
 - **OCR is Ghostscript + Tesseract, degrade-safe.** `ocr_pdf_pages` fails safe to `([], [])`; `MAX_PDF_PAGES = 25` → 400. Tests monkeypatch `subprocess.run` — no real binary/LLM/network in the suite; bootstrap env vars before importing the app (copy `tests/test_api_tax.py`).
 - **`LLM_HOST` guard is warn-only.** Unset counts as local; `100.` (Tailscale CGNAT) is on the local list, so prod's omlx endpoint (`100.92.57.68:11434`) passes silently. omlx requires a non-empty `Bearer` key.
-- **Alembic parity.** `tests/test_migrations.py` asserts head == `0013_sign_agnostic_category`; every new migration updates that assertion. Use `op.batch_alter_table` when altering existing tables/constraints (SQLite-safe).
+- **Alembic parity.** `tests/test_migrations.py` asserts head == `0015_account_display_name`; every new migration updates that assertion. Use `op.batch_alter_table` when altering existing tables/constraints (SQLite-safe); keep `server_default` on added not-null columns (SQLite can't drop a default).
 - **`InvestmentsSettings.splits` must include all four buckets** (`core`, `radar`, `shield`, `income`) summing to 1 — a GET→PUT round trip used to 422 when `income` was dropped.
 - **Testing-library quirks.** jsdom `File` lacks `.text()`/`webkitRelativePath` (define in helpers); Radix Select needs `fireEvent.click(trigger)` then `click(itemText)`; AG Grid rows render async (`findByText`); StrictMode inflates `api.get` counts (assert `>=`); `mockReset()` in `beforeEach` wipes factory impls; `getByText` is exact-normalized — use function matchers for split/long text.
 
