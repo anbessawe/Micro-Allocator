@@ -64,6 +64,7 @@ const DEFAULT_INVESTMENT_SETTINGS: InvestmentsSettings = {
   bear_core_dip: false,
   core_rotation: false,
   rotation_floor: "0.25",
+  emergency_reserve: "5000.00",
 };
 
 interface WeightRow {
@@ -480,6 +481,7 @@ function InvestmentsSettingsForm({
     bear_core_dip: initial.bear_core_dip ?? false,
     core_rotation: initial.core_rotation ?? false,
     rotation_floor: initial.rotation_floor ?? "0.25",
+    emergency_reserve: initial.emergency_reserve ?? "5000.00",
     splits: {
       core: initial.splits.core ?? "0.65",
       radar: initial.splits.radar ?? "0.20",
@@ -549,6 +551,9 @@ function InvestmentsSettingsForm({
     ) {
       return "Rotation floor must be between 0 and 1.";
     }
+    if (!isNonNegativeDecimal(form.emergency_reserve, 2)) {
+      return "Emergency reserve must be a non-negative money amount.";
+    }
     const tickerPattern = /^[A-Z0-9.\-]{1,16}$/;
     if (
       form.radar_etf.trim() &&
@@ -609,6 +614,7 @@ function InvestmentsSettingsForm({
           bear_core_dip: form.bear_core_dip,
           core_rotation: form.core_rotation,
           rotation_floor: form.rotation_floor.trim() || "0.25",
+          emergency_reserve: form.emergency_reserve.trim() || "0.00",
         },
       );
       onSaved(updated);
@@ -640,6 +646,7 @@ function InvestmentsSettingsForm({
       bear_core_dip: DEFAULT_INVESTMENT_SETTINGS.bear_core_dip,
       core_rotation: DEFAULT_INVESTMENT_SETTINGS.core_rotation,
       rotation_floor: DEFAULT_INVESTMENT_SETTINGS.rotation_floor,
+      emergency_reserve: DEFAULT_INVESTMENT_SETTINGS.emergency_reserve,
       splits: {
         core: DEFAULT_INVESTMENT_SETTINGS.splits.core ?? "0.60",
         radar: DEFAULT_INVESTMENT_SETTINGS.splits.radar ?? "0.20",
@@ -799,6 +806,24 @@ function InvestmentsSettingsForm({
               value={form.min_order}
               onChange={(event) =>
                 setForm((prev) => ({ ...prev, min_order: event.target.value }))
+              }
+              disabled={busy}
+            />
+          </Field>
+          <Field
+            label="Emergency reserve (USD)"
+            htmlFor="set-emergency-reserve"
+            hint="Month-end cash the invest advisor keeps out of the market"
+          >
+            <Input
+              id="set-emergency-reserve"
+              inputMode="decimal"
+              value={form.emergency_reserve}
+              onChange={(event) =>
+                setForm((prev) => ({
+                  ...prev,
+                  emergency_reserve: event.target.value,
+                }))
               }
               disabled={busy}
             />

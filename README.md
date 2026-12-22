@@ -618,6 +618,10 @@ cd frontend && npm test && npm run build
   `APP_PASSWORD_HASH` env seed, and `login`/`me` resolve the effective hash.
 - `GET /api/investments/report|forecast|settings`,
   `PUT /api/investments/settings`
+- `GET /api/investments/invest-advice` (slice B: projected month-end cash
+  minus the emergency-reserve floor, plus the omlx-gated AI verdict) and
+  `POST /api/investments/invest` (one-click: the bank→brokerage transfer
+  pair + the ledger deposit recorded together)
 - `POST /api/investments/goal` (goal solver: needed return/deposit/months)
 - `GET /api/investments/tax`, `GET /api/investments/tax/export.csv`
 - `GET /api/tax/safe-harbor`, `GET /api/tax/wash-calendar`,

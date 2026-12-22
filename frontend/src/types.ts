@@ -233,6 +233,8 @@ export interface InvestmentsSettings {
   bear_core_dip: boolean;
   core_rotation: boolean;
   rotation_floor: string;
+  /** Slice B: the emergency-reserve floor the invest advisor protects. */
+  emergency_reserve: string;
 }
 
 export interface IncomesSettings {
@@ -404,6 +406,53 @@ export interface WatchlistSuggestionResponse {
 export interface WatchlistSuggestionApplyResponse {
   suggestion: WatchlistSuggestion;
   watchlist: string[];
+}
+
+/* ----------------- Investable-cash advisor (slice B) ----------------- */
+
+/** One asset account's stored balance in the advisor's input summary. */
+export interface InvestAdviceBalance {
+  account_id: number;
+  label: string;
+  institution: string;
+  kind: AccountKind;
+  balance: string | null;
+}
+
+/** GET /api/investments/invest-advice — the investable-cash proposal. */
+export interface InvestAdvice {
+  /** The month the projection targets (YYYY-MM). */
+  projection_month: string;
+  /** Sum of the recorded asset-account balances. */
+  current_cash: string;
+  /** The per-account balances the projection started from. */
+  balances: InvestAdviceBalance[];
+  /** Net scheduled income/payments inside the projection month. */
+  scheduled_net: string;
+  /** current_cash + scheduled_net. */
+  projected_month_end_cash: string;
+  /** The emergency-reserve floor the move must keep intact. */
+  emergency_reserve: string;
+  /** max(0, projected − reserve). */
+  surplus: string;
+  /** The amount the action acts on (AI-restated when approved). */
+  recommended_amount: string;
+  /** True when the AI gate approved the move. */
+  ai_approved: boolean;
+  /** The gate's reasoning ("" when the gate never ran). */
+  ai_reason: string;
+}
+
+/** POST /api/investments/invest response — what the action created. */
+export interface InvestTransferResult {
+  transfer_id: number;
+  from_account_id: number;
+  to_account_id: number;
+  amount: string;
+  voo_price: string;
+  /** True when the ledger deposit recorded (false = already recorded). */
+  recorded: boolean;
+  message: string;
 }
 
 export interface InvestmentForecastPoint {

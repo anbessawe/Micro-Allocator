@@ -203,6 +203,97 @@ class WatchlistSuggestionApplyResponse(BaseModel):
     watchlist: List[str]
 
 
+# ---------------------------------------------------------------------------
+# Slice B (§12.7n) — the investable-cash advisor
+# ---------------------------------------------------------------------------
+
+
+class InvestAdviceReserveRow(BaseModel):
+    """One asset account's stored balance in the advisor's input summary."""
+
+    account_id: int
+    label: str
+    institution: str
+    kind: str
+    #: The stored balance (null until a statement or manual entry records it).
+    balance: Optional[Decimal] = None
+
+
+class InvestAdviceResponse(BaseModel):
+    """The deterministic investable-cash proposal plus the AI gate verdict.
+
+    ``projected_month_end_cash`` is the sum of the recorded asset-account
+    balances plus the net flow of every recurring schedule occurrence inside
+    the projection month; ``surplus`` is that projection minus the
+    ``emergency_reserve`` floor (never negative — a shortfall is a miss, not
+    a debt to invest). The AI gate (omlx, temperature 0, fail-safe VETO)
+    either approves the surplus or restates/vetoes it. Money is a decimal
+    string end to end.
+    """
+
+    #: The month the projection targets (``YYYY-MM``).
+    projection_month: str
+    #: Sum of the recorded asset-account balances.
+    current_cash: Decimal
+    #: The per-account balances the projection started from.
+    balances: List[InvestAdviceReserveRow]
+    #: Net scheduled income/payments inside the projection month.
+    scheduled_net: Decimal
+    #: current_cash + scheduled_net.
+    projected_month_end_cash: Decimal
+    #: The emergency-reserve floor the move must keep intact.
+    emergency_reserve: Decimal
+    #: max(0, projected_month_end_cash − emergency_reserve).
+    surplus: Decimal
+    #: The surplus the UI/action should act on: the AI's restatement when it
+    #: approved with a ``suggested_amount``, else the deterministic surplus.
+    recommended_amount: Decimal
+    #: ``True`` when the gate approved (the deterministic amount stands or
+    #: was restated); ``False`` on VETO or any fail-safe error.
+    ai_approved: bool
+    #: The gate's reasoning ("" when the gate never ran).
+    ai_reason: str
+
+
+class InvestTransferRequest(BaseModel):
+    """One-click invest action: move ``amount`` from the source account.
+
+    ``from_account_id`` names the bank account the money leaves (created or
+    picked by the caller); ``to_label``/``to_institution`` name the
+    investment (brokerage) account, auto-created on first use. ``amount`` is
+    a strict decimal string.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    amount: Decimal
+    from_account_id: int
+    to_label: str = Field(default="Alpaca Investment", min_length=1, max_length=120)
+    to_institution: str = Field(default="Alpaca", min_length=1, max_length=120)
+    #: VOO price override (strict decimal string); omitted asks the broker.
+    voo_price: Optional[Decimal] = None
+
+    @field_validator("amount", "voo_price", mode="before")
+    @classmethod
+    def _validate_decimals(cls, value: object) -> Optional[Decimal]:
+        if value is None:
+            return None
+        return _strict_decimal(value, "amount")
+
+
+class InvestTransferResponse(BaseModel):
+    """What the one-click invest action created."""
+
+    transfer_id: int
+    from_account_id: int
+    to_account_id: int
+    amount: Decimal
+    voo_price: Decimal
+    #: True when the ledger deposit recorded; False when already recorded.
+    recorded: bool
+    message: str
+
+
 class DashboardResponse(BaseModel):
     mode: Literal["paper", "live", "off"]
     paused: bool
@@ -1057,6 +1148,17 @@ class InvestmentsSettings(BaseModel):
     rotation_floor: Decimal = Field(
         default=Decimal("0.25"), ge=Decimal("0"), le=Decimal("1")
     )
+    #: Slice B (§12.7n): the emergency-reserve floor the investable-cash
+    #: advisor protects — the minimum month-end cash kept OUT of the market.
+    #: The advisor invests only the surplus above this floor.
+    emergency_reserve: Decimal = Field(
+        default=Decimal("5000.00"), ge=Decimal("0")
+    )
+
+    @field_validator("emergency_reserve", mode="before")
+    @classmethod
+    def _validate_emergency_reserve(cls, value: object) -> Decimal:
+        return _strict_decimal(value, "emergency_reserve")
 
     @field_validator("expected_annual_return", mode="before")
     @classmethod

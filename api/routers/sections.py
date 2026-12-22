@@ -53,12 +53,16 @@ from api.schemas import (
     SensitivityRequest,
     SensitivityResponse,
     IncomesSettings,
+    InvestAdviceResponse,
+    InvestTransferRequest,
+    InvestTransferResponse,
     TaxSafeHarborResponse,
     TaxWashCalendarResponse,
     WatchlistSuggestionApplyResponse,
     WatchlistSuggestionResponse,
 )
 from api.services import alerts as alerts_service
+from api.services import invest_advisor as invest_advisor_service
 from api.services import ledger as ledger_service
 from api.services import sections as sections_service
 from api.services import tax as tax_service
@@ -621,6 +625,41 @@ def update_investments_settings(
     _user: str = Depends(require_user),
 ) -> InvestmentsSettings:
     return sections_service.save_section_settings(db, "investments", payload)
+
+
+@router.get("/investments/invest-advice", response_model=InvestAdviceResponse)
+def invest_advice(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> InvestAdviceResponse:
+    """The investable-cash advisor: projected month-end cash minus the
+    emergency-reserve floor, plus the omlx-gated AI verdict (Slice B)."""
+    return invest_advisor_service.invest_advice(db)
+
+
+@router.post(
+    "/investments/invest",
+    response_model=InvestTransferResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def invest_transfer(
+    payload: InvestTransferRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> InvestTransferResponse:
+    """One-click invest: the bank→brokerage transfer pair plus the ledger
+    deposit, recorded together (Slice B)."""
+    cfg = _runtime_config(db)
+    cfg["trading_mode"] = ledger_service.get_trading_mode(db)
+    try:
+        return invest_advisor_service.invest(db, payload, cfg)
+    except invest_advisor_service.accounts_service.AccountNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
 
 
 # ---------------------------------------------------------------------------

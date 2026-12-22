@@ -15,6 +15,7 @@ import { PerformanceChart } from "@/components/charts/PerformanceChart";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { StatCard } from "@/components/common/StatCard";
 import { DataGrid } from "@/components/grid/DataGrid";
+import { InvestAdviceCard } from "@/components/investments/InvestAdviceCard";
 import {
   moneyFormatter,
   quantityFormatter,
@@ -373,6 +374,8 @@ export function InvestmentsReportTab() {
       )}
 
       <WatchlistSuggestionCard reportReload={report.reload} />
+
+      <InvestAdviceCard />
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <StatCard

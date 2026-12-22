@@ -84,6 +84,7 @@ deterministic side never calls it.
 | `reconciliation.py` | Deposits/transfers/loans reconciliation (S3) | `reconciliation_report` |
 | `incomes.py` | Sources, allocations, waterfall (S4) | |
 | `ledger.py`, `tax.py`, `tracker.py`, `sections.py`, `scenarios.py`, `alerts.py` | Ledger/tax/recurring/sections/scenarios/alerts | |
+| `invest_advisor.py` | Investable-cash advisor (slice B, §12.7n) | `invest_advice` (projected month-end cash − emergency-reserve floor + omlx-gated AI verdict), `invest` (one-click bank→brokerage transfer pair + ledger deposit), `_scheduled_net` (recurring-occurrence net flow for the projection month) |
 
 ### 3.4 Schema anchors (`api/schemas.py`)
 
@@ -134,15 +135,16 @@ deterministic side never calls it.
 
 | Suite | Command | Baseline |
 |---|---|---|
-| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **352 green** (sign-mismatch Refund slice, unpushed) |
+| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **403 green** (investable-cash advisor slice B) |
 | Backend (venv alt) | `PY=…/ma-venv/bin/python; $PY -m pytest` | same |
-| Frontend | `cd frontend && npm run test` (vitest) | **438 green** |
+| Frontend | `cd frontend && npm run test` (vitest) | **480 green** |
 | Frontend build/typecheck | `cd frontend && npm run build` + `npx tsc --noEmit` | must pass |
 | Golden fixtures | `tests/test_golden_fixtures.py` — pins the full prod-shaped statement commits incl. `account_ids` alignment/dup/short-list degradation |
 
 Backend test files: `test_api_accounts.py`, `test_api_documents.py`,
 `test_api_imports.py`, `test_api_incomes.py`, `test_api_sections.py`,
 `test_api_tracker.py`, `test_api_tax.py`, `test_api_scenarios.py`,
+`test_invest_advisor.py`, `test_gate.py`,
 `test_golden_fixtures.py`, + conftest/support. Frontend tests are
 co-located `*.test.ts(x)` next to sources.
 

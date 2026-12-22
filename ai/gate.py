@@ -13,7 +13,7 @@ import json
 import os
 import urllib.error
 import urllib.request
-from typing import Any, Dict, Literal
+from typing import Any, Dict, Literal, Optional
 
 from pydantic import BaseModel, ValidationError
 
@@ -31,6 +31,11 @@ class GateVerdict(BaseModel):
 
     decision: Literal["APPROVE", "VETO"]
     reason: str
+    #: Slice B (§12.7n): the invest gate's suggested deposit amount (a
+    #: decimal string). Only ``ask_invest_gate`` fills it; the plain risk
+    #: gate leaves it ``None``. A string (never a JSON float) keeps the
+    #: project's strict-decimal convention.
+    suggested_amount: Optional[str] = None
 
 
 def _extract_content(response: Any) -> str:
@@ -121,6 +126,81 @@ def ask_risk_gate(
                     "role": "user",
                     "content": f"Context: {context_type}\nSummary: {summary}",
                 },
+            ],
+            "temperature": 0.0,
+            "num_ctx": 8192,
+            "format": GateVerdict.model_json_schema(),
+        }
+
+        response = _post_chat(payload, timeout)
+        content = _extract_content(response)
+
+        # Validate against the exact schema; never trust unparsed model output.
+        try:
+            return GateVerdict.model_validate_json(_strip_fences(content))
+        except ValidationError:
+            return GateVerdict.model_validate(json.loads(_strip_fences(content)))
+
+    except Exception as exc:
+        return GateVerdict(
+            decision="VETO",
+            reason=f"Fail-safe: {type(exc).__name__} - {str(exc)}",
+        )
+
+
+def ask_invest_gate(
+    summary: str,
+    model: str = "Qwen4-35B-A3B-Uncensored-oQ4e-mtp",
+    timeout: float = 60.0,
+) -> GateVerdict:
+    """
+    Evaluate one month's investable-cash proposal through AI analysis.
+
+    Slice B (§12.7n). The deterministic side computes the surplus
+    (projected month-end cash minus the emergency-reserve floor); this gate
+    reviews that proposal and may either APPROVE it (optionally restating a
+    ``suggested_amount`` it prefers) or VETO the whole move. Like
+    :func:`ask_risk_gate` every failure mode (no host, timeout, connection
+    error, malformed JSON, schema mismatch, unknown decision) defaults to
+    VETO, so a missing LLM never invents a deposit.
+
+    Args:
+        summary: Structured summary of the cash position, reserve floor and
+            the deterministic surplus the user is considering investing.
+        model: Model name served by the endpoint.
+        timeout: HTTP timeout in seconds.
+
+    Returns:
+        GateVerdict with decision, reasoning and (when present) a
+        ``suggested_amount`` decimal string the caller may adopt.
+    """
+    try:
+        system_prompt = """
+        You are an AI investment advisor reviewing one month's cash move.
+        You are given the user's projected month-end cash, the emergency-reserve
+        floor they must keep, and the deterministic surplus the planner wants
+        to invest this month.
+
+        Guidelines:
+        - APPROVE when investing the surplus (or a sensible restatement of it)
+          keeps the emergency reserve intact and the move is prudent.
+        - VETO when the surplus would eat into the reserve, the amount looks
+          too aggressive, or the timing is wrong.
+        - When you APPROVE and have a preferred amount, return it as
+          ``suggested_amount`` (a decimal string, e.g. "500.00"); omit it to
+          adopt the deterministic surplus unchanged.
+
+        Respond with a JSON object containing only:
+        - decision: "APPROVE" or "VETO"
+        - reason: Brief explanation of your reasoning
+        - suggested_amount: (optional) decimal string you prefer, else omit
+        """
+
+        payload = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": summary},
             ],
             "temperature": 0.0,
             "num_ctx": 8192,
