@@ -403,6 +403,17 @@ def update_transfer(
     outflow_leg: Optional[Transaction] = None
     inflow_leg: Optional[Transaction] = None
     if "outflow_leg_id" in fields:
+        # Unlink every leg currently stamped to this transfer FIRST — a
+        # re-link must detach the stale leg(s) (including surplus legs
+        # the importer or a data-fix stamped on the pair, whatever their
+        # ``direction``) before stamping the new one.
+        for leg in db.scalars(
+            select(Transaction).where(
+                Transaction.transfer_pair_id == transfer_id
+            )
+        ).all():
+            leg.transfer_pair_id = None
+            leg.direction = "transfer"
         if payload.outflow_leg_id is not None:
             outflow_leg = db.get(Transaction, payload.outflow_leg_id)
             if outflow_leg is None:
@@ -411,18 +422,15 @@ def update_transfer(
                 raise ValueError(
                     "The outflow leg already belongs to another transfer"
                 )
-        else:
-            # Unlink the current outflow leg (if this transfer owns one).
-            for leg in db.scalars(
-                select(Transaction).where(
-                    Transaction.transfer_pair_id == transfer_id,
-                    Transaction.direction == "outflow",
-                )
-            ).all():
-                leg.transfer_pair_id = None
-                leg.direction = None
 
     if "inflow_leg_id" in fields:
+        for leg in db.scalars(
+            select(Transaction).where(
+                Transaction.transfer_pair_id == transfer_id
+            )
+        ).all():
+            leg.transfer_pair_id = None
+            leg.direction = "transfer"
         if payload.inflow_leg_id is not None:
             inflow_leg = db.get(Transaction, payload.inflow_leg_id)
             if inflow_leg is None:
@@ -431,15 +439,6 @@ def update_transfer(
                 raise ValueError(
                     "The inflow leg already belongs to another transfer"
                 )
-        else:
-            for leg in db.scalars(
-                select(Transaction).where(
-                    Transaction.transfer_pair_id == transfer_id,
-                    Transaction.direction == "inflow",
-                )
-            ).all():
-                leg.transfer_pair_id = None
-                leg.direction = None
 
     if outflow_leg is not None and inflow_leg is not None and outflow_leg.id == inflow_leg.id:
         raise ValueError("The outflow and inflow legs must differ")
@@ -452,7 +451,9 @@ def update_transfer(
             transfer.from_account_id = payload.from_account_id
         elif outflow_leg is not None:
             transfer.from_account_id = outflow_leg.account_id
-        else:
+        elif "outflow_leg_id" not in fields:
+            # Only unbind the side when the payload did not re-link a leg
+            # (a leg-only edit keeps the bound side untouched).
             transfer.from_account_id = None
     elif outflow_leg is not None and outflow_leg.account_id is not None:
         transfer.from_account_id = outflow_leg.account_id
@@ -464,7 +465,9 @@ def update_transfer(
             transfer.to_account_id = payload.to_account_id
         elif inflow_leg is not None:
             transfer.to_account_id = inflow_leg.account_id
-        else:
+        elif "inflow_leg_id" not in fields:
+            # Only unbind the side when the payload did not re-link a leg
+            # (a leg-only edit keeps the bound side untouched).
             transfer.to_account_id = None
     elif inflow_leg is not None and inflow_leg.account_id is not None:
         transfer.to_account_id = inflow_leg.account_id

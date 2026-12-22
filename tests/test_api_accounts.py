@@ -1612,6 +1612,111 @@ def test_transfer_update_leg_collision_is_rejected(client: TestClient) -> None:
     assert "must differ" in response.json()["detail"]
 
 
+def test_transfer_update_leg_only_edit_keeps_bound_sides(client: TestClient) -> None:
+    """A leg-only re-link must not unbind the transfer's other side.
+
+    The prod bug this pins: an edit that re-links the outflow leg to a
+    different transfer left ``from_account_id`` unbound because the old
+    code cleared it whenever no ``outflow_leg`` object was resolved.
+    """
+    _login(client)
+    from_account, to_account, outflow, rest = _seed_transfer_pair(client)
+    transfer_id = rest["transfer_id"]
+
+    response = client.put(
+        f"/api/accounts/transfers/{transfer_id}",
+        json={"outflow_leg_id": outflow["id"], "inflow_leg_id": rest["id"]},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    # Both sides stay bound — the legs own those accounts.
+    assert body["from_account_id"] == from_account["id"]
+    assert body["to_account_id"] == to_account["id"]
+    assert body["partially_bound"] is False
+
+
+def test_transfer_update_detaches_stale_surplus_legs(client: TestClient) -> None:
+    """Re-linking detaches the transfer's other legs (the surplus case).
+
+    The prod shape: a manual data-fix stamped FOUR legs onto one transfer
+    (two outflows + two inflows). Naming the correct outflow/inflow legs
+    must detach the surplus ones so the pair shows exactly 2 legs.
+    """
+    _login(client)
+    from api.models import Transaction, Transfer
+    from api.database import SessionLocal
+    from api.services.imports import pair_legs
+    from sqlalchemy import select
+
+    from_account, to_account, outflow, rest = _seed_transfer_pair(client)
+    transfer_id = rest["transfer_id"]
+    day = datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc)
+
+    # Stamp two surplus legs (a duplicate outflow + inflow pair) onto
+    # the same transfer — the pre-repair state of prod transfer 3.
+    surplus_out = Transaction(
+        date=day,
+        description="Surplus outflow",
+        amount="-250.00",
+        category="Transfers",
+        account_id=from_account["id"],
+    )
+    surplus_in = Transaction(
+        date=day,
+        description="Surplus inflow",
+        amount="250.00",
+        category="Transfers",
+        account_id=to_account["id"],
+    )
+    with SessionLocal() as db:
+        db.add(surplus_out)
+        db.add(surplus_in)
+        db.flush()
+        pair_legs(db, [surplus_out, surplus_in])
+        # pair_legs creates a NEW transfer for the surplus pair; instead
+        # stamp them onto the existing one directly (the data-fix shape)
+        # and detach the pair_legs-created transfer's legs first.
+        surplus_out.transfer_pair_id = transfer_id
+        surplus_out.direction = "outflow"
+        surplus_in.transfer_pair_id = transfer_id
+        surplus_in.direction = "inflow"
+        db.delete(db.query(Transfer).filter(Transfer.id != transfer_id).one())
+        db.commit()
+
+    response = client.put(
+        f"/api/accounts/transfers/{transfer_id}",
+        json={
+            "outflow_leg_id": outflow["id"],
+            "inflow_leg_id": rest["id"],
+            "amount": "250.00",
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    with SessionLocal() as db:
+        # ``db.get`` can return stale identity-map entries under
+        # ``expire_on_commit=False`` — query the rows directly instead.
+        rows = {
+            leg.id: leg
+            for leg in db.scalars(
+                select(Transaction).where(
+                    Transaction.id.in_(
+                        [outflow["id"], rest["id"], surplus_out.id, surplus_in.id]
+                    )
+                )
+            ).all()
+        }
+        linked = [
+            leg
+            for leg in rows.values()
+            if leg.transfer_pair_id == transfer_id
+        ]
+        assert len(linked) == 2
+        assert {leg.id for leg in linked} == {outflow["id"], rest["id"]}
+        for leg_id in (surplus_out.id, surplus_in.id):
+            assert rows[leg_id].transfer_pair_id is None
+
+
 def test_transfer_delete_unlinks_its_legs(client: TestClient) -> None:
     """DELETE removes the transfer; the legs survive as standalone rows."""
     _login(client)
