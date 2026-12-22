@@ -994,6 +994,19 @@ export interface DocumentPreview {
   account_matches?: (Account | null)[];
 }
 
+/** One statement label's parsed account identity (the backend's D11
+ *  ``AccountSpec``) — the create-new flow's commit payload. */
+export interface AccountSpec {
+  institution: string;
+  kind: AccountKind;
+  /** Digits-only normalized number ("" when the label carries none). */
+  account_number: string;
+  /** The label verbatim (capped at 120 chars). */
+  label: string;
+  /** The user's chosen name ("" when unset — label/institution show). */
+  display_name: string;
+}
+
 /** One account label the commit bound or auto-created (confirmation panel). */
 export interface CommittedAccountLabel {
   /** The statement's effective account label, verbatim. */

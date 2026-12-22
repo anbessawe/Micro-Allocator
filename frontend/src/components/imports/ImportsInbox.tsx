@@ -30,6 +30,7 @@ import {
 } from "@/components/ui/card";
 import { api } from "@/lib/api";
 import { bankCommitAccountIds, defaultBankSelections } from "@/lib/accounts";
+import type { AccountDraft } from "@/components/forms/AccountCreateForm";
 import {
   commitFieldsFor,
   describeCommit,
@@ -64,6 +65,7 @@ import type {
 import { useAsyncData } from "@/lib/hooks";
 import type {
   AccountsResponse,
+  AccountSpec,
   Category,
   DocumentCommitResult,
   DocumentKind,
@@ -285,6 +287,7 @@ export function ImportsInbox() {
           preview: null,
           editedFields: {},
           accountSelections: {},
+          accountDrafts: {},
           tinRevealed: false,
           commitResult: null,
           seedBusy: false,
@@ -453,6 +456,9 @@ export function ImportsInbox() {
           result.account_labels ?? [],
           result.account_matches ?? [],
         ),
+        // The create-new flow starts empty — a draft exists only once the
+        // user opens the per-label create form in the review UI.
+        accountDrafts: {},
         commitResult: null,
         seedBusy: false,
         error: null,
@@ -645,6 +651,47 @@ export function ImportsInbox() {
     return ids.length > 0 ? ids : undefined;
   }
 
+  /** The create-new flow: the per-label account specs to send on a
+   *  bank-statement commit — one entry per label in the preview's order
+   *  (null = that label binds to its account_ids entry / auto-creates).
+   *  Only labels with an open draft carry a spec. */
+  function commitAccountSpecsFor(
+    item: DocumentQueueItem,
+  ): (AccountSpec | null)[] | undefined {
+    if (item.kind !== "bank_statement" || item.preview === null) return undefined;
+    const labels = item.preview.account_labels ?? [];
+    const drafts = item.accountDrafts ?? {};
+    const specs = labels.map((label) => {
+      const draft = drafts[label];
+      if (draft === undefined) return null;
+      return {
+        institution: draft.institution.trim(),
+        kind: draft.kind,
+        account_number: draft.account_number.trim(),
+        label: draft.label.trim(),
+        display_name: draft.display_name.trim(),
+      };
+    });
+    return specs.some((spec) => spec !== null) ? specs : undefined;
+  }
+
+  /** The draft update for one statement label (null closes the form). */
+  function handleAccountDraftChange(
+    key: string,
+    label: string,
+    draft: AccountDraft | null,
+  ): void {
+    patchDocumentItem(key, (item) => {
+      const drafts = { ...(item.accountDrafts ?? {}) };
+      if (draft === null) {
+        delete drafts[label];
+      } else {
+        drafts[label] = draft;
+      }
+      return { ...item, accountDrafts: drafts };
+    });
+  }
+
   /**
    * §12.7f follow-up: seed the mortgage schedule from a committed
    * statement's suggestion (the confirmation panel's one-step action).
@@ -689,6 +736,7 @@ export function ImportsInbox() {
     try {
       const payload = await readPayload(file);
       const accountIds = commitAccountIdsFor(item);
+      const accountSpecs = commitAccountSpecsFor(item);
       const result = await api.post<DocumentCommitResult>(
         "/api/documents/commit",
         {
@@ -699,6 +747,7 @@ export function ImportsInbox() {
           kind,
           fields,
           ...(accountIds !== undefined ? { account_ids: accountIds } : {}),
+          ...(accountSpecs !== undefined ? { account_specs: accountSpecs } : {}),
         },
       );
       toast.success(describeCommit(kind, result));
@@ -819,6 +868,9 @@ export function ImportsInbox() {
           fields,
           ...(commitAccountIdsFor(item) !== undefined
             ? { account_ids: commitAccountIdsFor(item) }
+            : {}),
+          ...(commitAccountSpecsFor(item) !== undefined
+            ? { account_specs: commitAccountSpecsFor(item) }
             : {}),
         },
       );
@@ -1047,6 +1099,10 @@ export function ImportsInbox() {
                 onAccountSelectionChange={(label, accountId) =>
                   handleDocumentAccountSelection(item.key, label, accountId)
                 }
+                onAccountDraftChange={(label, draft) =>
+                  handleAccountDraftChange(item.key, label, draft)
+                }
+                createBusy={documentItem.status === "committing"}
                 onChangeKind={(kind) => handleChangeKind(item.key, kind)}
                 onRetry={() => handleRetry(item.key)}
                 onRemove={() => handleRemove(item.key)}

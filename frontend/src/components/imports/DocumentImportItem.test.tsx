@@ -62,6 +62,7 @@ function documentItem(
     preview: null,
     editedFields: {},
     accountSelections: {},
+    accountDrafts: {},
     tinRevealed: false,
     commitResult: null,
     seedBusy: false,
@@ -642,5 +643,90 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     expect(
       screen.queryByLabelText("EveryDay Checking - 7077096985"),
     ).toBeNull();
+  });
+
+  it("opens the create form pre-filled from the parsed label", () => {
+    const onAccountDraftChange = vi.fn();
+    renderBankItem({}, { onAccountDraftChange });
+    const select = screen.getByLabelText("EveryDay Checking - 7077096985");
+    fireEvent.click(select);
+    fireEvent.click(screen.getByText("New account…"));
+    expect(onAccountDraftChange).toHaveBeenCalledWith(
+      "EveryDay Checking - 7077096985",
+      {
+        institution: "EveryDay",
+        kind: "checking",
+        account_number: "7077096985",
+        label: "EveryDay Checking - 7077096985",
+        display_name: "",
+      },
+    );
+  });
+
+  it("swaps the Select for the create form while a draft is open", () => {
+    renderBankItem(
+      {
+        accountDrafts: {
+          "EveryDay Checking - 7077096985": {
+            institution: "EveryDay",
+            kind: "checking",
+            account_number: "7077096985",
+            label: "EveryDay Checking - 7077096985",
+            display_name: "My Checking",
+          },
+        },
+      },
+      { onAccountDraftChange: vi.fn() },
+    );
+    expect(screen.getByLabelText("Institution")).toHaveValue("EveryDay");
+    expect(screen.getByLabelText("Display name")).toHaveValue("My Checking");
+  });
+
+  it("Cancel routes the draft close through onAccountDraftChange", () => {
+    const onAccountDraftChange = vi.fn();
+    renderBankItem(
+      {
+        accountDrafts: {
+          "EveryDay Checking - 7077096985": {
+            institution: "EveryDay",
+            kind: "checking",
+            account_number: "7077096985",
+            label: "EveryDay Checking - 7077096985",
+            display_name: "My Checking",
+          },
+        },
+      },
+      { onAccountDraftChange },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onAccountDraftChange).toHaveBeenCalledWith(
+      "EveryDay Checking - 7077096985",
+      null,
+    );
+  });
+
+  it("edits a draft through onAccountDraftChange and commits it on submit", () => {
+    const onAccountDraftChange = vi.fn();
+    renderBankItem(
+      {
+        accountDrafts: {
+          "EveryDay Checking - 7077096985": {
+            institution: "EveryDay",
+            kind: "checking",
+            account_number: "7077096985",
+            label: "EveryDay Checking - 7077096985",
+            display_name: "",
+          },
+        },
+      },
+      { onAccountDraftChange },
+    );
+    fireEvent.change(screen.getByLabelText("Display name"), {
+      target: { value: "Capital One" },
+    });
+    expect(onAccountDraftChange).toHaveBeenCalledWith(
+      "EveryDay Checking - 7077096985",
+      expect.objectContaining({ display_name: "Capital One" }),
+    );
   });
 });

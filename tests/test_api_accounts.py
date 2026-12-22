@@ -437,22 +437,22 @@ def test_account_spec_from_label_parses_institution_kind_and_number() -> None:
     """The deterministic label parser: ``"<institution> <kind> - <number>"``
     splits into institution / kind / digits-only number; a label without a
     4+ digit number has no spec (the rows stay unbound)."""
-    from api.services.documents import _account_spec_from_label
+    from api.services.accounts import spec_from_label
 
-    spec = _account_spec_from_label("EveryDay Checking - 7077096985")
+    spec = spec_from_label("EveryDay Checking - 7077096985")
     assert spec is not None
     assert spec.institution == "EveryDay"
     assert spec.kind == "checking"
     assert spec.account_number == "7077096985"
     assert spec.label == "EveryDay Checking - 7077096985"
 
-    spec = _account_spec_from_label("Membership Savings 3097190072")
+    spec = spec_from_label("Membership Savings 3097190072")
     assert spec is not None
     assert spec.kind == "savings"
     assert spec.account_number == "3097190072"
 
-    assert _account_spec_from_label("MICHAEL DAMTE HAILE") is None
-    assert _account_spec_from_label("   ") is None
+    assert spec_from_label("MICHAEL DAMTE HAILE") is None
+    assert spec_from_label("   ") is None
 
 
 def test_bank_commit_silently_auto_creates_unmatched_account(
@@ -503,6 +503,117 @@ def test_bank_commit_silently_auto_creates_unmatched_account(
         transactions = db.query(Transaction).all()
         assert len(transactions) == 2
         assert all(row.account_id == account["id"] for row in transactions)
+
+
+def test_bank_commit_creates_account_from_spec(
+    client: TestClient, monkeypatch
+) -> None:
+    """The preview's create-new flow: a commit spec creates the account with
+    the user's display name and binds the label's rows to it — the silent
+    auto-create never runs for a spec'd label."""
+    from ai import extract as ai_extract
+
+    _login(client)
+    bank = BankStatementFields(
+        account="Membership Savings - 3097190072",
+        rows=[BankRow(date="2026-01-15", description="ACME PAYROLL", amount="2500.00")],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    commit = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "nfcu.txt",
+            "content_type": "text/plain",
+            "text": "Bank statement",
+            "kind": "bank_statement",
+            "account_specs": [
+                {
+                    "institution": "Navy Federal",
+                    "kind": "savings",
+                    "account_number": "3097190072",
+                    "label": "Membership Savings - 3097190072",
+                    "display_name": "NFCU Savings",
+                }
+            ],
+        },
+    )
+    assert commit.status_code == 201, commit.text
+    body = commit.json()
+    assert body["imported"] == 1
+    assert any(
+        "Created account" in warning for warning in body["warnings"]
+    ), body["warnings"]
+    assert not any(
+        "Auto-created account" in warning for warning in body["warnings"]
+    ), body["warnings"]
+
+    bound = body["bound_accounts"]
+    assert len(bound) == 1
+    assert bound[0]["label"] == "Membership Savings - 3097190072"
+    account = bound[0]["account"]
+    assert account["institution"] == "Navy Federal"
+    assert account["kind"] == "savings"
+    assert account["account_number"] == "3097190072"
+    assert account["display_name"] == "NFCU Savings"
+
+    from api.models import Account, Transaction
+
+    with SessionLocal() as db:
+        assert db.query(Account).count() == 1
+        transactions = db.query(Transaction).all()
+        assert len(transactions) == 1
+        assert transactions[0].account_id == account["id"]
+
+
+def test_bank_commit_spec_reuses_existing_account(
+    client: TestClient, monkeypatch
+) -> None:
+    """A spec whose normalized (institution, number) already exists binds to
+    that account — the create-new flow never duplicates a row."""
+    from ai import extract as ai_extract
+
+    _login(client)
+    existing = _create_account(
+        client,
+        institution="Navy Federal",
+        kind="savings",
+        account_number="3097190072",
+        label="Membership Savings",
+    )
+    bank = BankStatementFields(
+        account="Membership Savings - 3097190072",
+        rows=[BankRow(date="2026-01-15", description="ACME PAYROLL", amount="2500.00")],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    commit = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "nfcu.txt",
+            "content_type": "text/plain",
+            "text": "Bank statement",
+            "kind": "bank_statement",
+            "account_specs": [
+                {
+                    "institution": "Navy Federal",
+                    "kind": "savings",
+                    "account_number": "3097190072",
+                    "label": "Membership Savings - 3097190072",
+                    "display_name": "NFCU Savings",
+                }
+            ],
+        },
+    )
+    assert commit.status_code == 201, commit.text
+    body = commit.json()
+    assert body["bound_accounts"][0]["account"]["id"] == existing["id"]
+    assert not any(
+        "Created account" in warning for warning in body["warnings"]
+    ), body["warnings"]
+
+    from api.models import Account
+
+    with SessionLocal() as db:
+        assert db.query(Account).count() == 1
 
 
 def test_bank_commit_auto_create_binds_to_existing_account(

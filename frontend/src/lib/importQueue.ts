@@ -9,6 +9,7 @@
 
 import { bankRows } from "@/lib/documents";
 import { buildCommitRows, fallbackRows, invalidRows } from "@/lib/imports";
+import type { AccountDraft } from "@/components/forms/AccountCreateForm";
 import type {
   Category,
   DocumentCommitResult,
@@ -97,6 +98,10 @@ export interface DocumentQueueItem extends QueueItemBase {
   /** S1: bank-statement account binding — label → chosen account id
    *  (null = leave unbound). Only populated for bank statements. */
   accountSelections: Record<string, number | null>;
+  /** The statement preview's create-new flow: per-label account drafts
+   *  (a label whose entry is present creates an account at commit; the
+   *  draft's fields are the user's edits of the parsed label spec). */
+  accountDrafts: Record<string, AccountDraft>;
   /** §11.5b: whether this item's TIN/EIN row is revealed. */
   tinRevealed: boolean;
   commitResult: DocumentCommitResult | null;

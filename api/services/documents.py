@@ -34,6 +34,7 @@ from api.models import Account, DocumentImport, LedgerEntry, MortgageStatement, 
 from api.schemas import (
     AccountCreate,
     AccountResponse,
+    AccountSpec,
     CommittedAccountLabel,
     DocumentCommitRequest,
     DocumentCommitResult,
@@ -1436,96 +1437,65 @@ def _resolve_group_account_ids(
     return resolved
 
 
-#: Kind keywords scanned (case-insensitive) when parsing a statement account
-#: label into an :class:`AccountCreate` spec (the silent auto-create). The
-#: order matters: the first keyword found wins, so "credit card" is checked
-#: before "card" and "money market" before "savings".
-_ACCOUNT_KIND_KEYWORDS: Tuple[Tuple[str, str], ...] = (
-    ("credit card", "credit_card"),
-    ("credit", "credit_card"),
-    ("savings", "savings"),
-    ("shares", "savings"),
-    ("money market", "savings"),
-    ("checking", "checking"),
-    ("card", "credit_card"),
-    ("mortgage", "mortgage"),
-    ("loan", "mortgage"),
-    ("investment", "investment"),
-    ("brokerage", "investment"),
-    ("401", "investment"),
-)
+def _account_spec_from_label(label: str) -> Optional[AccountSpec]:
+    """Parse one statement account label into an :class:`AccountSpec` (D11).
 
-#: A separator between the institution words and the account kind: a dash
-#: (``EveryDay Checking - 7077096985``), an ``account`` word (``NFCU account
-#: 1234``), or whitespace before a kind keyword (``NFCU EveryDay Checking``).
-_ACCOUNT_SPEC_SPLIT_RE = re.compile(
-    r"\s*(?:[-–—]\s*|account\s+(?:number|#|no\.?|number:|#:)?\s*|\s+)"
-    r"(?=(credit\s+card|credit|savings|shares|money\s+market|checking|card|"
-    r"mortgage|loan|investment|brokerage|401))",
-    re.IGNORECASE,
-)
-
-#: One contiguous digit group of at least four digits (an account number).
-_ACCOUNT_NUMBER_RE = re.compile(r"\d{4,}")
-
-#: One or more digit groups joined by single spaces/dashes — the full
-#: account number as statements print it (``3340 2895 5110`` /
-#: ``4400-6600-2720-2802``). The leading/trailing groups carry 4+ digits so
-#: a short run (a year, ``2026``) never anchors a match.
-_ACCOUNT_NUMBER_RUN_RE = re.compile(r"\d{4,}(?:[ -]\d+)*(?:[ -]\d{4,})?")
-
-
-def _account_spec_from_label(label: str) -> Optional[AccountCreate]:
-    """Parse one statement account label into an account spec (D11).
-
-    Deterministic and fail-safe — returns ``None`` (the label stays unbound)
-    when the label is blank or carries no 4+ digit number. Otherwise:
-
-    - ``account_number``: the FIRST number run (4+ digit groups joined by
-      single spaces/dashes, e.g. ``3340 2895 5110``), digits only.
-    - ``kind``: the first :data:`_ACCOUNT_KIND_KEYWORDS` hit in the label,
-      else ``"other"``.
-    - ``institution``/``label``: the leading text before the kind keyword
-      (or before the number when there is no keyword), whitespace-collapsed;
-      falls back to the whole label when nothing precedes the number.
-      ``label`` is the FULL original label verbatim (capped at 120 chars) so
-      the confirmation panel reads exactly like the statement.
-
-    Example: ``"EveryDay Checking - 7077096985"`` → institution
-    ``"EveryDay"``, kind ``"checking"``, number ``"7077096985"``.
+    Thin wrapper over :func:`api.services.accounts.spec_from_label` — the
+    parser itself lives in the accounts service (one home for the D11
+    matching rules). ``None`` when the label carries no 4+ digit number.
     """
-    collapsed = " ".join(label.strip().split())
-    if not collapsed:
-        return None
-    numbers = _ACCOUNT_NUMBER_RUN_RE.findall(collapsed)
-    if not numbers:
-        return None
-    number = numbers[0]
-    kind = "other"
-    for keyword, kind_value in _ACCOUNT_KIND_KEYWORDS:
-        if re.search(re.escape(keyword), collapsed, re.IGNORECASE):
-            kind = kind_value
-            break
-    match = _ACCOUNT_SPEC_SPLIT_RE.search(collapsed)
-    if match is not None and match.start() > 0:
-        institution = collapsed[: match.start()]
-    else:
-        # No kind keyword split: strip the number run (and any trailing
-        # separator) so the institution is the text before the number.
-        first = collapsed.find(number)
-        institution = collapsed[:first] if first > 0 else collapsed
-        institution = institution.rstrip(" -–—:#").strip()
-        if not institution:
-            institution = collapsed
-    institution = " ".join(institution.split())[:120]
+    from api.services import accounts as accounts_service
+
+    return accounts_service.spec_from_label(label)
+
+
+def _account_create_from_spec(spec: AccountSpec, notes: str) -> AccountCreate:
+    """Build the create-account payload from a parsed :class:`AccountSpec`.
+
+    The spec's institution/kind/number/label become the account's identity;
+    ``display_name`` carries through so the user's chosen name shows on
+    transfers; ``notes`` marks how the account came to exist.
+    """
     return AccountCreate(
-        institution=institution,
-        kind=kind,  # type: ignore[arg-type]
-        account_number=number,
-        label=collapsed[:120],
+        institution=spec.institution,
+        kind=spec.kind,  # type: ignore[arg-type]
+        account_number=spec.account_number,
+        label=spec.label,
+        display_name=spec.display_name,
         is_asset=True,
-        notes="Auto-created from an imported statement label.",
+        notes=notes,
     )
+
+
+def _create_from_spec(
+    db: Session,
+    spec: AccountSpec,
+    warnings: List[str],
+    accounts_service: Any,
+) -> Optional[int]:
+    """Create the account a commit spec names (the preview create-new flow).
+
+    Returns the account's id, or ``None`` (the label falls back to the
+    silent auto-create / stays unbound) when creation fails. An existing
+    account whose normalized ``(institution, number)`` already matches the
+    spec is reused — the create form's fingerprint, not a duplicate row.
+    """
+    number = accounts_service.normalize_account_number(spec.account_number)
+    existing = accounts_service.find_account(db, spec.institution, number)
+    if existing is not None:
+        return int(existing.id)
+    try:
+        account = accounts_service.create_account(
+            db,
+            _account_create_from_spec(
+                spec, "Created from the statement preview's create-new flow."
+            ),
+        )
+    except ValueError as exc:
+        warnings.append(f"Account creation for '{spec.label}' failed: {exc}")
+        return None
+    warnings.append(f"Created account '{spec.label}' from the preview's create-new flow.")
+    return int(account.id)
 
 
 def _auto_create_account(
@@ -1567,7 +1537,9 @@ def _auto_create_account(
     if existing is not None:
         return int(existing.id)
     try:
-        account = accounts_service.create_account(db, spec)
+        account = accounts_service.create_account(
+            db, _account_create_from_spec(spec, "Auto-created from an imported statement label.")
+        )
     except ValueError as exc:
         warnings.append(
             f"Auto-create failed for '{label}': {exc} — its rows stay "
@@ -1703,6 +1675,7 @@ def _commit_bank(
     filename: str,
     warnings: List[str],
     account_ids: Optional[List[int]] = None,
+    account_specs: Optional[List[Optional[AccountSpec]]] = None,
 ) -> Tuple[int, int, List[int], List[CommittedAccountLabel]]:
     """Feed extracted bank rows through the CSV imports preview/commit path.
 
@@ -1716,12 +1689,19 @@ def _commit_bank(
     :func:`_resolve_group_account_ids`); each group's rows carry its bound
     account id, and unresolvable bindings leave the rows unbound.
 
+    ``account_specs`` (the preview's create-new flow) aligns 1:1 with the
+    groups too: a group whose spec is not null gets an account created from
+    the spec (reusing an existing one when the normalized
+    ``(institution, number)`` already exists) and bound — the user's name
+    and number choice wins over the silent auto-create for that label.
+
     Silent auto-create (user decision, 2026-12-21): a group whose label
-    matches NO existing account gets one created from the label
-    (:func:`_account_spec_from_label`) and bound immediately — the rows are
-    never left unbound when a deterministic spec exists. A fully-duplicate
-    group (zero inserted rows) never auto-creates. The created/bound rows
-    come back as :class:`CommittedAccountLabel` for the confirmation panel.
+    matches NO existing account AND carries no spec gets one created from
+    the label (:func:`_account_spec_from_label`) and bound immediately —
+    the rows are never left unbound when a deterministic spec exists. A
+    fully-duplicate group (zero inserted rows) never auto-creates. The
+    created/bound rows come back as :class:`CommittedAccountLabel` for the
+    confirmation panel.
 
     Returns ``(imported, skipped_duplicates, batch_ids, bound_accounts)``;
     the batch ids are empty when no rows were inserted.
@@ -1732,7 +1712,7 @@ def _commit_bank(
     group_account_ids = _resolve_group_account_ids(db, fields, account_ids, warnings)
     transfer_names = imports_service._transfer_categories(db)
     bound_accounts: List[CommittedAccountLabel] = []
-    for account, group in _bank_account_groups(fields):
+    for index, (account, group) in enumerate(_bank_account_groups(fields)):
         group_rows = [row for _index, row in group]
         preview = imports_service.preview_import(
             db,
@@ -1762,6 +1742,13 @@ def _commit_bank(
         if not commit_rows:
             continue
         account_id = group_account_ids.get(account)
+        spec = (
+            account_specs[index]
+            if account_specs is not None and index < len(account_specs)
+            else None
+        )
+        if spec is not None:
+            account_id = _create_from_spec(db, spec, warnings, accounts_service)
         if account_id is None:
             account_id = _auto_create_account(
                 db, account, warnings, accounts_service
@@ -1946,7 +1933,12 @@ def commit_document(
                 batch_ids,
                 bound_accounts,
             ) = _commit_bank(
-                db, fields_model, payload.filename, warnings, payload.account_ids
+                db,
+                fields_model,
+                payload.filename,
+                warnings,
+                payload.account_ids,
+                payload.account_specs,
             )
         else:
             warnings.append("No transaction rows were found in the statement.")

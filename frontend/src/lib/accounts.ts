@@ -118,3 +118,76 @@ export function defaultBankSelections(
   });
   return selections;
 }
+/** The statement label parser's kind keywords, in the backend's order
+ *  (``_ACCOUNT_KIND_KEYWORDS``): the first hit wins, so "credit card" is
+ *  checked before "card" and "money market" before "savings". */
+const ACCOUNT_KIND_KEYWORDS: ReadonlyArray<readonly [string, AccountKind]> = [
+  ["credit card", "credit_card"],
+  ["credit", "credit_card"],
+  ["savings", "savings"],
+  ["shares", "savings"],
+  ["money market", "savings"],
+  ["checking", "checking"],
+  ["card", "credit_card"],
+  ["mortgage", "mortgage"],
+  ["loan", "mortgage"],
+  ["investment", "investment"],
+  ["brokerage", "investment"],
+  ["401", "investment"],
+];
+
+/** The label's institution/kind/number split (the backend's D11 parser,
+ *  mirrored client-side so the create form pre-fills identically). */
+export interface ParsedAccountLabel {
+  institution: string;
+  kind: AccountKind;
+  /** Digits-only account number ("" when the label carries none). */
+  account_number: string;
+  /** The label verbatim (the statement's own wording). */
+  label: string;
+}
+
+/**
+ * Parse one statement account label into its identity split — the client
+ * mirror of ``api.services.accounts.spec_from_label``. The number is the
+ * FIRST 4+ digit run (groups joined by spaces/dashes); the kind is the
+ * first keyword hit; the institution is the leading text before the kind
+ * keyword (or before the number). ``null`` when the label carries no
+ * 4+ digit number (the create form starts empty).
+ */
+export function parseAccountLabel(label: string): ParsedAccountLabel | null {
+  const collapsed = label.trim().replace(/\s+/g, " ");
+  if (collapsed === "") return null;
+  const numberMatch = collapsed.match(/\d{4,}(?:[ -]\d+)*(?:[ -]\d{4,})?/);
+  if (numberMatch === null) return null;
+  const number = numberMatch[0].replace(/[ -]/g, "");
+  const lower = collapsed.toLowerCase();
+  let kind: AccountKind = "other";
+  for (const [keyword, kindValue] of ACCOUNT_KIND_KEYWORDS) {
+    if (lower.includes(keyword)) {
+      kind = kindValue;
+      break;
+    }
+  }
+  let institution: string;
+  if (kind !== "other") {
+    const keywordIndex = lower.indexOf(
+      ACCOUNT_KIND_KEYWORDS.find(([, value]) => value === kind)?.[0] ?? "",
+    );
+    institution =
+      keywordIndex > 0 ? collapsed.slice(0, keywordIndex) : collapsed;
+  } else {
+    institution = collapsed.slice(0, numberMatch.index ?? 0);
+  }
+  institution = institution
+    .replace(/[-–—:#\s]+$/, "")
+    .trim()
+    .replace(/\s+/g, " ");
+  if (institution === "") institution = collapsed;
+  return {
+    institution,
+    kind,
+    account_number: number,
+    label: collapsed.slice(0, 120),
+  };
+}

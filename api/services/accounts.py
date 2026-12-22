@@ -23,6 +23,7 @@ from api.schemas import (
     AccountActivityPoint,
     AccountActivityResponse,
     AccountCreate,
+    AccountSpec,
     AccountUpdate,
     CashPositionResponse,
     CashPositionRow,
@@ -119,6 +120,94 @@ def find_account(
         if _account_key(account.institution, account.account_number) == key:
             return account
     return None
+
+
+#: Kind keywords scanned (case-insensitive) when parsing a statement account
+#: label into an :class:`AccountSpec`. The order matters: the first keyword
+#: found wins, so "credit card" is checked before "card" and "money market"
+#: before "savings".
+_ACCOUNT_KIND_KEYWORDS: Tuple[Tuple[str, str], ...] = (
+    ("credit card", "credit_card"),
+    ("credit", "credit_card"),
+    ("savings", "savings"),
+    ("shares", "savings"),
+    ("money market", "savings"),
+    ("checking", "checking"),
+    ("card", "credit_card"),
+    ("mortgage", "mortgage"),
+    ("loan", "mortgage"),
+    ("investment", "investment"),
+    ("brokerage", "investment"),
+    ("401", "investment"),
+)
+
+#: A separator between the institution words and the account kind: a dash
+#: (``EveryDay Checking - 7077096985``), an ``account`` word (``NFCU account
+#: 1234``), or whitespace before a kind keyword (``NFCU EveryDay Checking``).
+_ACCOUNT_SPEC_SPLIT_RE = re.compile(
+    r"\s*(?:[-–—]\s*|account\s+(?:number|#|no\.?|number:|#:)?\s*|\s+)"
+    r"(?=(credit\s+card|credit|savings|shares|money\s+market|checking|card|"
+    r"mortgage|loan|investment|brokerage|401))",
+    re.IGNORECASE,
+)
+
+#: One or more digit groups joined by single spaces/dashes — the full
+#: account number as statements print it (``3340 2895 5110`` /
+#: ``4400-6600-2720-2802``). The leading/trailing groups carry 4+ digits so
+#: a short run (a year, ``2026``) never anchors a match.
+_ACCOUNT_NUMBER_RUN_RE = re.compile(r"\d{4,}(?:[ -]\d+)*(?:[ -]\d{4,})?")
+
+
+def spec_from_label(label: str) -> Optional[AccountSpec]:
+    """Parse one statement account label into an :class:`AccountSpec` (D11).
+
+    Deterministic and fail-safe — returns ``None`` (the label stays unbound)
+    when the label is blank or carries no 4+ digit number. Otherwise:
+
+    - ``account_number``: the FIRST number run (4+ digit groups joined by
+      single spaces/dashes, e.g. ``3340 2895 5110``), digits only.
+    - ``kind``: the first :data:`_ACCOUNT_KIND_KEYWORDS` hit in the label,
+      else ``"other"``.
+    - ``institution``/``label``: the leading text before the kind keyword
+      (or before the number when there is no keyword), whitespace-collapsed;
+      falls back to the whole label when nothing precedes the number.
+      ``label`` is the FULL original label verbatim (capped at 120 chars) so
+      the confirmation panel reads exactly like the statement.
+
+    Example: ``"EveryDay Checking - 7077096985"`` → institution
+    ``"EveryDay"``, kind ``"checking"``, number ``"7077096985"``.
+    """
+    collapsed = " ".join(label.strip().split())
+    if not collapsed:
+        return None
+    numbers = _ACCOUNT_NUMBER_RUN_RE.findall(collapsed)
+    if not numbers:
+        return None
+    number = numbers[0]
+    kind = "other"
+    for keyword, kind_value in _ACCOUNT_KIND_KEYWORDS:
+        if re.search(re.escape(keyword), collapsed, re.IGNORECASE):
+            kind = kind_value
+            break
+    match = _ACCOUNT_SPEC_SPLIT_RE.search(collapsed)
+    if match is not None and match.start() > 0:
+        institution = collapsed[: match.start()]
+    else:
+        # No kind keyword split: strip the number run (and any trailing
+        # separator) so the institution is the text before the number.
+        first = collapsed.find(number)
+        institution = collapsed[:first] if first > 0 else collapsed
+        institution = institution.rstrip(" -–—:#").strip()
+        if not institution:
+            institution = collapsed
+    institution = " ".join(institution.split())[:120]
+    return AccountSpec(
+        institution=institution,
+        kind=kind,
+        account_number=number,
+        label=collapsed[:120],
+        display_name="",
+    )
 
 
 def create_account(db: Session, payload: AccountCreate) -> Account:

@@ -11,6 +11,8 @@ import {
   textFormatter,
 } from "@/components/grid/renderers";
 import { Field } from "@/components/forms/Field";
+import { AccountCreateForm, emptyAccountDraft } from "@/components/forms/AccountCreateForm";
+import type { AccountDraft } from "@/components/forms/AccountCreateForm";
 import { CategoryMappingPanel } from "@/components/imports/CategoryMappingPanel";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -31,7 +33,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { api } from "@/lib/api";
-import { accountDisplayName } from "@/lib/accounts";
+import { accountDisplayName, parseAccountLabel } from "@/lib/accounts";
 import {
   buildCommitRows,
   categorySourceBadgeVariant,
@@ -156,10 +158,11 @@ export function CsvImportItem({
   // parent (it pre-fills the filename stem); once a preview exists the new
   // value only lands via "Preview again" (which resets the overrides).
   const [accountDraft, setAccountDraft] = useState(item.account);
-  /** The create-account form's open state + draft fields (missing-account flow). */
+  /** The create-account form's open state + draft (missing-account flow). */
   const [creatingAccount, setCreatingAccount] = useState(false);
-  const [newInstitution, setNewInstitution] = useState("");
-  const [newLabel, setNewLabel] = useState("");
+  const [newAccountDraft, setNewAccountDraft] = useState<AccountDraft>(
+    emptyAccountDraft(),
+  );
   const preview = item.preview;
   const summary = preview ? importSummary(preview) : null;
   const pendingNewRows = preview ? newCategoryRows(preview) : [];
@@ -236,27 +239,26 @@ export function CsvImportItem({
   /**
    * Create a Banking account from the create-account form (the
    * missing-account flow), pre-select it for the bind, and let the hub
-   * refresh its account list. The account number defaults to the CSV's
-   * account label (the fingerprint the user typed) so a future export of
-   * the same account matches by number.
+   * refresh its account list. The draft pre-fills from the CSV's account
+   * label (the fingerprint the user typed) so a future export of the same
+   * account matches by number.
    */
   async function createAccount() {
-    const institution = newInstitution.trim();
-    const label = newLabel.trim() || accountDraft.trim();
-    if (institution === "" || label === "") return;
+    const label = newAccountDraft.label.trim() || accountDraft.trim();
+    if (newAccountDraft.institution.trim() === "" || label === "") return;
     const account = await api.post<Account>("/api/accounts", {
-      institution,
-      kind: "credit_card",
-      account_number: accountDraft.trim(),
+      institution: newAccountDraft.institution.trim(),
+      kind: newAccountDraft.kind,
+      account_number: newAccountDraft.account_number.trim(),
       label,
-      is_asset: false,
+      display_name: newAccountDraft.display_name.trim(),
+      is_asset: newAccountDraft.kind !== "credit_card",
     });
     toast.success(`Account "${accountDisplayName(account)}" created`);
     onAccountCreated?.(account);
     onAccountSelectionChange(account.id);
     setCreatingAccount(false);
-    setNewInstitution("");
-    setNewLabel("");
+    setNewAccountDraft(emptyAccountDraft());
   }
 
   function attemptCommit() {
@@ -379,64 +381,33 @@ export function CsvImportItem({
                 a new one:
               </p>
               {creatingAccount ? (
-                <div className="space-y-3">
-                  <Field
-                    label="Institution"
-                    htmlFor={`csv-new-institution-${item.key}`}
-                  >
-                    <Input
-                      id={`csv-new-institution-${item.key}`}
-                      placeholder="Capital One"
-                      value={newInstitution}
-                      onChange={(event) => setNewInstitution(event.target.value)}
-                      disabled={busy}
-                    />
-                  </Field>
-                  <Field
-                    label="Label"
-                    htmlFor={`csv-new-label-${item.key}`}
-                    hint="Defaults to the CSV's account label"
-                  >
-                    <Input
-                      id={`csv-new-label-${item.key}`}
-                      placeholder={item.account.trim()}
-                      value={newLabel}
-                      onChange={(event) => setNewLabel(event.target.value)}
-                      disabled={busy}
-                    />
-                  </Field>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={() => void createAccount()}
-                      disabled={busy || newInstitution.trim() === ""}
-                    >
-                      Create account
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        setCreatingAccount(false);
-                        setNewInstitution("");
-                        setNewLabel("");
-                      }}
-                      disabled={busy}
-                    >
-                      Cancel
-                    </Button>
-                  </div>
-                </div>
+                <AccountCreateForm
+                  idPrefix={`csv-new-${item.key}`}
+                  draft={newAccountDraft}
+                  onChange={setNewAccountDraft}
+                  onSubmit={() => void createAccount()}
+                  onCancel={() => {
+                    setCreatingAccount(false);
+                    setNewAccountDraft(emptyAccountDraft());
+                  }}
+                  busy={busy}
+                  labelHint="Defaults to the CSV's account label."
+                />
               ) : (
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
                   onClick={() => {
-                    setNewInstitution("");
-                    setNewLabel(item.account.trim());
+                    const parsed = parseAccountLabel(item.account.trim());
+                    setNewAccountDraft(
+                      emptyAccountDraft({
+                        institution: parsed?.institution ?? "",
+                        kind: parsed?.kind ?? "credit_card",
+                        account_number: parsed?.account_number ?? item.account.trim(),
+                        label: parsed?.label ?? item.account.trim(),
+                      }),
+                    );
                     setCreatingAccount(true);
                   }}
                   disabled={busy}

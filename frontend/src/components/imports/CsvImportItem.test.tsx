@@ -534,6 +534,8 @@ describe("CsvImportItem — account match suggestion", () => {
     fireEvent.change(screen.getByLabelText("Institution"), {
       target: { value: "Capital One" },
     });
+    // The number field pre-fills from the label's 4+ digit run ("2026");
+    // the label falls back to the CSV's account label when blank.
     fireEvent.click(screen.getByRole("button", { name: "Create account" }));
     await waitFor(() =>
       expect(post).toHaveBeenCalledWith(
@@ -541,7 +543,8 @@ describe("CsvImportItem — account match suggestion", () => {
         expect.objectContaining({
           institution: "Capital One",
           label: "capital-one-2026",
-          account_number: "capital-one-2026",
+          account_number: "2026",
+          display_name: "",
         }),
       ),
     );

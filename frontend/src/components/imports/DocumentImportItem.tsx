@@ -36,6 +36,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import type { AccountDraft } from "@/components/forms/AccountCreateForm";
+import { AccountCreateForm } from "@/components/forms/AccountCreateForm";
 import {
   DOCUMENT_KINDS,
   bankRows,
@@ -47,7 +49,7 @@ import {
   maskTin,
 } from "@/lib/documents";
 import type { BankRow } from "@/lib/documents";
-import { accountDisplayName } from "@/lib/accounts";
+import { accountDisplayName, parseAccountLabel } from "@/lib/accounts";
 import { formatPercent } from "@/lib/format";
 import type { DocumentQueueItem } from "@/lib/importQueue";
 import { queueStatusLabel } from "@/lib/importQueue";
@@ -60,6 +62,9 @@ import type {
 
 /** Select value meaning "leave this account label unbound". */
 const UNBOUND_VALUE = "__unbound__";
+
+/** Select value meaning "create a new account from the parsed label". */
+const NEW_ACCOUNT_VALUE = "__new__";
 
 /**
  * "(document #7 · batch #3)" / "(batches #3, #4)" reference for the
@@ -321,6 +326,12 @@ export interface DocumentImportItemProps {
   accounts?: Account[];
   /** S1: bank-statement account binding update (label → account id or null). */
   onAccountSelectionChange?: (label: string, accountId: number | null) => void;
+  /** The create-new flow: per-label draft open/close + edit (the commit
+   *  creates the account from the draft when the label's draft is present). */
+  onAccountDraftChange?: (label: string, draft: AccountDraft | null) => void;
+  /** True while this item's commit request is in flight (the create form's
+   *  buttons disable with it). */
+  createBusy?: boolean;
   /** Re-previews with an explicit kind (the parent resets the item state). */
   onChangeKind: (kind: DocumentKind) => void;
   /** Re-runs the failed preview/commit. */
@@ -365,6 +376,8 @@ export function DocumentImportItem({
   busy = false,
   accounts = [],
   onAccountSelectionChange,
+  onAccountDraftChange,
+  createBusy = false,
   onChangeKind,
   onRetry,
   onRemove,
@@ -379,6 +392,22 @@ export function DocumentImportItem({
     preview !== null && kind === "bank_statement"
       ? bankRows(preview.fields)
       : [];
+  /** The create-new flow: a label whose draft is present creates its
+   *  account at commit; the form shows while the draft exists. */
+  const accountDrafts = item.accountDrafts ?? {};
+  function draftFor(label: string): AccountDraft | undefined {
+    return accountDrafts[label];
+  }
+  function openDraft(label: string) {
+    const parsed = parseAccountLabel(label);
+    onAccountDraftChange?.(label, {
+      institution: parsed?.institution ?? "",
+      kind: parsed?.kind ?? "checking",
+      account_number: parsed?.account_number ?? "",
+      label: parsed?.label ?? label,
+      display_name: "",
+    });
+  }
   // Every editable value must be a valid whole number/decimal/empty before
   // the commit fires; `commitFieldsFor` returns null otherwise. Derived
   // inline (not stored state) so re-previews with a new kind re-validate.
@@ -549,11 +578,13 @@ export function DocumentImportItem({
                   <p className="text-xs text-muted-foreground">
                     Each extracted account is matched to an existing banking
                     account by its number; unmatched labels stay unbound until
-                    you choose one or create the account in Banking settings.
+                    you choose one, create a new account here, or let the
+                    commit auto-create one from the label.
                   </p>
                   <div className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
                     {(preview.account_labels ?? []).map((label, index) => {
                       const match = preview.account_matches?.[index] ?? null;
+                      const draft = draftFor(label);
                       const selection =
                         item.accountSelections[label] ??
                         (match !== null ? match.id : null);
@@ -568,40 +599,59 @@ export function DocumentImportItem({
                           >
                             {label}
                           </Label>
-                          <Select
-                            value={
-                              selection === null ? UNBOUND_VALUE : String(selection)
-                            }
-                            onValueChange={(value) =>
-                              onAccountSelectionChange(
-                                label,
-                                value === UNBOUND_VALUE ? null : Number(value),
-                              )
-                            }
-                          >
-                            <SelectTrigger
-                              id={`account-select-${item.key}-${index}`}
-                              className="h-8"
+                          {draft !== undefined ? (
+                            <AccountCreateForm
+                              idPrefix={`account-new-${item.key}-${index}`}
+                              draft={draft}
+                              onChange={(next) => onAccountDraftChange?.(label, next)}
+                              onSubmit={() => onAccountDraftChange?.(label, draft)}
+                              onCancel={() => onAccountDraftChange?.(label, null)}
+                              busy={createBusy || busy}
+                              labelHint="The commit creates this account — edit any field first."
+                            />
+                          ) : (
+                            <Select
+                              value={
+                                selection === null ? UNBOUND_VALUE : String(selection)
+                              }
+                              onValueChange={(value) => {
+                                if (value === NEW_ACCOUNT_VALUE) {
+                                  openDraft(label);
+                                  return;
+                                }
+                                onAccountSelectionChange(
+                                  label,
+                                  value === UNBOUND_VALUE ? null : Number(value),
+                                );
+                              }}
                             >
-                              <SelectValue placeholder="Choose account" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value={UNBOUND_VALUE}>
-                                Leave unbound
-                              </SelectItem>
-                              {accounts.map((account) => (
-                                <SelectItem
-                                  key={account.id}
-                                  value={String(account.id)}
-                                >
-                                  {accountDisplayName(account)}
-                                  {account.account_number !== ""
-                                    ? ` (${account.account_number})`
-                                    : ""}
+                              <SelectTrigger
+                                id={`account-select-${item.key}-${index}`}
+                                className="h-8"
+                              >
+                                <SelectValue placeholder="Choose account" />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value={UNBOUND_VALUE}>
+                                  Leave unbound
                                 </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
+                                <SelectItem value={NEW_ACCOUNT_VALUE}>
+                                  New account…
+                                </SelectItem>
+                                {accounts.map((account) => (
+                                  <SelectItem
+                                    key={account.id}
+                                    value={String(account.id)}
+                                  >
+                                    {accountDisplayName(account)}
+                                    {account.account_number !== ""
+                                      ? ` (${account.account_number})`
+                                      : ""}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          )}
                         </div>
                       );
                     })}

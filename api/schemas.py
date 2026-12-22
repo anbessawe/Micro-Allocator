@@ -2253,6 +2253,27 @@ class CommittedAccountLabel(BaseModel):
     account: AccountResponse
 
 
+class AccountSpec(BaseModel):
+    """One statement label's parsed account identity (D11).
+
+    The deterministic split the statement label parser produces — the
+    institution words, the kind keyword's type, the digits-only account
+    number — plus the optional user-chosen ``display_name``. Built by
+    :func:`api.services.accounts.spec_from_label` and reused as the
+    create-account payload on the commit path.
+    """
+
+    institution: str = Field(default="", max_length=120)
+    kind: str = "other"
+    #: Digits-only normalized number ("" when the label carries none).
+    account_number: str = Field(default="", max_length=40)
+    #: The label verbatim (capped at 120 chars) — the create form's
+    #: pre-filled label.
+    label: str = Field(default="", max_length=120)
+    #: The user's chosen name ("" when unset — label/institution show).
+    display_name: str = Field(default="", max_length=120)
+
+
 class DocumentCommitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -2271,6 +2292,14 @@ class DocumentCommitRequest(BaseModel):
     #: The commit validates the list length against the account groups and
     #: binds each group's rows to its account; null leaves rows unbound.
     account_ids: Optional[List[int]] = None
+    #: The statement preview's create-new flow: one spec per effective
+    #: account label, aligned 1:1 with the groups (null = that label binds
+    #: to its ``account_ids`` entry or auto-creates silently). The commit
+    #: creates the spec'd account (reusing an existing one when the
+    #: normalized institution+number already exists) and binds the label's
+    #: rows to it — the user's name/number choice wins over the silent
+    #: auto-create.
+    account_specs: Optional[List[Optional[AccountSpec]]] = None
 
     @field_validator("filename")
     @classmethod

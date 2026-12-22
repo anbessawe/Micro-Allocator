@@ -8,6 +8,7 @@ import {
   bankCommitAccountIds,
   defaultBankSelections,
   groupAccountsByKind,
+  parseAccountLabel,
 } from "./accounts";
 
 function account(overrides: Partial<Account> = {}): Account {
@@ -124,5 +125,37 @@ describe("defaultBankSelections", () => {
 
   it("handles missing match entries", () => {
     expect(defaultBankSelections(["A"], [])).toEqual({ A: null });
+  });
+});
+describe("parseAccountLabel", () => {
+  it("splits institution / kind / digits-only number", () => {
+    const parsed = parseAccountLabel("EveryDay Checking - 7077096985");
+    expect(parsed).not.toBeNull();
+    expect(parsed?.institution).toBe("EveryDay");
+    expect(parsed?.kind).toBe("checking");
+    expect(parsed?.account_number).toBe("7077096985");
+    expect(parsed?.label).toBe("EveryDay Checking - 7077096985");
+  });
+
+  it("reads a digitless keyword label's kind", () => {
+    const parsed = parseAccountLabel("Membership Savings 3097190072");
+    expect(parsed?.kind).toBe("savings");
+    expect(parsed?.account_number).toBe("3097190072");
+  });
+
+  it("returns null without a 4+ digit number", () => {
+    expect(parseAccountLabel("MICHAEL DAMTE HAILE")).toBeNull();
+    expect(parseAccountLabel("   ")).toBeNull();
+  });
+
+  it("prefers 'credit card' over 'card' and 'money market' over 'savings'", () => {
+    expect(parseAccountLabel("BOA Credit Card 4400 6600")?.kind).toBe("credit_card");
+    expect(parseAccountLabel("NFCU Money Market 12345678")?.kind).toBe("savings");
+  });
+
+  it("strips trailing separators from the institution", () => {
+    expect(parseAccountLabel("Navy Federal - 3097190072")?.institution).toBe(
+      "Navy Federal",
+    );
   });
 });
