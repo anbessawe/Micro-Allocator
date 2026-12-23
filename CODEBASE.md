@@ -135,7 +135,7 @@ deterministic side never calls it.
 
 | Suite | Command | Baseline |
 |---|---|---|
-| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **466 green** (§12.7y 93 seeded rules + §12.7z re-run engine + §12.7za history purge + §12.7yb AI category suggestions) |
+| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **471 green** (§12.7y 93 seeded rules + §12.7z re-run engine + §12.7za history purge + §12.7yb AI category suggestions) |
 | Backend (venv alt) | `PY=…/ma-venv/bin/python; $PY -m pytest` | same |
 | Frontend | `cd frontend && npm run test` (vitest) | **544 green** |
 | Frontend build/typecheck | `cd frontend && npm run build` + `npx tsc --noEmit` | must pass |

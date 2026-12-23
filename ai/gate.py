@@ -339,12 +339,21 @@ def ask_category_gate(
         response = _post_chat(payload, timeout)
         content = _extract_content(response)
 
-        # Validate against the exact schema; never trust unparsed model output.
+        # Validate against the exact schema; never trust unparsed model
+        # output. The endpoint's structured-output mode sometimes answers
+        # with the bare ARRAY of suggestions (the schema's items shape)
+        # instead of the wrapped {"suggestions": [...]} object — accept
+        # both so a valid proposal list is never discarded as a fail-safe.
+        def _wrapped(raw: Any) -> Any:
+            return {"suggestions": raw} if isinstance(raw, list) else raw
+
         try:
-            return CategorySuggestionResult.model_validate_json(_strip_fences(content))
+            return CategorySuggestionResult.model_validate(
+                _wrapped(json.loads(_strip_fences(content)))
+            )
         except ValidationError:
             return CategorySuggestionResult.model_validate(
-                json.loads(_strip_fences(content))
+                _wrapped(json.loads(_strip_fences(content)))
             )
 
     except Exception as exc:

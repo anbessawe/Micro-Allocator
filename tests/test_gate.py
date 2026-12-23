@@ -160,3 +160,78 @@ def test_invest_gate_veto_on_connection_error(monkeypatch):
     verdict = gate.ask_invest_gate("summary", timeout=1.0)
     assert verdict.decision == "VETO"
     assert "Fail-safe" in verdict.reason
+
+# ---------------------------------------------------------------------------
+# ask_category_gate (slice §12.7yb) — same fail-safe contract
+# ---------------------------------------------------------------------------
+
+
+def test_category_gate_veto_when_host_unconfigured(monkeypatch):
+    monkeypatch.delenv("LLM_HOST", raising=False)
+    result = gate.ask_category_gate("summary", timeout=1.0)
+    assert result.ok is False
+    assert "Fail-safe" in (result.error or "")
+
+
+def test_category_gate_accepts_the_wrapped_object(monkeypatch):
+    monkeypatch.setenv("LLM_HOST", "http://fake:11434")
+    monkeypatch.setattr(
+        gate.urllib.request,
+        "urlopen",
+        lambda req, timeout=None: _FakeResponse(
+            _chat_response(
+                '{"suggestions": [{"pattern": "publix", "category": "Groceries",'
+                ' "create_category": false, "is_income": false, "reason": "ok"}]}'
+            )
+        ),
+    )
+    result = gate.ask_category_gate("summary", timeout=1.0)
+    assert result.ok is True
+    assert result.error is None
+    assert len(result.suggestions) == 1
+    assert result.suggestions[0].pattern == "publix"
+
+
+def test_category_gate_accepts_a_bare_array(monkeypatch):
+    """The omlx structured-output mode may answer with the bare items array
+    (the schema's ``items`` shape) instead of the wrapped object — the gate
+    must still accept a valid proposal list (prod smoke test §12.7yb)."""
+    monkeypatch.setenv("LLM_HOST", "http://fake:11434")
+    monkeypatch.setattr(
+        gate.urllib.request,
+        "urlopen",
+        lambda req, timeout=None: _FakeResponse(
+            _chat_response(
+                '[{"pattern": "publix", "category": "Groceries",'
+                ' "create_category": false, "is_income": false, "reason": "ok"}]'
+            )
+        ),
+    )
+    result = gate.ask_category_gate("summary", timeout=1.0)
+    assert result.ok is True
+    assert len(result.suggestions) == 1
+    assert result.suggestions[0].category == "Groceries"
+
+
+def test_category_gate_veto_on_malformed_json(monkeypatch):
+    monkeypatch.setenv("LLM_HOST", "http://fake:11434")
+    monkeypatch.setattr(
+        gate.urllib.request,
+        "urlopen",
+        lambda req, timeout=None: _FakeResponse(_chat_response("not json")),
+    )
+    result = gate.ask_category_gate("summary", timeout=1.0)
+    assert result.ok is False
+    assert "Fail-safe" in (result.error or "")
+
+
+def test_category_gate_veto_on_connection_error(monkeypatch):
+    monkeypatch.setenv("LLM_HOST", "http://fake:11434")
+
+    def _boom(req, timeout=None):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(gate.urllib.request, "urlopen", _boom)
+    result = gate.ask_category_gate("summary", timeout=1.0)
+    assert result.ok is False
+    assert "Fail-safe" in (result.error or "")
