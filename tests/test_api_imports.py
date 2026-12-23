@@ -732,6 +732,58 @@ def test_revert_unknown_batch_is_a_not_found(client: TestClient) -> None:
     assert response.json()["detail"] == "Import batch not found"
 
 
+def test_purge_requires_auth(client: TestClient) -> None:
+    assert client.post("/api/imports/batches/purge").status_code == 401
+
+
+def test_purge_removes_reverted_batches_and_keeps_active(client: TestClient) -> None:
+    """Purge deletes the reverted ghost rows; active batches survive."""
+    _login(client)
+    first = _commit_csv(client, BATCH_CSV, "feb.csv")
+    second = _commit_csv(
+        client,
+        "Date,Description,Amount,Category\n2026-02-12,COFFEE,-6.00,Food & Dining\n",
+        "march.csv",
+    )
+    assert client.post(
+        f"/api/imports/batches/{first['batch_id']}/revert"
+    ).status_code == 200
+
+    purged = client.post("/api/imports/batches/purge")
+    assert purged.status_code == 200, purged.text
+    assert purged.json() == {"purged": 1}
+
+    remaining = client.get("/api/imports/batches").json()
+    assert [batch["id"] for batch in remaining] == [second["batch_id"]]
+    assert remaining[0]["reverted_at"] is None
+
+
+def test_purge_with_no_reverted_batches_is_a_bad_request(
+    client: TestClient,
+) -> None:
+    _login(client)
+    _commit_csv(client, BATCH_CSV, "feb.csv")
+    response = client.post("/api/imports/batches/purge")
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "No reverted batches to remove"
+
+
+def test_reverted_batch_can_be_purged_then_reimported_cleanly(
+    client: TestClient,
+) -> None:
+    """After a purge the history is empty, but the file still re-imports."""
+    _login(client)
+    first = _commit_csv(client, BATCH_CSV, "feb.csv")
+    assert client.post(
+        f"/api/imports/batches/{first['batch_id']}/revert"
+    ).status_code == 200
+    assert client.post("/api/imports/batches/purge").json() == {"purged": 1}
+
+    assert client.get("/api/imports/batches").json() == []
+    reimported = _commit_csv(client, BATCH_CSV, "feb.csv")
+    assert reimported["imported"] == 2
+
+
 def test_reverted_file_reimports_cleanly(client: TestClient) -> None:
     """After a revert the dedupe hash multiset no longer blocks the file."""
     _login(client)

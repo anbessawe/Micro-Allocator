@@ -248,3 +248,9 @@ export function revertToastMessage(
   const noun = reverted === 1 ? "transaction" : "transactions";
   return `Reverted ${batchDisplayName(batch)} — deleted ${reverted} ${noun}.`;
 }
+
+/** Toast copy after the history purge removed the reverted ghosts. */
+export function purgeToastMessage(purged: number): string {
+  const noun = purged === 1 ? "batch" : "batches";
+  return `Removed ${purged} reverted ${noun} from history.`;
+}

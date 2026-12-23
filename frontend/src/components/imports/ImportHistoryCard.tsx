@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { History, Undo2 } from "lucide-react";
+import { History, Trash2, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
@@ -17,24 +17,38 @@ import { api } from "@/lib/api";
 import {
   batchDisplayName,
   batchSourceLabel,
+  purgeToastMessage,
   revertConfirmMessage,
   revertToastMessage,
 } from "@/lib/imports";
 import { formatDateTime, safeErrorMessage } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
-import type { ImportBatch, ImportBatchRevertResult } from "@/types";
+import type {
+  ImportBatch,
+  ImportBatchPurgeResult,
+  ImportBatchRevertResult,
+} from "@/types";
 
 /**
  * Import history: every CSV/statement commit as one batch row with a
  * two-step-confirm Revert action. Reverting deletes the batch's tracker
  * transactions and stamps ``reverted_at`` so the same file can be
- * re-imported cleanly. Only tracker transactions are touched.
+ * re-imported cleanly. Only tracker transactions are touched. The
+ * "Clear history" action removes the reverted ghost rows (their
+ * transactions are already gone) so the history shows only live imports.
  */
 export function ImportHistoryCard() {
   const batches = useAsyncData(() => api.get<ImportBatch[]>("/api/imports/batches"), []);
   const [revertingId, setRevertingId] = useState<number | null>(null);
   const [confirmingId, setConfirmingId] = useState<number | null>(null);
   const [revertError, setRevertError] = useState<string | null>(null);
+  const [purging, setPurging] = useState(false);
+  const [confirmPurge, setConfirmPurge] = useState(false);
+  const [purgeError, setPurgeError] = useState<string | null>(null);
+
+  const revertedCount = (batches.data ?? []).filter(
+    (batch) => batch.reverted_at !== null,
+  ).length;
 
   async function handleRevert(batch: ImportBatch) {
     setRevertingId(batch.id);
@@ -50,6 +64,23 @@ export function ImportHistoryCard() {
       setRevertError(safeErrorMessage(err));
     } finally {
       setRevertingId(null);
+    }
+  }
+
+  async function handlePurge() {
+    setPurging(true);
+    setPurgeError(null);
+    try {
+      const result = await api.post<ImportBatchPurgeResult>(
+        "/api/imports/batches/purge",
+      );
+      toast.success(purgeToastMessage(result.purged));
+      setConfirmPurge(false);
+      batches.reload();
+    } catch (err) {
+      setPurgeError(safeErrorMessage(err));
+    } finally {
+      setPurging(false);
     }
   }
 
@@ -72,6 +103,12 @@ export function ImportHistoryCard() {
             <AlertDescription>{revertError}</AlertDescription>
           </Alert>
         )}
+        {purgeError && (
+          <Alert variant="destructive">
+            <AlertTitle>Clear history failed</AlertTitle>
+            <AlertDescription>{purgeError}</AlertDescription>
+          </Alert>
+        )}
 
         {batches.loading && !batches.data && (
           <LoadingState label="Loading import history…" />
@@ -87,8 +124,52 @@ export function ImportHistoryCard() {
         )}
 
         {batches.data && batches.data.length > 0 && (
-          <div className="overflow-x-auto rounded-md border">
-            <table className="w-full text-sm">
+          <>
+            {revertedCount > 0 && (
+              <div className="flex justify-end">
+                {confirmPurge ? (
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      size="sm"
+                      disabled={purging}
+                      aria-label={`Remove ${revertedCount} reverted ${
+                        revertedCount === 1 ? "batch" : "batches"
+                      } from history`}
+                      onClick={() => void handlePurge()}
+                    >
+                      <Trash2 className="size-3.5" />
+                      {purging ? "Removing…" : "Confirm"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={purging}
+                      onClick={() => setConfirmPurge(false)}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label={`Clear history of ${revertedCount} reverted ${
+                      revertedCount === 1 ? "batch" : "batches"
+                    }`}
+                    onClick={() => setConfirmPurge(true)}
+                  >
+                    <Trash2 className="size-3.5" />
+                    Clear history
+                  </Button>
+                )}
+              </div>
+            )}
+            <div className="overflow-x-auto rounded-md border">
+              <table className="w-full text-sm">
               <thead>
                 <tr className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
                   <th className="px-3 py-2 font-medium">Date</th>
@@ -175,7 +256,8 @@ export function ImportHistoryCard() {
                 ))}
               </tbody>
             </table>
-          </div>
+            </div>
+          </>
         )}
       </CardContent>
     </Card>

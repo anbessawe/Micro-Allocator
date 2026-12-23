@@ -14,6 +14,7 @@ from api.schemas import (
     BankCategoryAlias,
     BankCategoryAliasCreate,
     ImportAliasesResponse,
+    ImportBatchPurgeResult,
     ImportBatchRevertResponse,
     ImportBatchResponse,
     ImportCommitRequest,
@@ -87,6 +88,22 @@ def list_import_batches(
         )
         for batch in imports_service.list_import_batches(db)
     ]
+
+
+@router.post("/batches/purge", response_model=ImportBatchPurgeResult)
+def purge_reverted_batches(
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> ImportBatchPurgeResult:
+    """Remove every reverted batch row from the import history.
+
+    409 when there is nothing to purge (no reverted batches). Active
+    batches are untouched.
+    """
+    purged = imports_service.purge_reverted_batches(db)
+    if purged == 0:
+        raise bad_request("No reverted batches to remove")
+    return ImportBatchPurgeResult(purged=purged)
 
 
 @router.post("/batches/{batch_id}/revert", response_model=ImportBatchRevertResponse)

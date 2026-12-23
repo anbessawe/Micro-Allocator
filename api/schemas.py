@@ -730,6 +730,13 @@ class ImportBatchRevertResponse(BaseModel):
     reverted: int
 
 
+class ImportBatchPurgeResult(BaseModel):
+    """Result of ``POST /api/imports/batches/purge`` — the history cleanup."""
+
+    #: How many reverted (already-undone) batch rows were removed.
+    purged: int
+
+
 class BankCategoryAlias(BaseModel):
     """One persisted bank-label → app-category mapping (KVState-backed)."""
 

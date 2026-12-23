@@ -949,6 +949,11 @@ export interface ImportBatchRevertResult {
   reverted: number;
 }
 
+/** The result of POST /api/imports/batches/purge — history cleanup. */
+export interface ImportBatchPurgeResult {
+  purged: number;
+}
+
 export interface MerchantRule {
   id: number;
   pattern: string;

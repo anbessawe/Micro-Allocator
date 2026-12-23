@@ -19,6 +19,7 @@ import {
   invalidRows,
   newCategoryGroups,
   newCategoryRows,
+  purgeToastMessage,
   revertConfirmMessage,
   revertToastMessage,
   rowStatus,
@@ -557,6 +558,15 @@ describe("revertToastMessage", () => {
     );
     expect(revertToastMessage(batch({ filename: "mar.csv" }), 4)).toBe(
       "Reverted mar.csv — deleted 4 transactions.",
+    );
+  });
+});
+
+describe("purgeToastMessage", () => {
+  it("pluralizes the purged batch count", () => {
+    expect(purgeToastMessage(1)).toBe("Removed 1 reverted batch from history.");
+    expect(purgeToastMessage(17)).toBe(
+      "Removed 17 reverted batches from history.",
     );
   });
 });

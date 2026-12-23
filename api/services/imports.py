@@ -1334,6 +1334,23 @@ def list_import_batches(db: Session) -> List[ImportBatch]:
     )
 
 
+def purge_reverted_batches(db: Session) -> int:
+    """Delete every reverted batch row from the import history.
+
+    A reverted batch's transactions are already gone (the revert deleted
+    them) and its row only lingers as a "Reverted" ghost in the history.
+    Purging removes those ghosts; active batches (and their rows) are
+    untouched. Returns the number of batch rows removed.
+    """
+    stale = list(
+        db.scalars(select(ImportBatch).where(ImportBatch.reverted_at.is_not(None)))
+    )
+    for batch in stale:
+        db.delete(batch)
+    db.commit()
+    return len(stale)
+
+
 def unbound_counts_by_batch(db: Session) -> Dict[int, int]:
     """Unbound-transaction counts per import batch (fail-safe on bad rows).
 
