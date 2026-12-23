@@ -77,7 +77,7 @@ deterministic side never calls it.
 
 | Service | Responsibility | Key symbols |
 |---|---|---|
-| `documents.py` | Document pipeline (PDF/text → LLM extract → validate → commit) | `preview_document`, `commit_document`, `_commit_bank`, `_bank_account_groups` (first-appearance label order), `_resolve_group_account_ids` (account_ids 1:1 alignment), `_match_account_labels` (D11 number matching), `_account_spec_from_label` + `_auto_create_account` (silent auto-create: digits-first → institution+number → label-as-institution; never fails the commit), `suggest_account_label`, `mortgage_schedule_suggestion`, `mortgage_payoff_plan` |
+| `documents.py` | Document pipeline (PDF/text → LLM extract → validate → commit) | `preview_document`, `commit_document`, `_commit_bank`, `_bank_account_groups` (first-appearance label order), `_resolve_group_account_ids` (account_ids 1:1 alignment), `_match_account_labels` (D11 number matching), `_account_spec_from_label` + `_auto_create_account` (silent auto-create: digits-first → institution+number → label-as-institution; never fails the commit), `suggest_account_label`, `mortgage_schedule_suggestion`, `mortgage_payoff_plan`, `_bank_bridge_csv` (statement rows → imports CSV; optional Category column carries per-row overrides) |
 | `imports.py` | CSV preview/commit/dedupe/merchant rules | `preview_import`, `commit_import`, `_plan_transfer_pairs`, `pair_legs` (cross-group transfer pairing, sign-based), `import_hash`, `list_import_batches`, `unbound_counts_by_batch` (bind-batch card feed) |
 | `accounts.py` | Account CRUD + binding | `create_account` (409 on normalized dup), `normalize_account_number` (digits-only, D11), `find_account`, `bind_transactions`, `account_activity`, `transfers_ledger`, `delete_account` (unbinds, keeps Transfer rows) |
 | `banking.py` | Balance forecasts (S5) + debt summary (D6/D13, slice C) | `banking_balance_forecast`, `debt_summary` (paid-to-date reconstruction: observed balance-delta primary, payment-decomposition fallback, planner fail-safe) |
@@ -117,14 +117,14 @@ deterministic side never calls it.
 | `lib/format.ts` | `safeErrorMessage`, `formatDateTime`, money formatters |
 | `lib/` (others) | `banking.ts`, `budget.ts`, `cashflow.ts`, `incomes.ts`, `mortgage.ts`, `recurring.ts`, `scenarios.ts`, `tax.ts`, `alerts.ts`, `baselines.ts`, `deflate.ts` — each with a co-located `.test.ts` |
 | `components/ui/` | shadcn-style primitives (Button, Card, Select, Alert, Input, Label, Badge…). **No Dialog/Modal primitive exists** — popups are inline panels or sonner toasts |
-| `components/imports/` | `ImportsInbox.tsx` (queue owner, ~1030 lines) + `DocumentImportItem.tsx` (incl. `CommitConfirmation` panel), `CsvImportItem.tsx` (+ tests) — the CSV item pre-selects `preview.account_match` and shows the missing-account create/select flow |
-| `components/banking/`, `mortgage/`, `incomes/`, `recurring/`, `section/`, `scenarios/`, `alerts/`, `charts/`, `grid/`, `forms/`, `layout/`, `common/` | Per-section cards; `MortgageSummaryCard.tsx` shows the schedule-seed POST pattern (74–92); `banking/BindBatchesCard.tsx` (bind-batch card, `BankingSettingsTab`); `common/PeriodPicker.tsx` (`PeriodRange`, `thisMonthRange`, `rangeQuery` — the report-tabs period control) |
+| `components/imports/` | `ImportsInbox.tsx` (queue owner, ~1030 lines) + `DocumentImportItem.tsx` (incl. `CommitConfirmation` panel + the bank rows grid's per-row Category override Select, §12.7v), `CsvImportItem.tsx` (+ tests) — the CSV item pre-selects `preview.account_match` and shows the missing-account create/select flow |
+| `components/banking/`, `mortgage/`, `incomes/`, `recurring/`, `section/`, `scenarios/`, `alerts/`, `charts/`, `grid/`, `forms/`, `layout/`, `common/` | Per-section cards; `MortgageSummaryCard.tsx` shows the schedule-seed POST pattern (74–92); `banking/BindBatchesCard.tsx` (bind-batch card, `BankingSettingsTab`); `banking/AccountEditDialog.tsx` (submits the FULL account identity — kind/asset/rate/lender/loan/notes; §12.7v); `common/PeriodPicker.tsx` (`PeriodRange`, `thisMonthRange`, `rangeQuery` — the report-tabs period control) |
 | `pages/` | `BankingPage.tsx`, `ImportsPage.tsx`, `IncomesPage.tsx` + per-page tab dirs |
 
 ### 4.2 The import flow (most-edited path — know this cold)
 
 1. `ImportsInbox` queues files (`planScan`), runs sequential document previews (`previewDocument` → `POST /api/documents/preview`), and seeds `defaultBankSelections` so every label starts pre-bound to its best match.
-2. `DocumentImportItem` renders review UI; **bind-Selects exist at ≈461–527 but render only when the parent passes `accounts` + `onAccountSelectionChange`**.
+2. `DocumentImportItem` renders review UI; **bind-Selects exist at ≈461–527 but render only when the parent passes `accounts` + `onAccountSelectionChange`**; the bank rows grid's Category column (§12.7v) keys overrides by `date|description` into `rowCategoryOverrides`, which `commitFieldsFor` patches onto the commit's rows.
 3. `commitDocument`/`commitDocumentClean` post `POST /api/documents/commit` **with** `account_ids` (per-label selections via `bankCommitAccountIds`); backend contract ready (`DocumentCommitRequest.account_ids`).
 4. Backend `_commit_bank` binds per label group via `_resolve_group_account_ids`; unbound labels fall back to `_auto_create_account` (D11 digits-first, then institution+number); result carries `batch_ids` + `bound_accounts` + warnings. `CommitConfirmation` then renders the post-commit panel (counts, label → account, "Auto-created" badge, Banking-settings hint) and `ImportsInbox` calls `accounts.reload()` so new accounts appear immediately.
 5. CSV path is fully wired (`CsvImportItem` → `accountId` → `commit_import`).
@@ -135,9 +135,9 @@ deterministic side never calls it.
 
 | Suite | Command | Baseline |
 |---|---|---|
-| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **412 green** (statement-preview account create) |
+| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **413 green** (statement per-row category overrides) |
 | Backend (venv alt) | `PY=…/ma-venv/bin/python; $PY -m pytest` | same |
-| Frontend | `cd frontend && npm run test` (vitest) | **510 green** |
+| Frontend | `cd frontend && npm run test` (vitest) | **523 green** |
 | Frontend build/typecheck | `cd frontend && npm run build` + `npx tsc --noEmit` | must pass |
 | Golden fixtures | `tests/test_golden_fixtures.py` — pins the full prod-shaped statement commits incl. `account_ids` alignment/dup/short-list degradation |
 
@@ -171,7 +171,7 @@ co-located `*.test.ts(x)` next to sources.
 - **`LLM_HOST` guard is warn-only.** Unset counts as local; `100.` (Tailscale CGNAT) is on the local list, so prod's omlx endpoint (`100.92.57.68:11434`) passes silently. omlx requires a non-empty `Bearer` key.
 - **Alembic parity.** `tests/test_migrations.py` asserts head == `0015_account_display_name`; every new migration updates that assertion. Use `op.batch_alter_table` when altering existing tables/constraints (SQLite-safe); keep `server_default` on added not-null columns (SQLite can't drop a default).
 - **`InvestmentsSettings.splits` must include all four buckets** (`core`, `radar`, `shield`, `income`) summing to 1 — a GET→PUT round trip used to 422 when `income` was dropped.
-- **Testing-library quirks.** jsdom `File` lacks `.text()`/`webkitRelativePath` (define in helpers); Radix Select needs `fireEvent.click(trigger)` then `click(itemText)`; AG Grid rows render async (`findByText`); StrictMode inflates `api.get` counts (assert `>=`); `mockReset()` in `beforeEach` wipes factory impls; `getByText` is exact-normalized — use function matchers for split/long text.
+- **Testing-library quirks.** jsdom `File` lacks `.text()`/`webkitRelativePath` (define in helpers); Radix Select needs `fireEvent.click(trigger)` then `click(itemText)`; AG Grid rows render async (`findByText`; cell renderers need `waitFor` with a 4s timeout — the layout pass is the slow part); jsdom lacks `ResizeObserver` (shared stub in `src/test/setup.ts`) and `scrollIntoView` (per-file `Element.prototype` stub); Radix Switch is `role="switch"` — a `<Label htmlFor>` does not reach it, query by role; StrictMode inflates `api.get` counts (assert `>=`); `mockReset()` in `beforeEach` wipes factory impls; `getByText` is exact-normalized — use function matchers for split/long text.
 
 ---
 
