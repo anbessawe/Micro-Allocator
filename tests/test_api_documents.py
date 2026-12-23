@@ -956,7 +956,7 @@ def test_commit_combined_statement_splits_accounts_into_batches(
             ),
             BankRow(
                 date="2025-12-15",
-                description="Deposit - ACH Paid From 81581 Assurecare Payroll 01Afd1",
+                description="Deposit - Assurecare Payroll",
                 amount="3519.08",
                 account=savings,
             ),

@@ -796,6 +796,22 @@ class MerchantRuleResponse(BaseModel):
     updated_at: datetime
 
 
+class RerunRuleEngineResult(BaseModel):
+    """POST /api/imports/rules/rerun — the engine re-applied (§12.7y)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Rows whose category the rule engine changed.
+    updated: int = 0
+    #: Rows the engine left alone (a deliberate manual/override/fallback
+    #: category, or no rule matched).
+    skipped: int = 0
+    #: How many rules the run evaluated.
+    rules_evaluated: int = 0
+    #: Human-readable summary for the UI.
+    message: str = ""
+
+
 # ---------------------------------------------------------------------------
 # Recurring income / payment schedules
 # ---------------------------------------------------------------------------

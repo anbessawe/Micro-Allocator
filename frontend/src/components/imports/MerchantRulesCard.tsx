@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { ListPlus, Plus, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
+import { ListPlus, Play, Plus, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
@@ -25,7 +25,7 @@ import { api } from "@/lib/api";
 import { isIntegerInRange, safeErrorMessage } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
-import type { Category, MerchantRule } from "@/types";
+import type { Category, MerchantRule, RerunRuleEngineResult } from "@/types";
 
 /**
  * Merchant → category rule management (§8.1): map description patterns to
@@ -43,6 +43,7 @@ export function MerchantRulesCard({ categories }: { categories: Category[] }) {
   const [addBusy, setAddBusy] = useState(false);
   const [deleteBusyIds, setDeleteBusyIds] = useState<number[]>([]);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [rerunBusy, setRerunBusy] = useState(false);
 
   const categoryNames = categories.map((c) => c.name);
 
@@ -93,6 +94,27 @@ export function MerchantRulesCard({ categories }: { categories: Category[] }) {
     }
   }
 
+  /**
+   * §12.7z: re-apply the rule engine to every already-imported row
+   * (POST /api/imports/rules/rerun). Rows that landed in a fallback
+   * catchall (Other Expenses/Uncategorized) or whose category was deleted
+   * are re-tagged; deliberate categories are kept.
+   */
+  async function rerunRules() {
+    setRerunBusy(true);
+    try {
+      const result = await api.post<RerunRuleEngineResult>(
+        "/api/imports/rules/rerun",
+      );
+      toast.success(result.message);
+      rules.reload();
+    } catch (err) {
+      toast.error(safeErrorMessage(err));
+    } finally {
+      setRerunBusy(false);
+    }
+  }
+
   const ruleList = rules.data ?? [];
 
   return (
@@ -106,19 +128,34 @@ export function MerchantRulesCard({ categories }: { categories: Category[] }) {
           <CardDescription>
             Map merchant description patterns to categories when the bank
             provides no category. Higher priority wins; patterns are matched
-            case-insensitively as substrings.
+            case-insensitively as substrings. "Re-run rules" re-applies the
+            engine to existing transactions — rows in a fallback catchall
+            get re-categorized; deliberate categories are kept.
           </CardDescription>
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={rules.reload}
-          disabled={rules.loading}
-        >
-          <RefreshCw className={cn("size-3.5", rules.loading && "animate-spin")} />
-          Refresh
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void rerunRules()}
+            disabled={rerunBusy}
+            title="Re-apply every merchant rule to existing transactions"
+          >
+            <Play className={cn("size-3.5", rerunBusy && "animate-pulse")} />
+            {rerunBusy ? "Re-running…" : "Re-run rules"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={rules.reload}
+            disabled={rules.loading}
+          >
+            <RefreshCw className={cn("size-3.5", rules.loading && "animate-spin")} />
+            Refresh
+          </Button>
+        </div>
       </CardHeader>
       <CardContent className="space-y-5">
         {rules.loading && !rules.data && (

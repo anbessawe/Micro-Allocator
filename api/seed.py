@@ -40,6 +40,14 @@ DEFAULT_CATEGORIES = [
     # fallback ("Other Expenses") because only Food & Dining existed.
     ("Groceries", "Supermarket and grocery store purchases", False),
     ("Clothing", "Clothing and apparel stores", False),
+    # §12.7y: the five categories the user approved for the full statement
+    # scan — the debit statements' fee rows and the Capital One template's
+    # Amazon/Kindercare/Spotify/airfare families had no home.
+    ("Kids", "Childcare, kids' activities and school", False),
+    ("Shopping", "General retail purchases (Amazon, Best Buy, etc.)", False),
+    ("Subscriptions", "Recurring digital subscriptions (Spotify, etc.)", False),
+    ("Travel", "Airfare, hotels, rides and trips", False),
+    ("Bank Fees", "Overdraft, maintenance and NSF fees", False),
     ("Food & Dining", "Groceries, restaurants", False),
     ("Transportation", "Gas, public transit, car payments", False),
     ("Insurance", "Life, health, property insurance", False),
@@ -114,7 +122,11 @@ DEFAULT_MERCHANT_RULES = (
     ("shell", "Transportation"),
     ("chevron", "Transportation"),
     ("exxon", "Transportation"),
-    ("mobil", "Transportation"),
+    # NOTE: "mobil" is deliberately NOT a pattern — it's a substring of
+    # "MOBILE PYMT" (the card payment, owned by "mobile pmt" → Transfers)
+    # and of "MARTA- BREEZE MOBILE" (owned by "marta"); the user's real
+    # rows never spell the gas station as "Mobil" ("qt "/"shell"/
+    # "chevron"/"exxon"/"uber"/"lyft" cover every gas row in the data).
     ("uber", "Transportation"),
     ("lyft", "Transportation"),
     # §12.7x clothing/retail apparel (the import's Lowes/Dillards/T.J.Maxx).
@@ -149,6 +161,70 @@ DEFAULT_MERCHANT_RULES = (
     ("dekalb", "Utilities"),
     ("georgia natural", "Utilities"),
     ("gpc", "Utilities"),
+    # §12.7y (the full statement scan): every family below was taken from
+    # the user's real data — the 26 eStmt debit statements and the two
+    # Capital One CSV exports (Amazon ×99, Spotify ×12, Kindercare ×41,
+    # Airbnb, the airlines, the bank fees, Zelle).
+    # §12.7y money movement (the debit statements' Zelle/scheduled payments).
+    ("zelle", "Transfers"),
+    ("scheduled payment", "Transfers"),
+    # The user's eStmt debit rows spell it "PMNT SENT … WUVISAAFT …" —
+    # the substring "visaaft" covers the merchant without the W/U prefix.
+    ("visaaft", "Debt Payments"),
+    # §12.7y bank fees (the debit statements' maintenance/overdraft/NSF rows
+    # + the Capital One "Fee/Interest Charge" label). "nsf" is deliberately
+    # not a pattern: it's a substring of "transfer" and would hijack every
+    # transfer row (the fixture's "Transfer From Shares" did exactly that).
+    ("overdraft", "Bank Fees"),
+    ("maintenance fee", "Bank Fees"),
+    # §12.7y general retail (the Capital One "Merchandise" families — no
+    # Merchandise alias, so the grocery rules keep beating these).
+    ("amazon", "Shopping"),
+    ("best buy", "Shopping"),
+    ("ebay", "Shopping"),
+    ("sams club", "Shopping"),
+    ("sherwin", "Shopping"),
+    ("samsung", "Shopping"),
+    ("target", "Shopping"),
+    ("wm supercenter", "Shopping"),
+    # §12.7y recurring digital subscriptions (Spotify/Udemy et al.).
+    ("spotify", "Subscriptions"),
+    ("udemy", "Subscriptions"),
+    ("netflix", "Subscriptions"),
+    ("hulu", "Subscriptions"),
+    ("disney", "Subscriptions"),
+    ("youtube", "Subscriptions"),
+    ("audible", "Subscriptions"),
+    # §12.7y kids (the second Capital One export's Kindercare family).
+    ("kindercare", "Kids"),
+    ("childcare", "Kids"),
+    # §12.7y travel (the "Airfare"/"Other Travel"/"Lodging" bank labels).
+    ("airbnb", "Travel"),
+    ("hotel", "Travel"),
+    ("motel", "Travel"),
+    ("airfare", "Travel"),
+    ("turkish", "Travel"),
+    ("spirit airl", "Travel"),
+    ("ethiopian", "Travel"),
+    ("expedia", "Travel"),
+    ("marriott", "Travel"),
+    ("hilton", "Travel"),
+    # §12.7y transit (the Capital One template's MARTA rows).
+    ("marta", "Transportation"),
+    # §12.7y phone plans (Visible — the "Phone/Cable" label also carries
+    # Spotify, so the rule keeps the bank label free for "new" proposals).
+    ("visible", "Utilities"),
+    # §12.7y food (the Capital One template's restaurant families).
+    ("wendys", "Food & Dining"),
+    ("grubhub", "Food & Dining"),
+    ("panda express", "Food & Dining"),
+    ("el authentico", "Food & Dining"),
+    ("raduni", "Food & Dining"),
+    ("wholefds", "Groceries"),
+    ("eyrus food mart", "Groceries"),
+    ("minimarket", "Groceries"),
+    # §12.7y one-off income (the BANA class settlement credit).
+    ("settlement", "Other Income"),
 )
 
 

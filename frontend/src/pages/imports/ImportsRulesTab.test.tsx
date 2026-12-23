@@ -158,4 +158,32 @@ describe("MerchantRulesSettingsCard", () => {
       expect(screen.getByText("Categories blew up")).toBeInTheDocument();
     });
   });
+
+  it("re-runs the rule engine over existing transactions (§12.7z)", async () => {
+    stubApiGet();
+    vi.mocked(api.post).mockResolvedValue({
+      updated: 42,
+      skipped: 8,
+      rules_evaluated: 93,
+      message: "42 transactions re-categorized by 93 rules",
+    });
+    render(<MerchantRulesSettingsCard />);
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole("button", { name: /Re-run rules/i })).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Re-run rules/i }));
+
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith("/api/imports/rules/rerun");
+    });
+    // The rules list reloads after the engine run so any re-tagged row's
+    // new category shows up on refresh.
+    await waitFor(() => {
+      expect(api.get).toHaveBeenCalledWith("/api/imports/rules");
+    });
+  });
 });

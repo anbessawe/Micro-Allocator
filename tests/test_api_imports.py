@@ -853,9 +853,13 @@ def test_category_label_normalization_units() -> None:
 
 def test_bank_category_resolution_matches_and_new_proposals(client: TestClient) -> None:
     _login(client)
+    # The §12.7y seeded rules resolve AMAZON → Shopping, so the new-category
+    # proposals need a merchant WITHOUT a seeded rule: COFFEE SHOP (no
+    # coffee rule — it collided with the precedence test in §12.7x) keeps
+    # the "Merchandise" label a genuine proposal.
     csv_text = (
         "Date,Description,Amount,Category\n"
-        "2026-03-29,AMAZON RETA* BC16870J2,-105.82,Merchandise\n"
+        "2026-03-29,COFFEE SHOP,-105.82,Merchandise\n"
         "2026-12-11,Payment received. Thank y,3500.00,Payment/Credit\n"
         "2026-03-01,DINER,-18.00,Dining\n"
         "2026-03-02,CLINIC,-40.00,Health Care\n"
@@ -865,7 +869,7 @@ def test_bank_category_resolution_matches_and_new_proposals(client: TestClient) 
     preview = _preview(client, csv_text)
     by_description = {row["description"]: row for row in preview["rows"]}
 
-    amazon = by_description["AMAZON RETA* BC16870J2"]
+    amazon = by_description["COFFEE SHOP"]
     assert amazon["category_source"] == "new"
     assert amazon["category"] == "Merchandise"
     assert amazon["bank_category"] == "Merchandise"
@@ -976,15 +980,17 @@ def test_alias_pointing_at_an_incompatible_category_is_ignored(
 def test_merchant_rule_beats_a_new_category_proposal(client: TestClient) -> None:
     """Step 4 runs after the close match but before the new proposal."""
     _login(client)
+    # A user rule for a merchant no seeded rule covers ("amazon" now does,
+    # §12.7y — it resolves to Shopping before any custom rule is created).
     rule = client.post(
         "/api/imports/rules",
-        json={"pattern": "amazon", "category": "Entertainment"},
+        json={"pattern": "coffee shop", "category": "Entertainment"},
     )
     assert rule.status_code == 201, rule.text
     preview = _preview(
         client,
         "Date,Description,Amount,Category\n"
-        "2026-03-29,AMAZON RETA* BC16870J2,-105.82,Merchandise\n",
+        "2026-03-29,COFFEE SHOP,-105.82,Merchandise\n",
     )
     row = preview["rows"][0]
     assert row["category_source"] == "rule"
@@ -995,9 +1001,12 @@ def test_merchant_rule_beats_a_new_category_proposal(client: TestClient) -> None
 
 def test_alias_round_trip_maps_then_unmaps(client: TestClient) -> None:
     _login(client)
+    # A Merchandise-labeled row for a merchant with NO seeded rule (the
+    # §12.7y "amazon" rule resolves AMAZON to Shopping, so this uses
+    # COFFEE SHOP to keep the label a genuine "new" proposal).
     csv_text = (
         "Date,Description,Amount,Category\n"
-        "2026-03-29,AMAZON RETA* BC16870J2,-105.82,Merchandise\n"
+        "2026-03-29,COFFEE SHOP,-105.82,Merchandise\n"
     )
     before = _preview(client, csv_text)
     assert before["rows"][0]["category_source"] == "new"
@@ -1138,9 +1147,12 @@ def test_refund_missing_falls_back_to_new_proposal(client: TestClient) -> None:
 
 def test_new_category_rows_commits_only_after_creation(client: TestClient) -> None:
     _login(client)
+    # A Merchandise-labeled row for a merchant with NO seeded rule (the
+    # §12.7y "amazon" rule resolves AMAZON to Shopping, so this uses
+    # COFFEE SHOP to keep the label a genuine "new" proposal).
     csv_text = (
         "Date,Description,Amount,Category\n"
-        "2026-03-29,AMAZON RETA* BC16870J2,-105.82,Merchandise\n"
+        "2026-03-29,COFFEE SHOP,-105.82,Merchandise\n"
     )
     preview = _preview(client, csv_text, account="checking")
     row = preview["rows"][0]
@@ -1345,6 +1357,23 @@ _SEED_RULE_GOLDEN_ROWS = [
     ("GEORGIA NATURAL DES:UTIL PAYMT ID:051543525132432", "Utilities"),
     ("DEKALB CO GA DES:UTL WTRSWR ID:3135229", "Utilities"),
     ("GPC DES:GPC EFT ID:3261796073CHM", "Utilities"),
+    # §12.7y (the full statement scan): the new-category families, one row
+    # per family from the user's real data.
+    ("AMAZON RETA* BC16870J2", "Shopping"),
+    ("AMAZON MKTPL*P21EH9DB3", "Shopping"),
+    ("BEST BUY 00002345", "Shopping"),
+    ("SPOTIFY USA", "Subscriptions"),
+    ("KINDERCARE", "Kids"),
+    ("AIRBNB HMSTAY", "Travel"),
+    ("TURKISH AIRLINES 0980337", "Travel"),
+    ("SPIRIT AIRLINES 4021", "Travel"),
+    ("MARTA- BREEZE MOBILE", "Transportation"),
+    ("ZELLE PAYMENT SENT", "Transfers"),
+    ("PMNT SENT TO WU VISAAFT LLC", "Debt Payments"),
+    ("ONLINE SCHEDULED PAYMENT", "Transfers"),
+    ("OVERDRAFT FEE", "Bank Fees"),
+    ("MONTHLY MAINTENANCE FEE", "Bank Fees"),
+    ("BANA CLASS ACTION SETTLEMENT", "Other Income"),
 ]
 
 
@@ -1443,3 +1472,98 @@ def test_recategorize_description_filter_narrows_the_move(client: TestClient) ->
         row for row in transactions if row["description"] != "CHESTNUT PLACE"
     ]
     assert all(row["category"] == "Other Expenses" for row in others)
+
+
+# ---------------------------------------------------------------------------
+# §12.7z: the re-run rule engine (POST /api/imports/rules/rerun)
+# ---------------------------------------------------------------------------
+
+
+def test_rerun_rule_engine_re_tags_rule_matched_rows(client: TestClient) -> None:
+    """The engine re-applies seeded rules to already-imported rows.
+
+    A row imported before the rule existed (or with a mis-filed category)
+    is re-categorised when the rule matches its description — the
+    Banking-settings "Re-run rules" action, without re-importing.
+    """
+    _login(client)
+    _commit_csv(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-01-15,PUBLIX #1777 CHAMBLEE GA,-42.10,Other Expenses\n"
+        "2026-01-16,SPOTIFY USA,-11.99,Other Expenses\n",
+        "jan.csv",
+    )
+    # The rows sit in Other Expenses (the pre-rule import); the seeded
+    # publix/spotify rules now claim them.
+    result = client.post("/api/imports/rules/rerun")
+    assert result.status_code == 200, result.text
+    body = result.json()
+    assert body["updated"] == 2
+    assert body["rules_evaluated"] > 0
+    assert body["message"]
+
+    transactions = client.get("/api/tracker/transactions").json()
+    by_description = {row["description"]: row for row in transactions}
+    assert by_description["PUBLIX #1777 CHAMBLEE GA"]["category"] == "Groceries"
+    assert by_description["SPOTIFY USA"]["category"] == "Subscriptions"
+
+    # A second run is a no-op: every row already carries the rule category.
+    again = client.post("/api/imports/rules/rerun")
+    assert again.json()["updated"] == 0
+
+
+def test_rerun_rule_engine_keeps_manual_choices(client: TestClient) -> None:
+    """The engine only asserts rules: a row whose category the user set by
+    hand (or via a per-row override) keeps it — no rule overwrite."""
+    _login(client)
+    _commit_csv(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-01-15,PUBLIX #1777 CHAMBLEE GA,-42.10,Housing\n",
+        "jan.csv",
+    )
+    result = client.post("/api/imports/rules/rerun")
+    assert result.status_code == 200, result.text
+    # The publix rule suggests Groceries, but the row was committed under
+    # the deliberate "Housing" choice — the engine skips it.
+    assert result.json()["updated"] == 0
+    transactions = client.get("/api/tracker/transactions").json()
+    assert transactions[0]["category"] == "Housing"
+
+
+def test_rerun_rule_engine_single_rule_path(client: TestClient) -> None:
+    """POST /rules/rerun/{rule_id} narrows the run to one rule's pattern."""
+    _login(client)
+    _commit_csv(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-01-15,PUBLIX #1777 CHAMBLEE GA,-42.10,Other Expenses\n"
+        "2026-01-16,SPOTIFY USA,-11.99,Other Expenses\n",
+        "jan.csv",
+    )
+    publix = next(
+        row
+        for row in client.get("/api/imports/rules").json()
+        if row["pattern"] == "publix"
+    )
+    result = client.post(f"/api/imports/rules/rerun/{publix['id']}")
+    assert result.status_code == 200, result.text
+    body = result.json()
+    assert body["rules_evaluated"] == 1
+    assert body["updated"] == 1
+
+    transactions = client.get("/api/tracker/transactions").json()
+    by_description = {row["description"]: row for row in transactions}
+    assert by_description["PUBLIX #1777 CHAMBLEE GA"]["category"] == "Groceries"
+    # The spotify row was outside the single-rule run.
+    assert by_description["SPOTIFY USA"]["category"] == "Other Expenses"
+
+    # Unknown rule → 404.
+    missing = client.post("/api/imports/rules/rerun/999999")
+    assert missing.status_code == 404
+
+
+def test_rerun_rule_engine_requires_auth(client: TestClient) -> None:
+    assert client.post("/api/imports/rules/rerun").status_code == 401
+    assert client.post("/api/imports/rules/rerun/1").status_code == 401

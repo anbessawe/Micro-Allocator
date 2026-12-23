@@ -23,8 +23,10 @@ from api.schemas import (
     MerchantRuleCreate,
     MerchantRuleResponse,
     MerchantRuleUpdate,
+    RerunRuleEngineResult,
 )
 from api.services import imports as imports_service
+from api.models import MerchantRule
 
 router = APIRouter(prefix="/api/imports", tags=["imports"])
 
@@ -173,6 +175,42 @@ def delete_rule(
             status_code=status.HTTP_404_NOT_FOUND, detail="Merchant rule not found"
         )
     return {"deleted": True}
+
+
+@router.post("/rules/rerun", response_model=RerunRuleEngineResult)
+def rerun_rules(
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> RerunRuleEngineResult:
+    """Re-apply the merchant-rule engine to every existing transaction (§12.7y).
+
+    The Banking-settings action: after the rule set changes (new seeded
+    families, an edited/created rule, a new category), existing rows
+    re-categorize without re-importing the statements. Rows carry a
+    deliberate manual/override/fallback category keep it — the engine
+    only asserts rule matches (plus re-tagging rows whose category was
+    deleted).
+    """
+    return imports_service.rerun_rule_engine(db)
+
+
+@router.post("/rules/rerun/{rule_id}", response_model=RerunRuleEngineResult)
+def rerun_rule(
+    rule_id: int,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> RerunRuleEngineResult:
+    """Re-apply ONE rule's pattern to every existing transaction (§12.7y).
+
+    The per-rule variant: only rows whose description contains the rule's
+    pattern are considered, so a single edited rule can be applied without
+    touching the rest of the ledger.
+    """
+    if db.get(MerchantRule, rule_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Merchant rule not found"
+        )
+    return imports_service.rerun_rule_engine(db, only_rule_id=rule_id)
 
 
 @router.get("/aliases", response_model=ImportAliasesResponse)

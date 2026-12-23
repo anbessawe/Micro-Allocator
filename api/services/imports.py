@@ -42,6 +42,7 @@ from api.schemas import (
     ImportPreviewRow,
     MerchantRuleCreate,
     MerchantRuleUpdate,
+    RerunRuleEngineResult,
 )
 from api.services.incomes import delete_allocations_for_transaction as _delete_allocations
 
@@ -1495,3 +1496,85 @@ def delete_rule(db: Session, rule_id: int) -> bool:
     db.delete(rule)
     db.commit()
     return True
+
+
+def rerun_rule_engine(
+    db: Session, *, only_rule_id: Optional[int] = None
+) -> RerunRuleEngineResult:
+    """Re-apply the merchant-rule engine to every existing transaction (§12.7y).
+
+    The Banking-settings "Re-run rules" action: when the rule set changes
+    (new seeded families, an edited/created rule, a new category), the
+    user should not have to re-import statements to see existing rows
+    re-categorize.
+
+    Guard contract (no provenance column exists, so the engine never
+    overwrites a substantive choice): a row is re-categorized when a rule
+    matches AND the row currently sits in a fallback catchall
+    (``Other Expenses`` / ``Uncategorized`` — where undecided rows land
+    from the sign fallback, or after their category was deleted). Any
+    other current category — a manual edit, a per-row override, a bank
+    label, a previous rule target — is a deliberate choice the engine
+    keeps. A rule-matched row outside a catchall is counted as ``skipped``
+    so the UI can show what the run saw.
+
+    ``only_rule_id`` narrows the re-run to rows matching that one rule's
+    pattern (the per-rule "re-apply" path); ``None`` runs over every row.
+    The result carries the counts for the toast/summary UI.
+    """
+    categories = _category_map(db)
+    rules = list(db.scalars(select(MerchantRule)).all())
+    if only_rule_id is not None:
+        rules = [rule for rule in rules if rule.id == only_rule_id]
+    aliases = get_category_aliases(db)
+    transfers = _transfer_categories(db)
+    #: The catchall categories a rule-matched row may be re-tagged out of.
+    #: Rows land here from the sign fallback (imports) or a deleted
+    #: category (delete-without-replacement); both are "undecided" rows
+    #: the engine is allowed to refine.
+    catchalls = {"Other Expenses", "Uncategorized"}
+    rows = db.scalars(select(Transaction)).all()
+    updated = 0
+    skipped = 0
+    for transaction in rows:
+        # The bank channel is unavailable here (transactions store no
+        # bank label), so this runs the import chain minus the bank step:
+        # merchant rules first, then the built-in transfer patterns, then
+        # the sign fallback.
+        suggestion, source = _suggest_category(
+            db,
+            categories,
+            transaction.description,
+            "",
+            transaction.amount,
+            rules=rules,
+            aliases=aliases,
+            transfer_names=transfers,
+        )
+        if suggestion is None or suggestion == transaction.category:
+            skipped += 1
+            continue
+        in_catchall = transaction.category in catchalls
+        orphaned = transaction.category not in categories
+        if source == "rule" and (in_catchall or orphaned):
+            # A rule claims an undecided row (catchall) or repairs an
+            # orphan (its category was deleted) — re-tag it.
+            transaction.category = suggestion
+            updated += 1
+        elif orphaned:
+            # No rule claimed it, but its category no longer exists — the
+            # chain's suggestion (transfer pattern / fallback) repairs it.
+            transaction.category = suggestion
+            updated += 1
+        else:
+            skipped += 1
+    db.commit()
+    return RerunRuleEngineResult(
+        updated=updated,
+        skipped=skipped,
+        rules_evaluated=len(rules),
+        message=(
+            f"{updated} transaction{'s' if updated != 1 else ''} re-categorized"
+            f" by {len(rules)} rule{'s' if len(rules) != 1 else ''}"
+        ),
+    )

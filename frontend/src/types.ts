@@ -958,6 +958,14 @@ export interface MerchantRule {
   updated_at: string;
 }
 
+/** The result of POST /api/imports/rules/rerun (§12.7z). */
+export interface RerunRuleEngineResult {
+  updated: number;
+  skipped: number;
+  rules_evaluated: number;
+  message: string;
+}
+
 /** One persisted bank-label → app-category mapping (kv_state-backed). */
 export interface BankCategoryAlias {
   key: string;

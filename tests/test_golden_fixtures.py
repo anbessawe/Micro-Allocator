@@ -46,7 +46,7 @@ from api.services.documents import (  # noqa: E402
 PLANNER_URL = "/api/documents/payments/mortgage-planner"
 
 CAPITAL_ONE_TEMPLATE_CSV = (
-    Path("/Users/meeks/Downloads/Financial Statements/Type Of Files")
+    Path("/Users/meeks/Downloads/Type Of Files")
     / "CaptialOneCreditCardTemplate.csv"
 )
 
@@ -752,16 +752,19 @@ def test_capital_one_template_csv_shape(client: TestClient) -> None:
     assert body["valid_rows"] == 415
     assert body["invalid_rows"] == 0
     assert body["duplicate_rows"] == 0
-    # The §12.1 resolution: 196 rows propose new bank categories (down from
-    # 306 pre-§12.7x — the seeded merchant rules now resolve 110 rows:
-    # PUBLIX/H MART/Merkato → Groceries, QT/Chevron → Transportation,
-    # Lowes/Dillards → Clothing). The 17 Payment/Credit rows resolve to the
-    # seeded Transfers category through the seeded alias (S2, D10).
-    assert body["new_category_rows"] == 196
+    # The §12.1 resolution, post-§12.7y: the seeded merchant rules now own
+    # 251 rows (AMAZON → Shopping, Spotify → Subscriptions, the grocery
+    # families → Groceries, QT/Chevron → Transportation, the airlines/hotels
+    # → Travel, the apparel families → Clothing). The remaining 49 rows
+    # propose new bank categories (Merchandise/Gas-Automotive/Other
+    # Services/Airfare… — labels no rule covers), and the 17 Payment/Credit
+    # rows resolve to the seeded Transfers category through the seeded
+    # alias (S2, D10).
+    assert body["new_category_rows"] == 49
     rule_rows = [row for row in rows if row["category_source"] == "rule"]
-    assert len(rule_rows) == 110
+    assert len(rule_rows) == 251
     groceries = [row for row in rule_rows if row["category"] == "Groceries"]
-    assert len(groceries) == 86
+    assert len(groceries) == 91
     transfers = [row for row in rows if row["category"] == "Transfers"]
     assert len(transfers) == 17
     assert all(row["category_source"] == "mapped" for row in transfers)
