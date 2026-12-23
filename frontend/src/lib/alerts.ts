@@ -31,3 +31,26 @@ export function formatAlertDueDate(dueDate: string | null): string {
   if (dueDate === null || dueDate === "") return "—";
   return dueDate;
 }
+
+/**
+ * §12.7zc: the alert keys the "Acknowledge all" button sends — every
+ * alert currently in the feed, deduped (the backend keys are stable, so a
+ * duplicate key can never occur; the dedupe is pure defense).
+ */
+export function acknowledgeAllKeys(alerts: AlertItem[]): string[] {
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const alert of alerts) {
+    if (seen.has(alert.key)) continue;
+    seen.add(alert.key);
+    keys.push(alert.key);
+  }
+  return keys;
+}
+
+/** §12.7zc: the toast copy after an acknowledge call. */
+export function acknowledgeToast(count: number): string {
+  return count === 1
+    ? "Alert acknowledged — it will re-fire when it happens again."
+    : `${count} alerts acknowledged — they will re-fire when they happen again.`;
+}

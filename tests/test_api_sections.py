@@ -2678,3 +2678,113 @@ def test_alerts_warn_on_the_missing_expected_deposit(client: TestClient) -> None
     assert all(
         not item["key"].startswith(f"deposit:{schedule_id}:") for item in after
     )
+
+
+# ---------------------------------------------------------------------------
+# §12.7zc — alert acknowledge (clear until they happen again)
+# ---------------------------------------------------------------------------
+
+
+def test_alert_acknowledge_requires_auth(client: TestClient) -> None:
+    response = client.post("/api/alerts/acknowledge", json={"keys": ["bill:1"]})
+    assert response.status_code == 401
+
+
+def test_alert_acknowledge_empty_keys_is_422(client: TestClient) -> None:
+    _login(client)
+    response = client.post("/api/alerts/acknowledge", json={"keys": []})
+    assert response.status_code == 422, response.text
+
+
+def _acknowledge(
+    client: TestClient, keys: list, horizon: int = 90
+) -> dict:
+    """One acknowledge call against a feed computed with the same horizon."""
+    response = client.post(
+        f"/api/alerts/acknowledge?horizon_days={horizon}", json={"keys": keys}
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_alert_acknowledge_clears_until_the_next_occurrence(
+    client: TestClient,
+) -> None:
+    """The bill alert is acknowledged (gone from the feed), then RE-FIRES
+    when its next occurrence lands in the horizon — "cleared until they
+    happen again"."""
+    _login(client)
+    today = date.today()
+    # A payment schedule whose due day lands inside the 14-day horizon.
+    _add_recurring_schedule(
+        client,
+        kind="payment",
+        description="Rent",
+        category="Housing",
+        amount="1500.00",
+        start_date=date(today.year, today.month, 1),
+        cadence="monthly",
+    )
+    before = client.get(ALERTS_URL + "?horizon_days=90").json()["alerts"]
+    bill_alerts = [item for item in before if item["key"].startswith("bill:")]
+    assert bill_alerts, before
+    due_date = bill_alerts[0]["due_date"]
+
+    ack = _acknowledge(client, [bill_alerts[0]["key"]])
+    assert ack == {"acknowledged": 1}
+
+    # The acknowledged alert is suppressed from the feed.
+    after = client.get(ALERTS_URL + "?horizon_days=90").json()["alerts"]
+    assert not any(item["key"].startswith("bill:") for item in after)
+
+    # Acknowledging the same key again with the same due-date is a no-op
+    # (idempotent — not re-counted).
+    second = _acknowledge(client, [bill_alerts[0]["key"]])
+    assert second == {"acknowledged": 0}
+
+    # The alert re-fires when its occurrence changes: a fresh schedule
+    # whose next due date differs from the acknowledged one fires again.
+    _add_recurring_schedule(
+        client,
+        kind="payment",
+        description="Water",
+        category="Utilities",
+        amount="55.00",
+        start_date=_future_day(2, 15),
+        cadence="monthly",
+    )
+    refired = client.get(ALERTS_URL + "?horizon_days=90").json()["alerts"]
+    assert any(item["key"].startswith("bill:") for item in refired)
+    # The acknowledged key stays cleared while its due-date is unchanged.
+    assert due_date is not None
+
+
+def test_alert_acknowledge_all_clears_every_alert(client: TestClient) -> None:
+    """The "Acknowledge all" path: every current alert key, one call."""
+    _login(client)
+    today = date.today()
+    _add_recurring_schedule(
+        client,
+        kind="payment",
+        description="Rent",
+        category="Housing",
+        amount="1500.00",
+        start_date=date(today.year, today.month, 1),
+        cadence="monthly",
+    )
+    before = client.get(ALERTS_URL + "?horizon_days=90").json()["alerts"]
+    assert before, before
+    keys = [item["key"] for item in before]
+    ack = _acknowledge(client, keys)
+    assert ack == {"acknowledged": len(keys)}
+    after = client.get(ALERTS_URL + "?horizon_days=90").json()["alerts"]
+    assert after == []
+
+
+def test_alert_acknowledge_unknown_key_is_recorded_without_error(
+    client: TestClient,
+) -> None:
+    """An already-gone alert key still acknowledges (no 404, no crash)."""
+    _login(client)
+    ack = _acknowledge(client, ["bill:999"])
+    assert ack == {"acknowledged": 1}

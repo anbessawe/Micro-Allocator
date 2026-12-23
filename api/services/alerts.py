@@ -47,6 +47,14 @@ DRIFT_THRESHOLD_PERCENT = Decimal("10")
 #: scanned PDF" note is not a low-confidence signal and stays out of the feed).
 _OCR_WARNING_MARKERS = ("Low OCR confidence",)
 
+#: §12.7zc: the ``kv_state`` key holding the acknowledged alerts — a JSON
+#: object mapping alert key → the ISO due-date it was acknowledged for
+#: ("" for the no-due-date alerts: drift/OCR/cash). A key is suppressed
+#: while its stored due-date still equals the feed's computed one, so an
+#: acknowledged bill alert stays cleared and the SAME alert re-fires when
+#: its next occurrence arrives ("cleared until they happen again").
+ACKS_KEY = "alerts_acknowledged"
+
 
 def _next_occurrence_date(entry: Any, today: date) -> Optional[date]:
     """
@@ -282,16 +290,18 @@ def _cash_alerts(db: Session) -> List[Dict[str, Any]]:
 _SEVERITY_ORDER = {"critical": 0, "warning": 1, "info": 2}
 
 
-def alerts(
+def _collect_alert_items(
     db: Session,
     *,
     cfg: Optional[Dict[str, Any]] = None,
     today: Optional[date] = None,
     horizon_days: int = BILL_HORIZON_DAYS_DEFAULT,
-) -> Dict[str, Any]:
-    """
-    Deterministic alerts feed; every source is fail-safe (a raising source
-    contributes no alerts and never breaks the response).
+) -> List[Dict[str, Any]]:
+    """Run every alert source and return the sorted, UNFILTERED items.
+
+    Shared by :func:`alerts` (which suppresses acknowledged alerts) and
+    :func:`acknowledge_alerts` (which needs the due-date of an alert that
+    may already be acknowledged — the filtered feed would not carry it).
     """
     current = today or date.today()
     runtime_cfg = cfg if cfg is not None else {}
@@ -314,6 +324,78 @@ def alerts(
         items.extend(group)
     # Stable ordering: severity, then key.
     items.sort(key=lambda item: (_SEVERITY_ORDER[item["severity"]], item["key"]))
+    return items
+
+
+def _acknowledged_map(db: Session) -> Dict[str, str]:
+    """The persisted alert acknowledgments (key → due-date ISO or "")."""
+    from api.services import sections as sections_service
+
+    return sections_service._read_kv_json(db, ACKS_KEY)
+
+
+def acknowledge_alerts(
+    db: Session, keys: List[str], *, horizon_days: int = BILL_HORIZON_DAYS_DEFAULT
+) -> int:
+    """Persist acknowledgments for the given alert keys; returns the count.
+
+    The key is stored together with the due-date the feed computes for it
+    ("" when the alert has no due date), so the feed suppresses the alert
+    until its next occurrence changes the due-date. Unknown keys
+    (already gone from the feed) still land in the blob — they cost nothing
+    and a re-appearing alert with a new due-date fires again. The horizon
+    mirrors the feed's ``horizon_days`` so the stored due-date matches the
+    feed the UI will compute later.
+
+    The due-dates resolve against the UNFILTERED collection: an
+    acknowledged alert is absent from the live feed, but its key must
+    still record its true due-date so a re-acknowledge stays idempotent.
+    """
+    from api.services import sections as sections_service
+
+    acks = _acknowledged_map(db)
+    # Compute the feed once to resolve each key's current due-date.
+    feed_items = _collect_alert_items(db, horizon_days=horizon_days)
+    due_by_key = {str(item["key"]): str(item.get("due_date") or "") for item in feed_items}
+    changed = 0
+    for key in keys:
+        stripped = str(key).strip()
+        if not stripped:
+            continue
+        due = due_by_key.get(stripped, "")
+        if acks.get(stripped) == due:
+            continue
+        acks[stripped] = due
+        changed += 1
+    if changed:
+        sections_service._write_kv_json(db, ACKS_KEY, acks)
+    return changed
+
+
+def alerts(
+    db: Session,
+    *,
+    cfg: Optional[Dict[str, Any]] = None,
+    today: Optional[date] = None,
+    horizon_days: int = BILL_HORIZON_DAYS_DEFAULT,
+) -> Dict[str, Any]:
+    """
+    Deterministic alerts feed; every source is fail-safe (a raising source
+    contributes no alerts and never breaks the response).
+
+    §12.7zc: acknowledged alerts are suppressed while their due-date still
+    matches the acknowledged one — the alert stays cleared until its next
+    occurrence (a new due-date) makes it fire again.
+    """
+    current = today or date.today()
+    items = _collect_alert_items(db, cfg=cfg, today=current, horizon_days=horizon_days)
+    acks = _acknowledged_map(db)
+    if acks:
+        items = [
+            item
+            for item in items
+            if acks.get(str(item["key"])) != str(item.get("due_date") or "")
+        ]
     return {
         "as_of": current.isoformat(),
         "alerts": items,

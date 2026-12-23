@@ -736,7 +736,10 @@ def test_delete_category_with_explicit_replacement_moves_rows(
     # Payments rule ("visaaft", §12.7y) move to the replacement.
     categories = Counter(row["category"] for row in rules)
     assert categories["Housing"] == 2  # the moved "discover" + "visaaft" rules
-    assert categories["Transfers"] == 6
+    # §12.7zd: the seeded Transfers rules dropped from 6 to 4 — "withdrwl"
+    # and "atm" now belong to the Withdrawals category instead.
+    assert categories["Transfers"] == 4
+    assert categories["Withdrawals"] == 2  # the "withdrwl" + "atm" rules
     assert categories["Groceries"] == 14
     assert categories["Transportation"] == 8
     assert categories["Clothing"] == 11

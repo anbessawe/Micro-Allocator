@@ -2593,3 +2593,142 @@ def test_bank_commit_without_balance_rows_leaves_the_account_null(
         assert row is not None
         assert row.balance is None
         assert row.balance_as_of is None
+
+
+def test_bank_commit_ending_balance_field_wins_without_running_balances(
+    client: TestClient, monkeypatch
+) -> None:
+    """§12.7ze: a statement whose rows carry NO running_balance but whose
+    summary block prints the ending balance (BOA: "Ending balance on
+    January 6, 2026 $2,532.23") stores that balance on the bound account —
+    the field's own date is the as-of."""
+    from ai import extract as ai_extract
+
+    account = _login_and_seed(client)
+    bank = BankStatementFields(
+        account="BOA Adv Plus Banking 3340 2895 5110",
+        rows=[
+            BankRow(
+                date="2026-01-02",
+                description="Zelle payment from SELAMAWIT G TEKESTE for rent",
+                amount="2000.00",
+            ),
+        ],
+        ending_balance="2532.23",
+        ending_balance_date="2026-01-06",
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    commit = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "boa-ending.txt",
+            "content_type": "text/plain",
+            "text": "Bank statement",
+            "kind": "bank_statement",
+            "account_ids": [account["id"]],
+        },
+    )
+    assert commit.status_code == 201, commit.text
+
+    from api.models import Account
+
+    with SessionLocal() as db:
+        row = db.get(Account, account["id"])
+        assert row is not None
+        assert row.balance is not None
+        assert str(row.balance) == "2532.23"
+        assert row.balance_as_of is not None
+        assert row.balance_as_of.isoformat() == "2026-01-06"
+
+    cash = client.get("/api/accounts/cash").json()
+    assert cash["total"] == "2532.23"
+
+
+def test_bank_commit_ending_balance_falls_back_to_row_dates(
+    client: TestClient, monkeypatch
+) -> None:
+    """§12.7ze: without an ending_balance_date the as-of is the last
+    parseable row date (the existing behavior)."""
+    from ai import extract as ai_extract
+
+    account = _login_and_seed(client)
+    bank = BankStatementFields(
+        account="checking",
+        rows=[
+            BankRow(
+                date="2026-01-15",
+                description="ACME PAYROLL",
+                amount="2500.00",
+            ),
+        ],
+        ending_balance="1680.90",
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    commit = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "no-date-ending.txt",
+            "content_type": "text/plain",
+            "text": "Bank statement",
+            "kind": "bank_statement",
+            "account_ids": [account["id"]],
+        },
+    )
+    assert commit.status_code == 201, commit.text
+
+    from api.models import Account
+
+    with SessionLocal() as db:
+        row = db.get(Account, account["id"])
+        assert row is not None
+        assert row.balance is not None
+        assert str(row.balance) == "1680.90"
+        assert row.balance_as_of is not None
+        assert row.balance_as_of.isoformat() == "2026-01-15"
+
+
+def test_bank_commit_running_balance_still_wins_over_no_field(
+    client: TestClient, monkeypatch
+) -> None:
+    """Regression guard: rows WITH a running balance and no ending-balance
+    field keep the existing behavior (the last row's balance stores)."""
+    from ai import extract as ai_extract
+
+    account = _login_and_seed(client)
+    bank = BankStatementFields(
+        account="checking",
+        rows=[
+            BankRow(
+                date="2026-01-15",
+                description="ACME PAYROLL",
+                amount="2500.00",
+                running_balance="3500.00",
+            ),
+            BankRow(
+                date="2026-01-16",
+                description="COFFEE SHOP",
+                amount="-4.50",
+                running_balance="3495.50",
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    commit = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "running.txt",
+            "content_type": "text/plain",
+            "text": "Bank statement",
+            "kind": "bank_statement",
+            "account_ids": [account["id"]],
+        },
+    )
+    assert commit.status_code == 201, commit.text
+
+    from api.models import Account
+
+    with SessionLocal() as db:
+        row = db.get(Account, account["id"])
+        assert row is not None
+        assert row.balance is not None
+        assert str(row.balance) == "3495.50"

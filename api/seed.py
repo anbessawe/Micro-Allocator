@@ -92,6 +92,21 @@ TRANSFER_ALIASES = (
     ("Payment/Credit", "Transfers"),
 )
 
+#: §12.7zd: the cash-withdrawal category — ATM/debit withdrawals are cash
+#: leaving the account for real-world spending, not inter-account money
+#: movement, so they file under their own payment category instead of
+#: Transfers. Payment-side (negative amounts only).
+WITHDRAWALS_CATEGORY = (
+    "Withdrawals",
+    "ATM and debit-card cash withdrawals",
+)
+
+#: §12.7zd: the seeded rule pattern that claims Zelle deposits (money
+#: arriving via Zelle — rent, gifts) as income. It must stay longer than
+#: the bare ``"zelle"`` pattern (rules match by specificity first, so the
+#: longer pattern wins on deposit rows) — see ``DEFAULT_MERCHANT_RULES``.
+ZELLE_INCOME_PATTERN = "zelle payment from"
+
 #: Seeded merchant rules. The descriptions live in the bank statements the
 #: user imports, so the rules make the category deterministic for each
 #: merchant family (D10 transfer family + §12.7x spend families built from
@@ -99,11 +114,15 @@ TRANSFER_ALIASES = (
 #: keeps its row. Matching is a case-insensitive substring of the lowered
 #: description (``_suggest_category``), patterns sorted most-specific first.
 DEFAULT_MERCHANT_RULES = (
-    # D10 transfer family (pre-§12.7x).
+    # D10 transfer family (pre-§12.7x). §12.7zd: the cash-withdrawal pair
+    # ("withdrwl"/"atm") moved to the seeded ``Withdrawals`` category — an
+    # ATM withdrawal is cash leaving the account for spending, not money
+    # moving between own accounts, so it files under its own payment
+    # category instead of Transfers.
     ("mobile pmt", "Transfers"),
     ("paid to", "Transfers"),
-    ("withdrwl", "Transfers"),
-    ("atm", "Transfers"),
+    ("withdrwl", "Withdrawals"),
+    ("atm", "Withdrawals"),
     # §12.7x grocery stores (the BofA import's PUBLIX/H MART/Merkato rows).
     ("publix", "Groceries"),
     ("h mart", "Groceries"),
@@ -166,9 +185,16 @@ DEFAULT_MERCHANT_RULES = (
     # Capital One CSV exports (Amazon ×99, Spotify ×12, Kindercare ×41,
     # Airbnb, the airlines, the bank fees, Zelle).
     # §12.7y money movement (the debit statements' Zelle/scheduled payments).
+    # §12.7zd: the two Zelle rows are split by shape — a Zelle DEPOSIT
+    # ("Zelle payment from …", the rent/family credits) is money arriving
+    # and counts as Other Income; a Zelle PAYMENT SENT stays a transfer
+    # (the bare ``"zelle"`` pattern below). The longer "zelle payment
+    # from" pattern wins on deposits because rules sort most-specific
+    # first (``_suggest_category``).
+    ("zelle payment from", "Other Income"),
     ("zelle", "Transfers"),
     ("scheduled payment", "Transfers"),
-    # The user's eStmt debit rows spell it "PMNT SENT … WUVISAAFT …" —
+    # §12.7zd: the user's eStmt debit rows spell it "PMNT SENT … WUVISAAFT …" —
     # the substring "visaaft" covers the merchant without the W/U prefix.
     ("visaaft", "Debt Payments"),
     # §12.7y bank fees (the debit statements' maintenance/overdraft/NSF rows
@@ -286,6 +312,21 @@ def seed_defaults(db: Session) -> None:
         refund.description = refund_description
         refund.is_income = True
         refund.sign_agnostic = True
+    # §12.7zd: the Withdrawals category is payment-side (cash ATM/debit
+    # withdrawals file here instead of Transfers). Idempotent insert +
+    # keep the description current, same as the other sign classes.
+    withdrawals_name, withdrawals_description = WITHDRAWALS_CATEGORY
+    withdrawals = categories_by_name.get(withdrawals_name)
+    if withdrawals is None:
+        db.add(
+            FinancialCategory(
+                name=withdrawals_name,
+                description=withdrawals_description,
+                is_income=False,
+            )
+        )
+    else:
+        withdrawals.description = withdrawals_description
     # Flush so the alias seed below can resolve the freshly inserted
     # transfer category by name (a fresh DB has none until this runs).
     db.flush()
@@ -312,15 +353,31 @@ def seed_defaults(db: Session) -> None:
     else:
         alias_row.value = serialized
 
-    # D10: seed the transfer-family merchant rules (mobile pmt / paid to /
-    # withdrwl / atm → Transfers). Idempotent: a rule the user already
-    # created (or edited) keeps its row; only missing patterns insert.
+    # D10: seed the transfer-family merchant rules (mobile pmt / paid to →
+    # Transfers) + the §12.7zd withdrawal family (withdrwl / atm →
+    # Withdrawals) + the Zelle-deposit income rule. Idempotent: a rule the
+    # user already created (or edited) keeps its row; only missing patterns
+    # insert — EXCEPT the two legacy re-pointed patterns below, whose
+    # production rows still carry the old "Transfers" target.
     existing_rules = {
         row.pattern: row
         for row in db.query(MerchantRule).all()
     }
+    # §12.7zd: the legacy re-point — a rule whose row still carries the
+    # OLD seeded target gets moved to the NEW seeded one (the user only
+    # keeps a manual edit when the row's category differs from BOTH the
+    # old and the new target). The "zelle payment from" income rule is a
+    # fresh insert; the bare "zelle" → Transfers row stays untouched.
+    _LEGACY_RULE_REPOINT = {
+        "withdrwl": ("Transfers", "Withdrawals"),
+        "atm": ("Transfers", "Withdrawals"),
+    }
     for pattern, category in DEFAULT_MERCHANT_RULES:
-        if pattern in existing_rules:
+        existing = existing_rules.get(pattern)
+        if existing is not None:
+            repoint = _LEGACY_RULE_REPOINT.get(pattern)
+            if repoint is not None and existing.category == repoint[0]:
+                existing.category = repoint[1]
             continue
         if db.query(FinancialCategory.id).filter_by(name=category).first() is None:
             continue

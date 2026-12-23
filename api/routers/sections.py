@@ -14,6 +14,8 @@ from api.config import get_settings
 from api.database import get_db, parse_decimal
 from api.routers._errors import bad_request
 from api.schemas import (
+    AlertAckRequest,
+    AlertAckResponse,
     AlertsResponse,
     BudgetStatusResponse,
     CalibrationEntry,
@@ -359,6 +361,27 @@ def alerts_feed(
     """
     data = alerts_service.alerts(db, cfg=_runtime_config(db), horizon_days=horizon_days)
     return AlertsResponse.model_validate(data)
+
+
+@router.post("/alerts/acknowledge", response_model=AlertAckResponse)
+def acknowledge_alerts(
+    payload: AlertAckRequest,
+    horizon_days: int = Query(default=14, ge=1, le=90),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> AlertAckResponse:
+    """§12.7zc: clear acknowledged alerts until they happen again.
+
+    Each key is stored with the due-date the current feed computes for it
+    ("" for the no-due-date alerts), so an acknowledged bill alert stays
+    cleared and re-fires when its next occurrence arrives. The horizon
+    mirrors the feed's own ``horizon_days`` so the stored due-date matches
+    what the feed will compute later.
+    """
+    acknowledged = alerts_service.acknowledge_alerts(
+        db, payload.keys, horizon_days=horizon_days
+    )
+    return AlertAckResponse(acknowledged=acknowledged)
 
 
 @router.get(

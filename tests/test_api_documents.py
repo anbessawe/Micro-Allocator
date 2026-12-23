@@ -2317,6 +2317,111 @@ def test_bank_prompt_documents_credit_card_sign_convention() -> None:
     assert "Purchases and Adjustments" in prompt
 
 
+def test_bank_prompt_pins_ending_balance_and_account_type() -> None:
+    """§12.7ze/§12.7zf: the prompt asks for the statement's ending-balance
+    summary field and its product/type hint (the BOA balance lives ONLY in
+    the summary; the digits-only label carries no kind keyword)."""
+    prompt = documents_service.bank_prompt()
+    assert "ending_balance" in prompt
+    assert "ending_balance_date" in prompt
+    assert "account_type" in prompt
+    assert "Ending balance on January 6, 2026" in prompt
+
+
+def test_preview_bank_suggests_kind_from_account_type(
+    client: TestClient, monkeypatch
+) -> None:
+    """§12.7zf: a digits-only BOA label ("3340 2895 5110" — no kind
+    keyword) gets its kind suggestion from the statement's OWN product
+    words ("Your Adv Plus Banking" → checking), so the create form shows a
+    suggestion instead of forcing the user to pick manually."""
+    _login(client)
+    bank = BankStatementFields(
+        account="Account Number: 3340 2895 5110",
+        rows=[
+            BankRow(
+                date="2026-01-02", description="ACME PAYROLL", amount="2500.00"
+            ),
+        ],
+        account_type="Adv Plus Banking",
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    response = client.post(
+        "/api/documents/preview",
+        json={
+            "filename": "eStmt_2026-01-06.txt",
+            "content_type": "text/plain",
+            "text": "Your Adv Plus Banking\n" + BOA_STATEMENT_TEXT,
+            "kind": "bank_statement",
+        },
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["account_labels"] == ["Account Number: 3340 2895 5110"]
+    assert data["suggested_kinds"] == ["checking"]
+
+
+def test_preview_bank_suggests_kind_from_label_keyword(
+    client: TestClient, monkeypatch
+) -> None:
+    """§12.7zf: a label that DOES carry a kind keyword ("Navy Federal
+    Membership Savings") gets the same suggestion from the label itself —
+    the per-row section headings of a combined statement."""
+    _login(client)
+    bank = BankStatementFields(
+        account="Navy Federal Membership Savings - 3097190072",
+        rows=[
+            BankRow(
+                date="2026-01-02", description="TRANSFER TO CHECKING",
+                amount="100.00",
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    response = client.post(
+        "/api/documents/preview",
+        json={
+            "filename": "nfcu.txt",
+            "content_type": "text/plain",
+            "text": "Navy Federal statement",
+            "kind": "bank_statement",
+        },
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["account_labels"] == ["Navy Federal Membership Savings - 3097190072"]
+    assert data["suggested_kinds"] == ["savings"]
+
+
+def test_preview_bank_suggested_kinds_null_when_no_signal(
+    client: TestClient, monkeypatch
+) -> None:
+    """§12.7zf: a label with no kind keyword and no account_type hint gets
+    a null suggestion (the form keeps its default — no false guess)."""
+    _login(client)
+    bank = BankStatementFields(
+        account="3340 2895 5110",
+        rows=[
+            BankRow(
+                date="2026-01-02", description="ACME PAYROLL", amount="2500.00"
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    response = client.post(
+        "/api/documents/preview",
+        json={
+            "filename": "digits-only.txt",
+            "content_type": "text/plain",
+            "text": "Statement with no product words",
+            "kind": "bank_statement",
+        },
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["suggested_kinds"] == [None]
+
+
 def test_preview_bank_blank_account_falls_back_to_number_line(
     client: TestClient, monkeypatch
 ) -> None:

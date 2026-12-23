@@ -497,8 +497,9 @@ def _sign_agnostic_names(db: Session) -> frozenset:
 #: "Pmt" — without this the card payment from checking missed the
 #: transfer category); the transfer patterns the NFCU legs; ``"paid to"``
 #: the NFCU outgoing-payment family (``Paid To - …``); ``"atm"``/
-#: ``"withdrwl"`` the BOA cash withdrawals (moving cash to another
-#: account — the card never sees it).
+#: ``"withdrwl"`` the BOA cash withdrawals (§12.7zd — cash the user takes
+#: out for spending, NOT a transfer between own accounts; the seeded rules
+#: win by priority, this is the rule-less fallback only).
 TRANSFER_PATTERNS: Tuple[str, ...] = (
     "payment to card",
     "autopay",
@@ -512,6 +513,17 @@ TRANSFER_PATTERNS: Tuple[str, ...] = (
     "atm",
     "withdrwl",
 )
+
+#: §12.7zd: the built-in withdrawal patterns → the Withdrawals category.
+#: Checked BEFORE :data:`TRANSFER_PATTERNS` so a rule-less import still
+#: files an ATM withdrawal under Withdrawals (never Transfers).
+WITHDRAWAL_PATTERNS: Tuple[str, ...] = ("atm", "withdrwl")
+
+
+def _matches_withdrawal_pattern(description: str) -> bool:
+    """True when the lowered description contains a withdrawal pattern."""
+    lowered = description.lower()
+    return any(pattern in lowered for pattern in WITHDRAWAL_PATTERNS)
 
 
 def _matches_transfer_pattern(description: str) -> bool:
@@ -608,6 +620,14 @@ def _suggest_category(
     for rule in matched:
         if rule.category in categories:
             return rule.category, "rule"
+    # §12.7zd: the Withdrawals fallback — an ATM/withdrwl row files under
+    # the seeded Withdrawals category even without a rule (the built-in
+    # pattern), and NEVER under Transfers (cash the user spends, not an
+    # internal transfer). Checked before the transfer-pattern fallback.
+    if _matches_withdrawal_pattern(description):
+        for name in sorted(categories):
+            if name.lower() == "withdrawals":
+                return name, "rule"
     # Built-in transfer detection (D10): patterns win over the sign
     # fallback so a card payment is never filed as an expense.
     if transfer_name is not None and transfer_name in categories:

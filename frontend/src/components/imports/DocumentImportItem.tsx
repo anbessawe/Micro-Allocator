@@ -38,6 +38,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { AccountDraft } from "@/components/forms/AccountCreateForm";
+import type { AccountKind } from "@/types";
 import { AccountCreateForm } from "@/components/forms/AccountCreateForm";
 import {
   DOCUMENT_KINDS,
@@ -486,12 +487,17 @@ export function DocumentImportItem({
     return entry !== undefined && entry.open;
   }
   /** The parser's pre-fill for a label with no saved draft yet (the form
-   *  seeds itself from this on first open). */
-  function parsedSeedFor(label: string): AccountDraft {
+   *  seeds itself from this on first open). §12.7zf: the preview's
+   *  ``suggested_kinds`` (the statement's own product/type words) wins
+   *  over the parser's default — a digits-only BOA label ("3340 2895
+   *  5110") carries no kind keyword, so the suggestion is the only signal
+   *  the create form gets. */
+  function parsedSeedFor(label: string, index: number): AccountDraft {
     const parsed = parseAccountLabel(label);
+    const suggested = preview?.suggested_kinds?.[index] ?? null;
     return {
       institution: parsed?.institution ?? "",
-      kind: parsed?.kind ?? "checking",
+      kind: (suggested ?? parsed?.kind ?? "checking") as AccountKind,
       account_number: parsed?.account_number ?? "",
       label: parsed?.label ?? label,
       display_name: "",
@@ -517,9 +523,9 @@ export function DocumentImportItem({
   }
   /** Open the form (the "New account…" / "Edit" buttons) — always from a
    *  fresh parse of the label, so re-editing starts clean. */
-  function openDraft(label: string) {
+  function openDraft(label: string, index: number) {
     onAccountDraftChange?.(label, {
-      draft: parsedSeedFor(label),
+      draft: parsedSeedFor(label, index),
       open: true,
     });
   }
@@ -737,7 +743,7 @@ export function DocumentImportItem({
                               draft={
                                 accountDrafts[label] !== undefined
                                   ? accountDrafts[label].draft
-                                  : parsedSeedFor(label)
+                                  : parsedSeedFor(label, index)
                               }
                               onChange={(next) =>
                                 onAccountDraftChange?.(label, {
@@ -784,7 +790,7 @@ export function DocumentImportItem({
                                   type="button"
                                   size="sm"
                                   variant="outline"
-                                  onClick={() => openDraft(label)}
+                                  onClick={() => openDraft(label, index)}
                                 >
                                   Edit
                                 </Button>
@@ -845,7 +851,7 @@ export function DocumentImportItem({
                                   type="button"
                                   size="sm"
                                   variant="outline"
-                                  onClick={() => openDraft(label)}
+                                  onClick={() => openDraft(label, index)}
                                 >
                                   New account…
                                 </Button>

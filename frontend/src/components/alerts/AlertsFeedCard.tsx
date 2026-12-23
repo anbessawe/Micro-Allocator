@@ -1,4 +1,7 @@
-import { BellRing, RefreshCw } from "lucide-react";
+import { useState } from "react";
+import { toast } from "sonner";
+
+import { BellRing, Check, RefreshCw } from "lucide-react";
 
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { Badge } from "@/components/ui/badge";
@@ -11,20 +14,57 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { api } from "@/lib/api";
-import { formatAlertDueDate, severityBadge } from "@/lib/alerts";
+import {
+  acknowledgeAllKeys,
+  acknowledgeToast,
+  formatAlertDueDate,
+  severityBadge,
+} from "@/lib/alerts";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
-import type { AlertsResponse } from "@/types";
+import type { AlertAckResponse, AlertsResponse } from "@/types";
 
 /**
  * §11.7: the web-only alerts feed — bills due within the horizon, projected
- * balance dips, calibration drift and low-OCR-confidence documents. Read
- * only; the backend sorts by severity (critical first) then key. Loading,
- * empty and error states included; the horizon is fixed at the API default
- * (14 days) for v1.
+ * balance dips, calibration drift and low-OCR-confidence documents. The
+ * backend sorts by severity (critical first) then key. Loading, empty and
+ * error states included; the horizon is fixed at the API default (14 days)
+ * for v1.
+ *
+ * §12.7zc: every alert carries an Acknowledge button (and the card header
+ * an "Acknowledge all"): the backend stores each acknowledged key together
+ * with its due-date, so the alert stays cleared until its NEXT occurrence
+ * makes it fire again.
  */
 export function AlertsFeedCard() {
   const feed = useAsyncData(() => api.get<AlertsResponse>("/api/alerts"), []);
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(new Set());
+
+  async function acknowledge(keys: string[]) {
+    if (keys.length === 0) return;
+    setBusyKeys((current) => {
+      const next = new Set(current);
+      for (const key of keys) next.add(key);
+      return next;
+    });
+    try {
+      const result = await api.post<AlertAckResponse>("/api/alerts/acknowledge", {
+        keys,
+      });
+      toast.success(acknowledgeToast(result.acknowledged));
+      feed.reload();
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not acknowledge the alert(s).",
+      );
+    } finally {
+      setBusyKeys((current) => {
+        const next = new Set(current);
+        for (const key of keys) next.delete(key);
+        return next;
+      });
+    }
+  }
 
   return (
     <Card>
@@ -40,17 +80,30 @@ export function AlertsFeedCard() {
               : "Bills due soon, balance dips, forecast drift, missing deposits and OCR warnings."}
           </CardDescription>
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          onClick={feed.reload}
-          disabled={feed.loading}
-        >
-          <RefreshCw
-            className={cn("size-3.5", feed.loading && "animate-spin")}
-          />
-          Refresh
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {feed.data !== null && feed.data.alerts.length > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void acknowledge(acknowledgeAllKeys(feed.data!.alerts))}
+              disabled={busyKeys.size > 0}
+            >
+              <Check className="size-3.5" />
+              Acknowledge all
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            onClick={feed.reload}
+            disabled={feed.loading}
+          >
+            <RefreshCw
+              className={cn("size-3.5", feed.loading && "animate-spin")}
+            />
+            Refresh
+          </Button>
+        </div>
       </CardHeader>
       <CardContent className="space-y-2">
         {feed.loading && feed.data === null && (
@@ -78,6 +131,17 @@ export function AlertsFeedCard() {
                 <span className="text-xs text-muted-foreground">
                   Due: {formatAlertDueDate(alert.due_date)}
                 </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => void acknowledge([alert.key])}
+                  disabled={busyKeys.has(alert.key)}
+                  aria-label={`Acknowledge alert: ${alert.message}`}
+                >
+                  <Check className="size-3.5" />
+                  {busyKeys.has(alert.key) ? "Acknowledging…" : "Acknowledge"}
+                </Button>
               </div>
             );
           })}

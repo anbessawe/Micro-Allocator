@@ -2183,6 +2183,35 @@ class AlertsResponse(BaseModel):
     alerts: List[AlertItem]
 
 
+class AlertAckRequest(BaseModel):
+    """§12.7zc: acknowledge (clear) one or more alerts by key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The alert keys to acknowledge; the feed stores each key together
+    #: with its current due-date, so the alert re-fires on its next
+    #: occurrence.
+    keys: List[str] = Field(min_length=1, max_length=200)
+
+    @field_validator("keys")
+    @classmethod
+    def _strip_keys(cls, value: List[str]) -> List[str]:
+        cleaned = [item.strip() for item in value if str(item).strip()]
+        if not cleaned:
+            raise ValueError("At least one alert key is required")
+        return cleaned
+
+
+class AlertAckResponse(BaseModel):
+    """The result of one acknowledge call."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: How many keys the acknowledge actually recorded (idempotent: keys
+    #: already acknowledged with the same due-date are not re-counted).
+    acknowledged: int
+
+
 class CaptureSnapshotsResponse(BaseModel):
     """Result of a snapshot capture (settings save or daily runner)."""
 
@@ -2381,6 +2410,14 @@ class DocumentPreview(BaseModel):
     #: deterministic label/number resolution (D11), or null when the label
     #: matches nothing and the user must create/choose one.
     account_matches: List[Optional[AccountResponse]] = []
+    #: §12.7zf: for each account label, the SUGGESTED account kind when the
+    #: statement's own text identifies one and the deterministic label
+    #: parser did not (``suggested_kind[index]``), else null. The create
+    #: form pre-fills its Type select from this; the suggestion is derived
+    #: from the extracted ``account_type`` words (checking/savings/credit/
+    #: investment …) and the BOA product names (``Adv Plus Banking`` →
+    #: checking). Aligned 1:1 with ``account_labels``; empty for other kinds.
+    suggested_kinds: List[Optional[str]] = []
 
 
 class CommittedAccountLabel(BaseModel):

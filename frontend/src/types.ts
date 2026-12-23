@@ -377,6 +377,12 @@ export interface AlertsResponse {
   alerts: AlertItem[];
 }
 
+/** §12.7zc: the acknowledge result (idempotent — already-acked keys are
+ *  not re-counted). */
+export interface AlertAckResponse {
+  acknowledged: number;
+}
+
 /* ----------------------------- Investments -------------------------------- */
 
 export interface WatchlistSuggestionScore {
@@ -1045,6 +1051,11 @@ export interface DocumentPreview {
   /** S1: per-label existing-account match (D11), or null when the label
    * matches nothing and the user must create/choose an account. */
   account_matches?: (Account | null)[];
+  /** §12.7zf: per-label SUGGESTED account kind when the statement's own
+   * text identifies one (product words or label keywords), else null —
+   * the create form pre-fills its Type select from this. Aligned 1:1
+   * with ``account_labels``; absent for non-bank kinds. */
+  suggested_kinds?: (AccountKind | null)[];
 }
 
 /** One statement label's parsed account identity (the backend's D11

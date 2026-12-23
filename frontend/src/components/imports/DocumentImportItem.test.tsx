@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DocumentImportItem } from "@/components/imports/DocumentImportItem";
@@ -732,6 +732,102 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
           label: "EveryDay Checking - 7077096985",
           display_name: "",
         },
+      },
+    );
+  });
+
+  it("§12.7zf: the preview's suggested kind pre-fills the create form", () => {
+    // A digits-only BOA label ("3340 2895 5110") carries no kind keyword —
+    // the parser defaults to "checking"; the preview's suggestion (from the
+    // statement's own "Adv Plus Banking" words) must win.
+    const digitsOnly = preview({
+      kind: "bank_statement",
+      fields: {
+        account: "Account Number: 3340 2895 5110",
+        rows: [
+          {
+            date: "2026-01-02",
+            description: "Zelle payment from RENT",
+            amount: "2000.00",
+          },
+        ],
+        rows_status: [{ duplicate: false, errors: [] }],
+        ending_balance: "2532.23",
+        ending_balance_date: "2026-01-06",
+      },
+      account_labels: ["Account Number: 3340 2895 5110"],
+      account_matches: [null],
+      suggested_kinds: ["checking"],
+    });
+    const onAccountDraftChange = vi.fn();
+    const item = documentItem({
+      kind: "bank_statement",
+      preview: digitsOnly,
+      editedFields: { account: "Account Number: 3340 2895 5110" },
+      accountSelections: {},
+    });
+    render(
+      <DocumentImportItem
+        item={item}
+        accounts={[]}
+        onAccountSelectionChange={vi.fn()}
+        onChangeKind={vi.fn()}
+        onRetry={vi.fn()}
+        onRemove={vi.fn()}
+        onEditedFieldChange={vi.fn()}
+        onToggleTin={vi.fn()}
+        onCommit={vi.fn()}
+        onAccountDraftChange={onAccountDraftChange}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "New account…" }));
+    expect(onAccountDraftChange).toHaveBeenCalledWith(
+      "Account Number: 3340 2895 5110",
+      {
+        open: true,
+        draft: expect.objectContaining({
+          kind: "checking",
+          account_number: "334028955110",
+          label: "Account Number: 3340 2895 5110",
+        }),
+      },
+    );
+    // A null suggestion keeps the parser's default (no false guess) —
+    // rendered in isolation so the assertion is unambiguous.
+    const nullSuggestion = {
+      ...digitsOnly,
+      suggested_kinds: [null],
+    };
+    const second = documentItem({
+      kind: "bank_statement",
+      preview: nullSuggestion,
+      editedFields: { account: "Account Number: 3340 2895 5110" },
+      accountSelections: {},
+    });
+    // Isolate the second render so its button is the only one in the DOM.
+    cleanup();
+    const onSecondDraftChange = vi.fn();
+    render(
+      <DocumentImportItem
+        item={second}
+        accounts={[]}
+        onAccountSelectionChange={vi.fn()}
+        onChangeKind={vi.fn()}
+        onRetry={vi.fn()}
+        onRemove={vi.fn()}
+        onEditedFieldChange={vi.fn()}
+        onToggleTin={vi.fn()}
+        onCommit={vi.fn()}
+        onAccountDraftChange={onSecondDraftChange}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "New account…" }));
+    // No suggestion, no keyword → the parser's own default (no false guess).
+    expect(onSecondDraftChange).toHaveBeenCalledWith(
+      "Account Number: 3340 2895 5110",
+      {
+        open: true,
+        draft: expect.objectContaining({ kind: "other" }),
       },
     );
   });

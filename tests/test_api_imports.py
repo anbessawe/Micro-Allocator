@@ -454,10 +454,12 @@ def test_preview_rejects_oversized_row_counts(client: TestClient) -> None:
 def test_merchant_rules_crud_and_precedence(client: TestClient) -> None:
     _login(client)
     # The seed inserts the D10 transfer-family defaults (mobile pmt /
-    # paid to / withdrwl / atm → Transfers) plus the §12.7x spend families
-    # (publix → Groceries et al.); everything else is user-made.
+    # paid to → Transfers) + the §12.7zd withdrawal family (withdrwl /
+    # atm → Withdrawals) + the Zelle-deposit income rule, plus the §12.7x
+    # spend families (publix → Groceries et al.); everything else is
+    # user-made.
     seeded = {item["pattern"] for item in client.get("/api/imports/rules").json()}
-    assert {"atm", "mobile pmt", "paid to", "withdrwl"} <= seeded
+    assert {"atm", "mobile pmt", "paid to", "withdrwl", "zelle payment from"} <= seeded
     assert {"publix", "kroger", "qt ", "lowes", "dillards", "comcast"} <= seeded
 
     invalid = client.post(
@@ -1373,8 +1375,9 @@ def test_transfer_pattern_covers_nfcu_card_payment(client: TestClient) -> None:
 
 
 def test_transfer_pattern_covers_atm_withdrawal(client: TestClient) -> None:
-    """A BOA ATM withdrawal ("WITHDRWL") is cash moving between own
-    accounts — a transfer, never an expense."""
+    """A BOA ATM withdrawal ("WITHDRWL") is cash the user takes out for
+    spending — §12.7zd files it under the Withdrawals category, never a
+    transfer between own accounts."""
     _login(client)
     preview = _preview(
         client,
@@ -1383,7 +1386,26 @@ def test_transfer_pattern_covers_atm_withdrawal(client: TestClient) -> None:
     )
     row = preview["rows"][0]
     assert row["category_source"] == "rule"
-    assert row["category"] == "Transfers"
+    assert row["category"] == "Withdrawals"
+
+
+def test_withdrawal_pattern_falls_back_without_rules(client: TestClient) -> None:
+    """§12.7zd: with the seeded rules deleted, an ATM/withdrwl row still
+    files under Withdrawals via the built-in pattern — never Transfers."""
+    _login(client)
+    rules = client.get("/api/imports/rules").json()
+    for rule in rules:
+        if rule["pattern"] in ("atm", "withdrwl"):
+            response = client.request("DELETE", f"/api/imports/rules/{rule['id']}")
+            assert response.status_code == 200, response.text
+    preview = _preview(
+        client,
+        "Date,Description,Amount\n"
+        "2025-12-18,BKOFAMERICA ATM 12/18 #000007555 WITHDRWL,-1200.00\n",
+    )
+    row = preview["rows"][0]
+    assert row["category"] == "Withdrawals"
+    assert row["category_source"] == "rule"
 
 
 #: §12.7x golden data: the REAL merchant descriptions from the user's
@@ -1421,6 +1443,17 @@ _SEED_RULE_GOLDEN_ROWS = [
     ("SPIRIT AIRLINES 4021", "Travel"),
     ("MARTA- BREEZE MOBILE", "Transportation"),
     ("ZELLE PAYMENT SENT", "Transfers"),
+    # §12.7zd: the Zelle DEPOSIT shape (the user's real rent/family rows)
+    # is money arriving — income, never a transfer.
+    ("Zelle payment from DAMTE HAILE Conf# fmo5y3dhl", "Other Income"),
+    (
+        'Zelle payment from  SELAMAWIT G TEKESTE for "rent"; Conf# 99c0ixklw',
+        "Other Income",
+    ),
+    # §12.7zd: the real ATM rows file under Withdrawals (the same rows the
+    # "atm"/"withdrwl" patterns above claim).
+    ("BKOFAMERICA ATM 12/18 #000007555 WITHDRWL", "Withdrawals"),
+    ("BKOFAMERICA ATM 12/24 #000005341 WITHDRWL", "Withdrawals"),
     ("PMNT SENT TO WU VISAAFT LLC", "Debt Payments"),
     ("ONLINE SCHEDULED PAYMENT", "Transfers"),
     ("OVERDRAFT FEE", "Bank Fees"),

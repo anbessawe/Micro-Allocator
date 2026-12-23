@@ -558,11 +558,25 @@ class BankStatementFields(BaseModel):
 
     account: str = ""
     rows: List[BankRow] = []
+    #: §12.7ze: the statement's ENDING balance from its summary block (BOA
+    #: prints "Ending balance on January 6, 2026 $2,532.23" — the only
+    #: balance signal on statements whose rows carry no running-balance
+    #: column). Decimal string or null when the statement shows none.
+    ending_balance: Optional[str] = None
+    #: The statement's as-of date for the ending balance (ISO, e.g. the
+    #: "January 6, 2026" it prints); null when absent — the commit then
+    #: falls back to the last row date.
+    ending_balance_date: Optional[str] = None
+    #: §12.7zf: the statement's own product/type hint ("Adv Plus Banking",
+    #: "EveryDay Checking", "Membership Savings") — the create-account
+    #: form's kind suggestion for labels the deterministic parser cannot
+    #: classify (digits-only BOA labels carry no kind keyword).
+    account_type: Optional[str] = None
 
-    @field_validator("account", mode="before")
+    @field_validator("account", "ending_balance", "ending_balance_date", "account_type", mode="before")
     @classmethod
     def _none_to_empty(cls, value: object) -> object:
-        """Accept a cleared account field sent as JSON null."""
+        """Accept a cleared field sent as JSON null."""
         return "" if value is None else value
 
 
@@ -619,17 +633,25 @@ def mortgage_prompt() -> str:
 def bank_prompt() -> str:
     """Extraction prompt for a bank statement."""
     return (
-        "Extract the bank statement as JSON: the account name and a rows "
+        "Extract the bank statement as JSON: the account name, a rows "
         "array with date (ISO), description, amount (signed decimal string; "
         "negative = debit), running_balance (or null) and account (or null) "
-        "for every transaction line. Only include real transaction lines in "
-        "rows: skip balance-summary rows (Beginning Balance, Ending Balance, "
-        "Totals, Statement Period). For the top-level account prefer the "
-        "statement's OWN account-identity line — an 'Account number: …' / "
-        "'Account# …' line that carries the account or card number (e.g. "
-        "\"Account number: 3340 2895 5110\") — over the cardholder or "
-        "account-holder name; keep the digits in the label. When the "
-        "statement covers more than one "
+        "for every transaction line, plus three optional statement-level "
+        "fields: ending_balance (the summary block's ENDING balance as a "
+        "decimal string — e.g. BOA's \"Ending balance on January 6, 2026 "
+        "$2,532.23\" → \"2532.23\"; null when the statement shows none), "
+        "ending_balance_date (the ISO date that ending balance belongs to, "
+        "e.g. \"2026-01-06\"; null when absent) and account_type (the "
+        "statement's own product/type words — e.g. \"Adv Plus Banking\", "
+        "\"EveryDay Checking\", \"Membership Savings\"; null when absent). "
+        "Only include real transaction lines in rows: skip balance-summary "
+        "rows (Beginning Balance, Ending Balance, Totals, Statement Period) "
+        "from rows — they feed ending_balance instead. For the top-level "
+        "account prefer the statement's OWN account-identity line — an "
+        "'Account number: …' / 'Account# …' line that carries the account or "
+        "card number (e.g. \"Account number: 3340 2895 5110\") — over the "
+        "cardholder or account-holder name; keep the digits in the label. "
+        "When the statement covers more than one "
         "account (a combined statement with a section heading per account, "
         "e.g. \"EveryDay Checking - 7077096985\" and \"Membership Savings - "
         "3097190072\"), set each row's account to the heading of the section "
@@ -1125,9 +1147,11 @@ def _build_preview(
             account for account, _group in _bank_account_groups(fields_model)
         ]
         account_matches = _match_account_labels(db, account_labels)
+        suggested_kinds = _suggest_account_kinds(fields_model, account_labels)
     else:
         account_labels = []
         account_matches = []
+        suggested_kinds = []
 
     preview = DocumentPreview(
         kind=resolved_kind,  # type: ignore[arg-type]
@@ -1141,6 +1165,7 @@ def _build_preview(
         ocr_confidence=ocr_confidence,
         account_labels=account_labels,
         account_matches=account_matches,
+        suggested_kinds=suggested_kinds,
     )
     return preview, fingerprint
 
@@ -1175,6 +1200,86 @@ def _match_account_labels(
             AccountResponse.model_validate(match) if match is not None else None
         )
     return results
+
+
+#: §12.7zf: product-name phrases whose presence in the statement's
+#: ``account_type`` implies a kind even when the phrase carries no generic
+#: keyword — BOA's "Adv Plus Banking" is a CHECKING product, and the
+#: digits-only label ("3340 2895 5110") gives the deterministic parser no
+#: keyword to work with. Checked before the generic keywords so a product
+#: name can never be misread.
+_ACCOUNT_PRODUCT_KINDS: Tuple[Tuple[str, str], ...] = (
+    ("adv plus banking", "checking"),
+    ("advantage banking", "checking"),
+    ("advantageplus banking", "checking"),
+    ("interest checking", "checking"),
+    ("premium banking", "checking"),
+    ("relation banking", "checking"),
+)
+
+
+def _suggest_account_kinds(
+    fields_model: BankStatementFields, labels: List[str]
+) -> List[Optional[str]]:
+    """§12.7zf: the suggested account kind per statement account label.
+
+    The suggestion answers "what type of account is this?" when the
+    deterministic label parser (``spec_from_label``) cannot: a digits-only
+    BOA label carries no kind keyword, so the user had to pick "savings"
+    manually. Two sources, in order:
+
+    1. The statement's OWN product/type words (``account_type`` — e.g.
+       "Adv Plus Banking", "EveryDay Checking", "Membership Savings").
+       A product phrase in :data:`_ACCOUNT_PRODUCT_KINDS` wins, else the
+       first generic kind keyword hit ("checking"/"savings"/"credit"/
+       "investment" …).
+    2. The label itself (the same keyword scan the D11 parser runs) — a
+       combined statement's per-row section headings ("Navy Federal
+       Membership Savings - …") carry their own kind words.
+
+    Returns one entry per label (aligned 1:1 with ``labels``); ``None``
+    when neither source identifies a kind (the form keeps its default).
+    Never raises.
+    """
+    from api.services import accounts as accounts_service
+
+    product_hint = _classify_account_type(fields_model.account_type or "")
+    results: List[Optional[str]] = []
+    for label in labels:
+        suggestion: Optional[str] = None
+        if product_hint is not None:
+            suggestion = product_hint
+        else:
+            parsed = accounts_service.spec_from_label(label)
+            if parsed is not None and parsed.kind != "other":
+                suggestion = parsed.kind
+            else:
+                label_hint = _classify_account_type(label)
+                if label_hint is not None:
+                    suggestion = label_hint
+        results.append(suggestion)
+    return results
+
+
+def _classify_account_type(text: str) -> Optional[str]:
+    """Map free-text product/type words to an account kind, or None.
+
+    Checks the product phrases first (``adv plus banking`` → checking),
+    then the generic keyword scan (the accounts service's D11 keyword
+    list, ordered most-specific first). Case-insensitive, fail-safe.
+    """
+    from api.services import accounts as accounts_service
+
+    lowered = " ".join((text or "").lower().split())
+    if not lowered:
+        return None
+    for phrase, kind in _ACCOUNT_PRODUCT_KINDS:
+        if phrase in lowered:
+            return kind
+    for keyword, kind in accounts_service._ACCOUNT_KIND_KEYWORDS:
+        if keyword in lowered:
+            return kind
+    return None
 
 
 def preview_document(
@@ -1629,6 +1734,48 @@ def _statement_balance(row: BankRow) -> Optional[Decimal]:
         return None
 
 
+#: §12.7ze: the as-of date formats the ending-balance line can carry (BOA
+#: prints "Ending balance on January 6, 2026 $2,532.23"; the LLM usually
+#: normalizes to ISO, but the raw printed date is accepted too).
+_ENDING_DATE_FORMATS = ("%Y-%m-%d", "%B %d, %Y", "%b %d, %Y")
+
+
+def _ending_as_of_date(
+    fields: BankStatementFields, group: List[Tuple[int, BankRow]]
+) -> date:
+    """The ending balance's as-of date: the field's date > last row date.
+
+    The statement's ``ending_balance_date`` (when parseable) is the true
+    as-of — BOA prints "Ending balance on January 6, 2026". When absent,
+    the commit falls back to the last parseable row date (the existing
+    behavior) so the balance still lands on a real date.
+    """
+    raw = (fields.ending_balance_date or "").strip()
+    if raw:
+        for fmt in _ENDING_DATE_FORMATS:
+            try:
+                return datetime.strptime(raw, fmt).date()
+            except ValueError:
+                continue
+    return _statement_as_of_date(group)
+
+
+def _parse_ending_balance(value: Optional[str]) -> Optional[Decimal]:
+    """Parse the extracted ``ending_balance`` (§12.7ze), or None.
+
+    Fail-safe per the AI contract: a blank/unparseable amount degrades to
+    ``None`` (the commit keeps the running-balance path) rather than
+    failing the whole extraction.
+    """
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    try:
+        return money(parse_decimal(raw, field="ending_balance"), field="ending_balance")
+    except (ValueError, TypeError):
+        return None
+
+
 def _latest_statement_balance(group: List[Tuple[int, BankRow]]) -> Optional[Decimal]:
     """The last non-blank ``running_balance`` in an account's row group.
 
@@ -1723,6 +1870,14 @@ def _commit_bank(
     accumulator = _BankCommitAccumulator()
     group_account_ids = _resolve_group_account_ids(db, fields, account_ids, warnings)
     transfer_names = imports_service._transfer_categories(db)
+    # §12.7ze: the statement's own ending-balance summary line (BOA carries
+    # the balance ONLY here — its rows have no running-balance column).
+    # Single-account statements: one balance for the whole statement.
+    # Combined multi-account statements carry no per-account summary, so
+    # the field is skipped there (the per-row running balances still apply).
+    statement_ending = _parse_ending_balance(fields.ending_balance)
+    if statement_ending is not None and len(_bank_account_groups(fields)) > 1:
+        statement_ending = None
     bound_accounts: List[CommittedAccountLabel] = []
     for index, (account, group) in enumerate(_bank_account_groups(fields)):
         group_rows = [row for _index, row in group]
@@ -1772,10 +1927,18 @@ def _commit_bank(
         # bound account. The last row's running balance IS the statement's
         # ending balance; a fully-duplicate group (zero committed rows)
         # still carries the balance signal, so the store runs regardless.
+        # §12.7ze: the extracted ``ending_balance`` summary field WINS over
+        # the rows' running balances — BOA prints the balance only in the
+        # summary, so its rows never carry one; the field's own date (when
+        # parseable) is the as-of, else the last row's date.
         if account_id is not None:
-            balance = _latest_statement_balance(group)
-            if balance is not None:
+            if statement_ending is not None:
+                balance = statement_ending
+                as_of = _ending_as_of_date(fields, group)
+            else:
+                balance = _latest_statement_balance(group)
                 as_of = _statement_as_of_date(group)
+            if balance is not None:
                 _store_account_balance(db, account_id, balance, as_of)
         if account_id is not None:
             account_row = db.get(Account, account_id)
