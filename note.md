@@ -312,6 +312,12 @@ Still candidates: broker positions/order-history visibility in the Investments r
 - **Flow:** "New account…" opens the form (parser seed); **"Save draft"** stores the entry closed — the form hides behind *"New account: X (num) — the commit creates it."* plus **Edit** (reopens from a fresh parse) and **Remove** (drops the entry, buttons return). The card's Commit counts SAVED drafts only, so an open unsaved form keeps the plain "Commit" label.
 - **Tests:** +7 frontend (open-form render, Edit-reopens-from-parser, Cancel-removes, edit-persists, Save-stores-closed + caption/Edit/commit, Remove-drops, open-form-doesn't-change-commit-label). **412 backend / 510 frontend green**; tsc + build green; CI green (prod serves `ImportsPage-54ynUp1s.js`).
 
+### 12.7u The binding Select is the primary control again (2026-12-23, pushed `fdef334`)
+
+- **Motivation (user):** the "Leave unbound" button existed only to keep the existing-account Select reachable — but the Select's whole purpose is choosing WHICH account to bind, so it belongs first.
+- **Panel:** each label row is one **Select** ("Leave unbound" as its first item + every existing account by display name and number, wider trigger) with the **"New account…"** button beside it. The Select always renders (the unbound choice exists even with zero accounts); the binding caption now points at the list ("choose another in the list").
+- **Tests:** the binding-panel tests retargeted to the Select (render, unbound item, existing-account choice, handler-absent hide) — **412 backend / 510 frontend green**; CI green (prod serves `ImportsPage-tOfHD-SQ.js`).
+
 ### 11.1a §11.1 shipped — implementation record
 
 - **Backend:** `api/services/tracker.py` adds `suggest_recurring_entries` (anchor = latest transaction date; window `months` back; group key = normalized description + category + sign; requires `min_occurrences` consecutive distinct months, exactly one row per month; amount tolerance `max(10% of median, $1.00)`; median absolute amount quantized to cents ROUND_HALF_UP; `existing` flag matches any `RecurringEntry` with same kind/normalized description/equal amount; cap 20; sort `(-occurrence_count, description)`). Constants `RECURRING_SUGGESTION_DEFAULT_MONTHS/MIN_OCCURRENCES/MAX_SUGGESTIONS`. Schemas `RecurringSuggestion` / `RecurringSuggestionsResponse` in `api/schemas.py`. Route `GET /api/tracker/recurring/suggestions` (`months` 1..24, `min_occurrences` 2..12, `kind` filter, `require_user`) in `api/routers/tracker.py`. No migration.
