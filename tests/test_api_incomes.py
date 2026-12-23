@@ -101,6 +101,34 @@ def test_sources_crud_round_trip(client: TestClient) -> None:
     assert client.get(SOURCES_URL).json() == {"sources": []}
 
 
+def test_source_kinds_accept_the_full_vocabulary(client: TestClient) -> None:
+    """§5.1: the income-source kinds cover the IRS income categories —
+    wage employers, self-employed/gig work, investments, retirement,
+    rents, benefits, personal and the catch-alls."""
+    from api.schemas import INCOME_SOURCE_KINDS
+
+    _login(client)
+    for index, kind in enumerate(INCOME_SOURCE_KINDS):
+        response = client.post(
+            SOURCES_URL, json={"name": f"Source {index}", "kind": kind}
+        )
+        assert response.status_code == 201, response.text
+        assert response.json()["kind"] == kind
+
+    # An unknown kind is a 422.
+    bogus = client.post(SOURCES_URL, json={"name": "Bogus", "kind": "brokerage"})
+    assert bogus.status_code == 422
+
+    # The re-knock path accepts every kind too.
+    first = client.get(SOURCES_URL).json()["sources"][0]
+    updated = client.put(
+        f"{SOURCES_URL}/{first['id']}",
+        json={"name": first["name"], "kind": "investments", "notes": ""},
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["kind"] == "investments"
+
+
 # ---------------------------------------------------------------------------
 # Allocation vocabulary (KVState-backed, D12)
 # ---------------------------------------------------------------------------

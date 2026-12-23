@@ -24,7 +24,11 @@ import {
 import { api } from "@/lib/api";
 import { safeErrorMessage } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
-import { groupSourcesByKind, incomeSourceKindLabel } from "@/lib/incomes";
+import {
+  INCOME_SOURCE_KIND_ORDER,
+  groupSourcesByKind,
+  incomeSourceKindLabel,
+} from "@/lib/incomes";
 import type {
   AllocationVocabularyResponse,
   IncomeSource,
@@ -253,15 +257,11 @@ export function IncomeSourcesCard() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="w2_employer">
-                    {incomeSourceKindLabel("w2_employer")}
-                  </SelectItem>
-                  <SelectItem value="personal">
-                    {incomeSourceKindLabel("personal")}
-                  </SelectItem>
-                  <SelectItem value="other">
-                    {incomeSourceKindLabel("other")}
-                  </SelectItem>
+                  {INCOME_SOURCE_KIND_ORDER.map((sourceKind) => (
+                    <SelectItem key={sourceKind} value={sourceKind}>
+                      {incomeSourceKindLabel(sourceKind)}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </Field>

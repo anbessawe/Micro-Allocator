@@ -9,7 +9,14 @@ import {
 describe("incomeSourceKindLabel", () => {
   it("labels the known kinds", () => {
     expect(incomeSourceKindLabel("w2_employer")).toBe("W-2 employer");
+    expect(incomeSourceKindLabel("self_employed")).toBe("Self-employed");
+    expect(incomeSourceKindLabel("gig")).toBe("Gig / side work");
+    expect(incomeSourceKindLabel("investments")).toBe("Investments");
+    expect(incomeSourceKindLabel("retirement")).toBe("Retirement / pension");
+    expect(incomeSourceKindLabel("rental")).toBe("Rental income");
+    expect(incomeSourceKindLabel("benefits")).toBe("Benefits / assistance");
     expect(incomeSourceKindLabel("personal")).toBe("Personal");
+    expect(incomeSourceKindLabel("other_income")).toBe("Other income");
     expect(incomeSourceKindLabel("other")).toBe("Other");
   });
 
@@ -24,9 +31,13 @@ describe("groupSourcesByKind", () => {
       { id: 1, name: "Zeta LLC", kind: "other" },
       { id: 2, name: "ACME Corp", kind: "w2_employer" },
       { id: 3, name: "Mom", kind: "personal" },
+      { id: 4, name: "Freelance", kind: "self_employed" },
+      { id: 5, name: "Rents", kind: "rental" },
     ]);
     expect(groups.map((group) => group.kind)).toEqual([
       "w2_employer",
+      "self_employed",
+      "rental",
       "personal",
       "other",
     ]);

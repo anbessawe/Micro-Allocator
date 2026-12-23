@@ -3034,11 +3034,37 @@ class ReconciliationResponse(BaseModel):
 # S4 — Incomes rehaul: sources, allocation vocabulary, waterfall (§5.1/D4/D12)
 # ---------------------------------------------------------------------------
 
-#: Income source kinds (§5.1): a W-2 employer carries the D5 gross
-#: baseline; ``personal`` covers personal deposits; ``other`` anything else.
-INCOME_SOURCE_KINDS: Tuple[Literal["w2_employer", "personal", "other"], ...] = (
+#: Income source kinds (§5.1), mapped to the IRS income categories:
+#: wages (``w2_employer`` — the D5 gross-baseline carriers), business/
+#: freelance (``self_employed``), side gigs (``gig``), dividends/interest/
+#: capital gains (``investments``), pensions/Social Security/IRA
+#: (``retirement``), rents/royalties (``rental``), government assistance
+#: (``benefits``), personal deposits (``personal``), misc income streams
+#: (``other_income``) and the catch-all (``other``).
+INCOME_SOURCE_KINDS: Tuple[
+    Literal[
+        "w2_employer",
+        "self_employed",
+        "gig",
+        "investments",
+        "retirement",
+        "rental",
+        "benefits",
+        "personal",
+        "other_income",
+        "other",
+    ],
+    ...,
+] = (
     "w2_employer",
+    "self_employed",
+    "gig",
+    "investments",
+    "retirement",
+    "rental",
+    "benefits",
     "personal",
+    "other_income",
     "other",
 )
 
@@ -3047,7 +3073,18 @@ class IncomeSourceCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=120)
-    kind: Literal["w2_employer", "personal", "other"] = "other"
+    kind: Literal[
+        "w2_employer",
+        "self_employed",
+        "gig",
+        "investments",
+        "retirement",
+        "rental",
+        "benefits",
+        "personal",
+        "other_income",
+        "other",
+    ] = "other"
     notes: str = Field(default="", max_length=2000)
 
     @field_validator("name", "notes")
@@ -3060,7 +3097,18 @@ class IncomeSourceUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=120)
-    kind: Literal["w2_employer", "personal", "other"]
+    kind: Literal[
+        "w2_employer",
+        "self_employed",
+        "gig",
+        "investments",
+        "retirement",
+        "rental",
+        "benefits",
+        "personal",
+        "other_income",
+        "other",
+    ]
     notes: str = Field(default="", max_length=2000)
 
     @field_validator("name", "notes")

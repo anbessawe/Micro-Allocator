@@ -5,17 +5,33 @@ import type { IncomeWaterfallResponse } from "@/types";
  * only — the Incomes page composes them with the API layer.
  */
 
-/** Display labels for every income source kind (§5.1). */
+/** Display labels for every income source kind (§5.1), mapped to the
+ *  IRS income categories. */
 export const INCOME_SOURCE_KIND_LABELS: Record<string, string> = {
   w2_employer: "W-2 employer",
+  self_employed: "Self-employed",
+  gig: "Gig / side work",
+  investments: "Investments",
+  retirement: "Retirement / pension",
+  rental: "Rental income",
+  benefits: "Benefits / assistance",
   personal: "Personal",
+  other_income: "Other income",
   other: "Other",
 };
 
-/** Report grouping order: employers first, then personal, then the rest. */
+/** Report grouping order: wage employers and the business/income
+ *  streams first, then personal, then the catch-all. */
 export const INCOME_SOURCE_KIND_ORDER: string[] = [
   "w2_employer",
+  "self_employed",
+  "gig",
+  "investments",
+  "retirement",
+  "rental",
+  "benefits",
   "personal",
+  "other_income",
   "other",
 ];
 

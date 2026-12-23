@@ -764,7 +764,17 @@ export interface IncomeAllocationSlice {
 export interface IncomeSource {
   id: number;
   name: string;
-  kind: "w2_employer" | "personal" | "other";
+  kind:
+    | "w2_employer"
+    | "self_employed"
+    | "gig"
+    | "investments"
+    | "retirement"
+    | "rental"
+    | "benefits"
+    | "personal"
+    | "other_income"
+    | "other";
   notes: string;
   created_at: string;
   updated_at: string;

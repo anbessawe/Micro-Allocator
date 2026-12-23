@@ -116,7 +116,7 @@ deterministic side never calls it.
 | `lib/importQueue.ts` | Queue item types: `DocumentQueueItem.accountSelections` (99), `CsvQueueItem.accountId` (115), `planScan`, `itemKey` |
 | `lib/documents.ts` | `bankRows`, `describeCommit` (297), `mortgageScheduleSeed` (317), `commitFieldsFor` (carries the preview's non-row bank fields verbatim — `rows_status`/`ending_balance`/`ending_balance_date`/`account_type`), `editableFieldsFor` |
 | `lib/format.ts` | `safeErrorMessage`, `formatDateTime`, money formatters |
-| `lib/` (others) | `banking.ts`, `budget.ts`, `cashflow.ts`, `incomes.ts`, `mortgage.ts`, `recurring.ts`, `scenarios.ts`, `tax.ts`, `alerts.ts`, `baselines.ts`, `deflate.ts` — each with a co-located `.test.ts` |
+| `lib/` (others) | `banking.ts`, `budget.ts`, `cashflow.ts`, `incomes.ts` (`INCOME_SOURCE_KIND_LABELS`/`INCOME_SOURCE_KIND_ORDER` — the 10-kind IRS-mapped vocabulary; `IncomeSourcesCard`'s kind Select derives from the ORDER list so it never drifts), `mortgage.ts`, `recurring.ts`, `scenarios.ts`, `tax.ts`, `alerts.ts`, `baselines.ts`, `deflate.ts` — each with a co-located `.test.ts` |
 | `components/ui/` | shadcn-style primitives (Button, Card, Select, Alert, Input, Label, Badge…). **No Dialog/Modal primitive exists** — popups are inline panels or sonner toasts |
 | `components/imports/` | `ImportsInbox.tsx` (queue owner, ~1030 lines) + `DocumentImportItem.tsx` (incl. `CommitConfirmation` panel + the bank rows grid's per-row Category override Select, §12.7v; `parsedSeedFor` §12.7zf pre-fills the create form from `suggested_kinds`), `CsvImportItem.tsx` (+ tests) — the CSV item pre-selects `preview.account_match` and shows the missing-account create/select flow |
 | `components/banking/`, `mortgage/`, `incomes/`, `recurring/`, `section/`, `scenarios/`, `alerts/`, `charts/`, `grid/`, `forms/`, `layout/`, `common/` | Per-section cards; `MortgageSummaryCard.tsx` shows the schedule-seed POST pattern (74–92); `banking/BindBatchesCard.tsx` (bind-batch card, `BankingSettingsTab`); `banking/AccountEditDialog.tsx` (submits the FULL account identity — kind/asset/rate/lender/loan/notes; §12.7v); `common/PeriodPicker.tsx` (`PeriodRange`, `thisMonthRange`, `rangeQuery` — the report-tabs period control); `alerts/AlertsFeedCard.tsx` (§12.7zc: per-alert Acknowledge + Acknowledge all buttons → `POST /api/alerts/acknowledge`; helpers in `lib/alerts.ts`) |
@@ -136,7 +136,7 @@ deterministic side never calls it.
 
 | Suite | Command | Baseline |
 |---|---|---|
-| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **495 green** (§waterfall-period: the incomes waterfall honors the PeriodPicker range, on top of §12.7ze follow-up + §12.7zg + §12.7ze–zf/zc/zd + §12.7y/§12.7z/§12.7za/§12.7yb) |
+| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **496 green** (§source-kinds: the income-source vocabulary covers the IRS income categories — w2_employer/self_employed/gig/investments/retirement/rental/benefits/personal/other_income/other — on top of §waterfall-period + §12.7ze follow-up + §12.7zg + §12.7ze–zf/zc/zd + §12.7y/§12.7z/§12.7za/§12.7yb) |
 | Backend (venv alt) | `PY=…/ma-venv/bin/python; $PY -m pytest` | same |
 | Frontend | `cd frontend && npm run test` (vitest) | **557 green** |
 | Frontend build/typecheck | `cd frontend && npm run build` + `npx tsc --noEmit` | must pass |
