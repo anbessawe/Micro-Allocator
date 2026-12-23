@@ -567,6 +567,104 @@ describe("DocumentImportItem — lifecycle states", () => {
   });
 });
 
+describe("DocumentImportItem — AI category suggestions (§12.7zh-next)", () => {
+  function bankPreviewWithRows(): DocumentPreview {
+    return preview({
+      kind: "bank_statement",
+      fields: {
+        account: "Navy Federal Checking",
+        rows: [
+          {
+            date: "2026-01-05",
+            description: "COFFEE SHOP",
+            amount: "-4.50",
+          },
+        ],
+        rows_status: [{ duplicate: false, errors: [] }],
+      },
+    });
+  }
+
+  function renderBankItemWithSuggestions(
+    props: Partial<React.ComponentProps<typeof DocumentImportItem>> = {},
+  ) {
+    const item = documentItem({
+      kind: "bank_statement",
+      preview: bankPreviewWithRows(),
+      editedFields: { account: "Navy Federal Checking" },
+    });
+    render(
+      <DocumentImportItem
+        item={item}
+        onChangeKind={vi.fn()}
+        onRetry={vi.fn()}
+        onRemove={vi.fn()}
+        onEditedFieldChange={vi.fn()}
+        onToggleTin={vi.fn()}
+        onCommit={vi.fn()}
+        {...props}
+      />,
+    );
+    return item;
+  }
+
+  it("renders nothing when onSuggest is absent", () => {
+    renderBankItemWithSuggestions();
+    expect(
+      screen.queryByText("AI category suggestions"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders the card and routes the ask through onSuggest", async () => {
+    const onSuggest = vi.fn(() =>
+      Promise.resolve({ suggestions: [], error: "" }),
+    );
+    renderBankItemWithSuggestions({ onSuggest });
+    expect(screen.getByText("AI category suggestions")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Ask the AI" }));
+    await waitFor(() => expect(onSuggest).toHaveBeenCalledTimes(1));
+  });
+
+  it("renders an accepted proposal and routes its Accept", async () => {
+    const onSuggest = vi.fn(() =>
+      Promise.resolve({
+        suggestions: [
+          {
+            pattern: "coffee shop",
+            category: "Food & Dining",
+            create_category: false,
+            is_income: false,
+            examples: ["COFFEE SHOP"],
+            reason: "It is a coffee shop.",
+          },
+        ],
+        error: "",
+      }),
+    );
+    const onAcceptSuggestion = vi.fn(() => Promise.resolve());
+    renderBankItemWithSuggestions({ onSuggest, onAcceptSuggestion });
+    fireEvent.click(screen.getByRole("button", { name: "Ask the AI" }));
+    expect(
+      await screen.findByText(/"coffee shop" → Food & Dining/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    await waitFor(() =>
+      expect(onAcceptSuggestion).toHaveBeenCalledWith(
+        expect.objectContaining({ pattern: "coffee shop" }),
+      ),
+    );
+  });
+
+  it("shows the fail-safe error string from the backend", async () => {
+    const onSuggest = vi.fn(() =>
+      Promise.resolve({ suggestions: [], error: "Fail-safe: LLM down." }),
+    );
+    renderBankItemWithSuggestions({ onSuggest });
+    fireEvent.click(screen.getByRole("button", { name: "Ask the AI" }));
+    expect(await screen.findByText("Fail-safe: LLM down.")).toBeInTheDocument();
+  });
+});
+
 describe("DocumentImportItem — bank statement account binding (S1)", () => {
   const CATEGORIES: Category[] = [
     {

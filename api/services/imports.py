@@ -1660,6 +1660,40 @@ def _unruled_families(
     """
     headers, raw_rows = _read_csv(payload.csv_text)
     mapping = _resolve_mapping(headers, payload.mapping)
+    rows: List[Tuple[Optional[date], str, Decimal, str]] = []
+    for _line, values in raw_rows:
+        day = _parse_date(values.get(mapping["date"] or "", ""))
+        description = _collapse(values.get(mapping["description"] or "", ""))
+        if day is None or not description:
+            continue
+        amount = _row_amount(values, mapping, [])
+        if amount is None:
+            continue
+        bank_category = (
+            values.get(mapping["category"] or "", "").strip()
+            if mapping["category"]
+            else ""
+        )
+        rows.append((day, description, amount, bank_category))
+    return _unruled_families_for_rows(db, rows)
+
+
+def _unruled_families_for_rows(
+    db: Session,
+    rows: List[Tuple[Optional[date], str, Decimal, str]],
+) -> List[Tuple[str, Decimal, List[str]]]:
+    """The shared family grouping for BOTH suggest sources (§12.7zh-next).
+
+    Each input row is ``(day, description, amount, bank_category)`` where
+    ``bank_category`` is the row's bank-provided category ("" when none —
+    the CSV's Category column or the statement's per-row override). The
+    unruled test is identical for both pipelines: run the chain's
+    non-bank steps and keep the row when NOTHING claimed it (a rule, a
+    transfer pattern, a bank label or an alias would have). The CSV path
+    feeds parsed CSV rows here; the statements path feeds
+    ``BankStatementFields.rows`` directly (the same cells the commit's
+    imports bridge sees), so the proposals are consistent across pipelines.
+    """
     categories = _category_map(db)
     rules = list(db.scalars(select(MerchantRule)).all())
     try:
@@ -1670,23 +1704,11 @@ def _unruled_families(
 
     families: Dict[Tuple[str, str], List[str]] = {}
     amounts: Dict[Tuple[str, str], Decimal] = {}
-    for _line, values in raw_rows:
-        day = _parse_date(values.get(mapping["date"] or "", ""))
-        description = _collapse(values.get(mapping["description"] or "", ""))
-        if day is None or not description:
-            continue
-        amount = _row_amount(values, mapping, [])
-        if amount is None:
-            continue
+    for _day, description, amount, bank_category in rows:
         # The unruled test: run the chain's non-bank steps and keep the row
         # when NOTHING claimed it (a rule, a transfer pattern, a bank label
         # or an alias would have).
-        bank_category = (
-            values.get(mapping["category"] or "", "").strip()
-            if mapping["category"]
-            else ""
-        )
-        suggestion, source = _suggest_category(
+        _suggestion, source = _suggest_category(
             db,
             categories,
             description,
@@ -1809,21 +1831,52 @@ def _validate_ai_suggestions(
     return validated
 
 
+def _statement_suggestion_rows(
+    payload: AiCategorySuggestionRequest,
+) -> List[Tuple[Optional[date], str, Decimal, str]]:
+    """Convert the statements-pipeline suggest rows into the family core.
+
+    Each row becomes ``(day, description, amount, bank_category)``: the
+    date/amount parse with the same helpers the CSV path uses (an
+    unparseable cell skips the row — the family is about merchant
+    identity), the description collapses, and the row's category choice
+    (the review UI's per-row override) rides as the bank category — a
+    non-empty choice claims the row at the chain's bank step, exactly like
+    a CSV's Category column, so an overridden row is never re-proposed.
+    """
+    rows: List[Tuple[Optional[date], str, Decimal, str]] = []
+    for row in payload.rows:
+        day = _parse_date(row.date)
+        description = _collapse(row.description)
+        if day is None or not description:
+            continue
+        amount = _parse_amount(row.amount)
+        if amount is None:
+            continue
+        rows.append((day, description, amount, row.category.strip()))
+    return rows
+
+
 def propose_category_suggestion(
     db: Session, payload: AiCategorySuggestionRequest
 ) -> AiCategorySuggestionResponse:
     """Propose category + merchant-rule pairings for the unruled rows (§12.7y-next).
 
     The AI-proposes half of the approval flow. Deterministic side: the
-    preview's unruled families (no rule/alias/label/transfer claimed them).
-    The LLM side: one gate call proposes a rule pattern + category per
-    family, validated against the descriptions (the pattern must be a
-    substring) and the category set (an existing sign-compatible name, or
-    a new category the accept path creates). Every failure mode degrades
-    to an empty suggestion list with the fail-safe error — a missing LLM
-    never invents a rule; the UI falls back to the manual create/map path.
+    preview's unruled families (no rule/alias/label/transfer claimed them)
+    — from the CSV text (``csv_text``) or the statements pipeline's rows
+    (``rows``, §12.7zh-next). The LLM side: one gate call proposes a rule
+    pattern + category per family, validated against the descriptions (the
+    pattern must be a substring) and the category set (an existing
+    sign-compatible name, or a new category the accept path creates). Every
+    failure mode degrades to an empty suggestion list with the fail-safe
+    error — a missing LLM never invents a rule; the UI falls back to the
+    manual create/map path.
     """
-    families = _unruled_families(db, payload)
+    if payload.csv_text.strip() != "":
+        families = _unruled_families(db, payload)
+    else:
+        families = _unruled_families_for_rows(db, _statement_suggestion_rows(payload))
     if not families:
         return AiCategorySuggestionResponse(suggestions=[], error="")
 

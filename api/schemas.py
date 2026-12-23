@@ -860,6 +860,33 @@ class AiCategorySuggestion(BaseModel):
         return value.strip()
 
 
+class StatementSuggestionRow(BaseModel):
+    """One statement row in the suggest request (§12.7zh-next).
+
+    The statements-pipeline variant of the suggest payload: the review UI's
+    statement rows (date/description/amount) PLUS the user's per-row
+    category choice — a non-empty ``category`` arrives as a bank-provided
+    category, which the rule chain treats exactly like a CSV's Category
+    column (it outranks the merchant rules and the sign fallback, so a
+    per-row fix sticks and the row is NOT unruled).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    date: str = ""
+    description: str = ""
+    #: Signed decimal string; negative = debit.
+    amount: str = ""
+    #: The user's per-row category choice ("" = let the chain decide).
+    category: str = ""
+
+    @field_validator("date", "description", "amount", "category")
+    @classmethod
+    def _none_to_empty(cls, value: object) -> object:
+        """Coerce a JSON null (or non-string cell) to the empty string."""
+        return "" if value is None else value
+
+
 class AiCategorySuggestionRequest(BaseModel):
     """POST /api/imports/rules/suggest — the propose request (§12.7y-next).
 
@@ -867,13 +894,20 @@ class AiCategorySuggestionRequest(BaseModel):
     the deterministic context the model needs; the service re-derives the
     families itself (the payload is advisory, the DB is authoritative).
     ``account``/``csv_text``/``mapping`` mirror the preview request so the
-    same file can be re-parsed; the rows drive the proposal.
+    same file can be re-parsed; the rows drive the proposal. The statements
+    pipeline (PDF) sends ``rows`` instead of ``csv_text`` (§12.7zh-next) —
+    exactly one of the two must be present.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     #: The CSV text whose rows are being reviewed (re-parsed server-side).
-    csv_text: str = Field(min_length=1, max_length=MAX_IMPORT_CSV_CHARS)
+    csv_text: str = Field(default="", max_length=MAX_IMPORT_CSV_CHARS)
+    #: The statements pipeline's rows (the review UI's statement rows +
+    #: per-row category choices); replaces ``csv_text`` for PDF imports.
+    rows: List[StatementSuggestionRow] = Field(
+        default_factory=list, max_length=MAX_IMPORT_ROWS
+    )
     #: The account label the rows belong to (fingerprint context only).
     account: str = Field(default="", max_length=80)
     #: Optional explicit column mapping (same shape as the preview's).
@@ -883,6 +917,15 @@ class AiCategorySuggestionRequest(BaseModel):
     @classmethod
     def _strip_account(cls, value: str) -> str:
         return value.strip()
+
+    @model_validator(mode="after")
+    def _require_one_source(self) -> "AiCategorySuggestionRequest":
+        """Exactly one of ``csv_text`` / ``rows`` must carry the rows."""
+        if bool(self.csv_text.strip()) == bool(self.rows):
+            raise ValueError(
+                "provide either csv_text or rows (exactly one source)"
+            )
+        return self
 
 
 class AiCategorySuggestionResponse(BaseModel):

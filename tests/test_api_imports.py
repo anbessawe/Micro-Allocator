@@ -2017,3 +2017,153 @@ def test_suggest_skips_ruled_rows(client: TestClient, monkeypatch) -> None:
     # Only the unrulled merchant's family reached the gate.
     assert len(body["suggestions"]) == 1
     assert body["suggestions"][0]["examples"] == ["SOME UNRULLED MERCHANT"]
+
+
+# ---------------------------------------------------------------------------
+# §12.7zh-next: the statements-pipeline AI suggestions (rows variant)
+# ---------------------------------------------------------------------------
+
+
+def test_suggest_rows_requires_auth(client: TestClient) -> None:
+    assert (
+        client.post(
+            "/api/imports/rules/suggest",
+            json={
+                "rows": [
+                    {
+                        "date": "2026-01-15",
+                        "description": "SOME UNRULLED MERCHANT",
+                        "amount": "-9.99",
+                    }
+                ]
+            },
+        ).status_code
+        == 401
+    )
+
+
+def test_suggest_rows_requires_exactly_one_source(client: TestClient) -> None:
+    """Neither source AND both sources are 422 — exactly one must carry rows."""
+    _login(client)
+    assert (
+        client.post("/api/imports/rules/suggest", json={"account": "checking"}).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/imports/rules/suggest",
+            json={
+                "csv_text": "Date,Description,Amount\n2026-01-15,X,-1.00\n",
+                "rows": [
+                    {"date": "2026-01-15", "description": "X", "amount": "-1.00"}
+                ],
+            },
+        ).status_code
+        == 422
+    )
+
+
+def test_suggest_rows_returns_validated_proposals(client: TestClient, monkeypatch) -> None:
+    """The statements rows reach the gate and validate like the CSV path."""
+    _login(client)
+    _patch_gate(
+        monkeypatch,
+        [
+            {
+                "pattern": "some unrulled merchant",
+                "category": "Food & Dining",
+                "create_category": False,
+                "is_income": False,
+                "reason": "It is a merchant.",
+            }
+        ],
+    )
+    response = client.post(
+        "/api/imports/rules/suggest",
+        json={
+            "rows": [
+                {
+                    "date": "2026-01-15",
+                    "description": "SOME UNRULLED MERCHANT",
+                    "amount": "-9.99",
+                }
+            ],
+            "account": "checking",
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["error"] == ""
+    assert len(body["suggestions"]) == 1
+    suggestion = body["suggestions"][0]
+    assert suggestion["pattern"] == "some unrulled merchant"
+    assert suggestion["category"] == "Food & Dining"
+    assert suggestion["examples"] == ["SOME UNRULLED MERCHANT"]
+
+
+def test_suggest_rows_skips_the_row_category_override(client: TestClient, monkeypatch) -> None:
+    """A row with the user's per-row category choice is CLAIMED, not re-proposed.
+
+    The override rides as a bank-provided category (the same step that
+    outranks the merchant rules), so the row is no longer unruled — the
+    gate only sees the rows still without a decision.
+    """
+    _login(client)
+    _patch_gate(
+        monkeypatch,
+        [
+            {
+                "pattern": "another unruled shop",
+                "category": "Food & Dining",
+                "create_category": False,
+                "is_income": False,
+                "reason": "Real token.",
+            }
+        ],
+    )
+    response = client.post(
+        "/api/imports/rules/suggest",
+        json={
+            "rows": [
+                {
+                    "date": "2026-01-15",
+                    "description": "SOME UNRULLED MERCHANT",
+                    "amount": "-9.99",
+                    "category": "Food & Dining",
+                },
+                {
+                    "date": "2026-01-16",
+                    "description": "ANOTHER UNRULED SHOP",
+                    "amount": "-4.00",
+                },
+            ],
+            "account": "checking",
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    # Only the override-less row's family reached the gate.
+    assert len(body["suggestions"]) == 1
+    assert body["suggestions"][0]["examples"] == ["ANOTHER UNRULED SHOP"]
+
+
+def test_suggest_rows_empty_when_everything_is_ruleed(client: TestClient) -> None:
+    """Every row claimed (a seeded rule) → no gate call, empty answer."""
+    _login(client)
+    response = client.post(
+        "/api/imports/rules/suggest",
+        json={
+            "rows": [
+                {
+                    "date": "2026-01-15",
+                    "description": "PUBLIX #1777 CHAMBLEE GA",
+                    "amount": "-42.10",
+                }
+            ],
+            "account": "checking",
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["suggestions"] == []
+    assert body["error"] == ""

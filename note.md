@@ -322,6 +322,15 @@ cd frontend && npx tsc --noEmit && npx vitest run && npm run build
 - **Open data question:** the 1,444.49 "PAYMENT FROM CHK 5110" row is a one-sided sweep (outflow leg never imported) — shows Unassigned; the user hasn't said how to bind/pair it.
 - **Follow-ups:** S6 (investments/401k) still awaits the user's W-2 template + investment statements (D7/D12).
 
+### 12.7zh-next: statements-pipeline AI category suggestions (2026-12-23, pending push)
+
+- **Motivation (user):** extend the §12.7y-next AI-proposes-a-category-and-rule approval flow to the statements (PDF) pipeline — the CSV path already had it; the statements review grid had no suggestions card.
+- **Backend — the rows variant:** `AiCategorySuggestionRequest` gains `rows: List[StatementSuggestionRow]` (date/description/amount/category, null→"" coerced) and a `model_validator` enforcing exactly one of `csv_text`/`rows` (422 otherwise). `_unruled_families` refactored onto a shared `_unruled_families_for_rows` core — the SAME unruled test (rule / transfer pattern / bank label / alias) for both pipelines; the CSV path re-parses `csv_text` and feeds it, the statements path (`_statement_suggestion_rows`) feeds `BankStatementFields.rows`-shaped rows directly — so the per-row category override rides as a bank-provided category and a chosen row is never re-proposed. `propose_category_suggestion` dispatches on which source is present; the gate + `_validate_ai_suggestions` path is shared unchanged. +5 tests (auth, exactly-one-source 422s, validated proposals, override-skipped, everything-ruleed empty).
+- **Frontend — the reusable card:** `AiCategorySuggestionsCard.tsx` extracted from `CategoryMappingPanel` (owns its ask/accept state; fail-safe error string inline; rejection → destructive alert); the panel now mounts it when `onSuggest` exists — behavior unchanged (31 panel tests green). `DocumentImportItem` mounts it under the bank rows grid when `onSuggest` is provided. `ImportsInbox` wires `suggestStatementRules` (posts the preview's statement rows + `item.rowCategoryOverrides` as the row's category, `"—"` placeholder cells → "") and `acceptStatementSuggestion` (the pipeline-agnostic accept endpoint + toast + `categories.reload()` when a category was created). +4 card tests.
+- **Tests:** **507 backend green** (502 + 5); **581 frontend green** (577 + 4); tsc clean; build clean.
+- **Gotchas:** the test's fake-gate pattern must substring-match a family description exactly ("unruled" vs "unrulled" typo cost a debug cycle); `BankRow.amount` is a display string that can be `"—"` for an unparsable cell — the suggest relay maps placeholders back to `""` so the server skips the row; `CategorySuggestion` (ai/gate.py) is the LLM's raw proposal — `CategorySuggestion.pattern` lives on `AiCategorySuggestion` (schemas.py) for the wire.
+- **Open:** the 1,444.49 "PAYMENT FROM CHK 5110" one-sided sweep binding question (user hasn't answered); S6 still awaits the W-2 template + investment statements (D7/D12).
+
 ---
 
 ## 12.x — where the rest lives

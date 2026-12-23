@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { Bot, TriangleAlert } from "lucide-react";
+import { TriangleAlert } from "lucide-react";
 
+import { AiCategorySuggestionsCard } from "@/components/imports/AiCategorySuggestionsCard";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -72,12 +73,6 @@ export function CategoryMappingPanel({
   /** Typed create name per group keyed by the group key — lazily seeded with
    *  the bank label so the common one-click Create stays one click. */
   const [typedNames, setTypedNames] = useState<Record<string, string>>({});
-  /** §12.7y-next: the AI's validated proposals (null = not asked yet). */
-  const [suggestions, setSuggestions] = useState<AiCategorySuggestion[] | null>(
-    null,
-  );
-  /** The fail-safe error string from the last suggest call (null = clean). */
-  const [suggestError, setSuggestError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
@@ -86,27 +81,6 @@ export function CategoryMappingPanel({
     setActionError(null);
     try {
       await action();
-    } catch (err) {
-      setActionError(safeErrorMessage(err));
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  /** Ask the AI for the unruled-row proposals; the fail-safe error string
-   *  renders inline (an empty suggestion list is a valid answer, not an
-   *  error). A thrown rejection becomes the inline destructive alert. */
-  async function runSuggest() {
-    if (onSuggest === undefined) return;
-    setBusyAction("suggest");
-    setActionError(null);
-    setSuggestError(null);
-    try {
-      const result = await onSuggest();
-      setSuggestions(result.suggestions);
-      if (result.error !== "") {
-        setSuggestError(result.error);
-      }
     } catch (err) {
       setActionError(safeErrorMessage(err));
     } finally {
@@ -138,100 +112,11 @@ export function CategoryMappingPanel({
       )}
 
       {onSuggest !== undefined && (
-        <div className="space-y-3 rounded-lg border border-dashed p-3">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 text-sm font-medium">
-              <Bot className="size-4" />
-              AI category suggestions
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Rows no rule, alias or bank label claimed yet. Ask the AI to
-              propose a category + merchant rule for them — approve a
-              proposal to seed it, or dismiss the card and use the manual
-              create/map path below.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={busy || busyAction === "suggest"}
-              onClick={() => void runSuggest()}
-            >
-              {busyAction === "suggest" ? "Asking the AI…" : "Ask the AI"}
-            </Button>
-            {suggestError !== null && (
-              <span className="text-xs text-muted-foreground">
-                {suggestError}
-              </span>
-            )}
-          </div>
-          {suggestions !== null && suggestions.length === 0 && (
-            <p className="text-xs text-muted-foreground">
-              The AI found no unruled families worth proposing — use the
-              manual create/map decisions below.
-            </p>
-          )}
-          <div className="space-y-3">
-            {(suggestions ?? []).map((suggestion) => {
-              const key = `${suggestion.pattern} ${suggestion.category}`;
-              const createDisabled =
-                busy || busyAction === `accept:${key}`;
-              return (
-                <div
-                  key={key}
-                  className="space-y-2 rounded-md border bg-muted/30 p-2"
-                >
-                  <div className="space-y-0.5">
-                    <p className="text-sm font-medium">
-                      "{suggestion.pattern}" → {suggestion.category} ·{" "}
-                      {suggestion.is_income ? "income" : "payment"}
-                      {suggestion.create_category && " (new category)"}
-                    </p>
-                    {suggestion.examples.length > 0 && (
-                      <ul className="space-y-0.5 text-xs text-muted-foreground">
-                        {suggestion.examples.map((example) => (
-                          <li key={example} className="truncate">
-                            {example}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    {suggestion.reason !== "" && (
-                      <p className="text-xs italic text-muted-foreground">
-                        {suggestion.reason}
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={createDisabled}
-                      onClick={() =>
-                        void runAction(`accept:${key}`, () =>
-                          onAcceptSuggestion !== undefined
-                            ? onAcceptSuggestion(suggestion)
-                            : Promise.resolve(),
-                        )
-                      }
-                    >
-                      {busyAction === `accept:${key}` ? "Accepting…" : "Accept"}
-                    </Button>
-                    <span className="text-xs text-muted-foreground">
-                      Seeds a merchant rule for these rows
-                      {suggestion.create_category
-                        ? " and creates the category"
-                        : ""}
-                      .
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+        <AiCategorySuggestionsCard
+          onSuggest={onSuggest}
+          onAcceptSuggestion={onAcceptSuggestion}
+          busy={busy}
+        />
       )}
 
       {groups.length > 0 && (

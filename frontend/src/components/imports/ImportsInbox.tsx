@@ -32,6 +32,7 @@ import { api } from "@/lib/api";
 import { bankCommitAccountIds, defaultBankSelections } from "@/lib/accounts";
 import type { AccountDraft } from "@/components/forms/AccountCreateForm";
 import {
+  bankRows,
   commitFieldsFor,
   describeCommit,
   editableFieldsFor,
@@ -66,7 +67,10 @@ import { useAsyncData } from "@/lib/hooks";
 import type {
   AccountsResponse,
   AccountSpec,
+  AiCategorySuggestion,
+  AiCategorySuggestionResponse,
   Category,
+  CategorySuggestionAcceptResult,
   DocumentCommitResult,
   DocumentKind,
   DocumentPreview,
@@ -638,6 +642,69 @@ export function ImportsInbox() {
     }));
   }
 
+  /**
+   * §12.7zh-next: ask the AI for category + rule proposals for the bank
+   * statement's unruled rows. Sends the preview's statement rows + the
+   * user's per-row category choices (an override claims its row, exactly
+   * like a CSV's Category column); the backend's fail-safe error string
+   * rides back through for the card to show inline. The card owns the
+   * proposal list.
+   */
+  async function suggestStatementRules(
+    item: DocumentQueueItem,
+  ): Promise<{ suggestions: AiCategorySuggestion[]; error: string }> {
+    const preview = item.preview;
+    if (preview === null) return { suggestions: [], error: "" };
+    const statementAccount =
+      typeof preview.fields["account"] === "string"
+        ? preview.fields["account"]
+        : "";
+    const rows = bankRows(preview.fields).map((row) => {
+      const override = item.rowCategoryOverrides[`${row.date}|${row.description}`];
+      return {
+        // The parse helpers render a missing cell as "—"; the suggest
+        // request takes the raw value so an unparsable amount is simply
+        // skipped server-side (a row-less family is not a proposal).
+        date: row.date === "—" ? "" : row.date,
+        description: row.description === "—" ? "" : row.description,
+        amount: row.amount === "—" ? "" : row.amount,
+        category: override ?? "",
+      };
+    });
+    return api.post<AiCategorySuggestionResponse>("/api/imports/rules/suggest", {
+      rows,
+      account: statementAccount,
+    });
+  }
+
+  /**
+   * §12.7zh-next: seed one accepted proposal (the pipeline-agnostic accept
+   * endpoint creates the category when new, seeds the rule and re-runs the
+   * engine). The hub refetches the category list when the accept created
+   * one so it shows up in every override Select immediately.
+   */
+  async function acceptStatementSuggestion(
+    suggestion: AiCategorySuggestion,
+  ): Promise<void> {
+    const result = await api.post<CategorySuggestionAcceptResult>(
+      "/api/imports/rules/suggestions/accept",
+      {
+        patterns: [suggestion.pattern],
+        category: suggestion.category,
+        create_category: suggestion.create_category,
+        is_income: suggestion.is_income,
+      },
+    );
+    const seeded =
+      result.rule !== null ? `"${result.rule.pattern}"` : "(already seeded)";
+    toast.success(
+      `Rule seeded: ${seeded} → ${result.category} · ${result.rerun_updated} row(s) re-categorized`,
+    );
+    if (result.category_created) {
+      categories.reload();
+    }
+  }
+
   function handleToggleTin(key: string): void {
     patchDocumentItem(key, (item) => ({ ...item, tinRevealed: !item.tinRevealed }));
   }
@@ -1134,6 +1201,16 @@ export function ImportsInbox() {
                 }
                 onRowCategoryOverride={(rowKey, category) =>
                   handleRowCategoryOverride(item.key, rowKey, category)
+                }
+                onSuggest={
+                  documentItem.kind === "bank_statement"
+                    ? () => suggestStatementRules(documentItem)
+                    : undefined
+                }
+                onAcceptSuggestion={
+                  documentItem.kind === "bank_statement"
+                    ? (suggestion) => acceptStatementSuggestion(suggestion)
+                    : undefined
                 }
                 createBusy={documentItem.status === "committing"}
                 onChangeKind={(kind) => handleChangeKind(item.key, kind)}
