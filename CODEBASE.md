@@ -69,7 +69,7 @@ deterministic side never calls it.
 | Router | Prefix | Notes |
 |---|---|---|
 | `accounts.py` | `/api/accounts` | CRUD + `/bind`, `/activity/{id}`, `/transfers`, `/reconciliation`, `/forecast` |
-| `documents.py` | `/api/documents` | `/preview`, `/commit`, `/tax-documents`, `/mortgage-statements`, `/mortgage-statements/{id}/schedule-suggestion`, `/payments/mortgage-planner`, DELETE |
+| `documents.py` | `/api/documents` | `/preview`, `/commit`, `/tax-documents`, `/mortgage-statements`, `DELETE /mortgage-statements/{id}` (§12.7zg — the statements table was insert-only), `/mortgage-statements/{id}/schedule-suggestion`, `/payments/mortgage-planner`, DELETE (audit rows only) |
 | `imports.py` | CSV `/preview`, `/commit`, batch history, merchant rules + `/rules/rerun` (re-apply engine) + `/batches/purge` (drop reverted ghosts) |
 | `incomes.py`, `sections.py`, `tracker.py`, `scenarios.py`, `dashboard.py` | various | Incomes waterfall/sources/allocations, section targets, recurring entries & tracker, scenarios, dashboard |
 
@@ -136,9 +136,9 @@ deterministic side never calls it.
 
 | Suite | Command | Baseline |
 |---|---|---|
-| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **488 green** (§12.7ze ending balance + §12.7zf kind suggestion + §12.7zc alert ack + §12.7zd Withdrawals, on top of §12.7y/§12.7z/§12.7za/§12.7yb) |
+| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **492 green** (§12.7zg mortgage-statement delete on top of §12.7ze–zf + zc + zd + §12.7y/§12.7z/§12.7za/§12.7yb) |
 | Backend (venv alt) | `PY=…/ma-venv/bin/python; $PY -m pytest` | same |
-| Frontend | `cd frontend && npm run test` (vitest) | **549 green** |
+| Frontend | `cd frontend && npm run test` (vitest) | **554 green** |
 | Frontend build/typecheck | `cd frontend && npm run build` + `npx tsc --noEmit` | must pass |
 | Golden fixtures | `tests/test_golden_fixtures.py` — pins the full prod-shaped statement commits incl. `account_ids` alignment/dup/short-list degradation |
 
@@ -159,6 +159,7 @@ co-located `*.test.ts(x)` next to sources.
 - **Prod API credentials** (for curl/session calls): username `Michaelhaile83@gmail.com` (case-insensitive), temporary password `h6aX6EPcGMZyDnk` (user-created 2026-12-21; the user will swap to a personal password later via the UI change-password card). Login: `POST /api/auth/login` with `{"username": "...", "password": "..."}` → session cookie.
 - **Prod smoke test:** `scripts/prod_smoke.py` (stdlib urllib; login → openapi check → live-gate suggest → commit catchall row → accept → idempotent re-accept → full cleanup to 0 batches). Run it as `cat scripts/prod_smoke.py | ssh meeks@100.70.66.15 'wsl -d Ubuntu -- bash -lc "cat > /tmp/prod_smoke.py && python3 /tmp/prod_smoke.py"'` — the heredoc/scp detour is dead; stdin is the only reliable transfer (scp lands on the host, not inside WSL). Its CSV carries NO Category column on purpose: a labelled row is claimed at the chain's "bank" step, so the unruled-family pre-filter only sees label-less exports (the real UX shape).
 - **Prod walkthrough script:** `scripts/prod_walkthrough.py` (§12.7 verification: clean slate → live-omlx preview of eStmt_2026-01-06.pdf → account create with the suggested kind → commit → Zelle split → balance/alerts/reports). The statement PDF lives in the user's Downloads; pipe it to the WSL box first (`cat "…/eStmt_2026-01-06.pdf" | ssh … 'cat > ~/data/eStmt_2026-01-06.pdf'`).
+- **Prod reset script ("clean the app"):** `scripts/prod_reset.py` — one idempotent run clears mortgage statements / recurring entries / import batches (revert + purge) / document audit rows / accounts (`--keep-cash` keeps the accounts + balances), then prints the final state. **When the user asks for a clean app, run THIS** — don't re-derive the cleanup. Pipe it: `cat scripts/prod_reset.py | ssh meeks@100.70.66.15 'wsl -d Ubuntu -- bash -lc "cat > /tmp/reset.py && python3 /tmp/reset.py"'`.
 - Prod DB notes (2026-12-21): **wiped for a fresh import** — 0 transactions / 0 batches / 0 doc imports / 0 accounts (38 financial_categories + kv_state aliases kept). Previously 455 unbound transactions. Reports gated on accounts > 0 look empty until the fresh import creates them.
 - LLM: omlx on m4-max (Tailscale `100.92.57.68:11434`, model `Qwen4-35B-A3B-Uncensored-oQ4e-mtp`, key via `LLM_API_KEY`). Ollama fallbacks are legacy.
 
