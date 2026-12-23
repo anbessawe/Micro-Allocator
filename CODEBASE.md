@@ -77,13 +77,13 @@ deterministic side never calls it.
 
 | Service | Responsibility | Key symbols |
 |---|---|---|
-| `documents.py` | Document pipeline (PDF/text → LLM extract → validate → commit) | `preview_document`, `commit_document`, `_commit_bank`, `_bank_account_groups` (first-appearance label order), `_resolve_group_account_ids` (account_ids 1:1 alignment), `_match_account_labels` (D11 number matching), `_account_spec_from_label` + `_auto_create_account` (silent auto-create: digits-first → institution+number → label-as-institution; never fails the commit), `suggest_account_label`, `mortgage_schedule_suggestion`, `mortgage_payoff_plan`, `_bank_bridge_csv` (statement rows → imports CSV; optional Category column carries per-row overrides) |
-| `imports.py` | CSV preview/commit/dedupe/merchant rules | `preview_import`, `commit_import`, `_plan_transfer_pairs`, `pair_legs` (cross-group transfer pairing, sign-based), `import_hash`, `list_import_batches`, `unbound_counts_by_batch` (bind-batch card feed), `rerun_rule_engine` (§12.7z: re-apply rules to existing rows; catchall/orphan guard), `purge_reverted_batches` (§12.7za: drop reverted ghost rows) |
+| `documents.py` | Document pipeline (PDF/text → LLM extract → validate → commit) | `preview_document`, `commit_document`, `_commit_bank` (+ `_parse_ending_balance`/`_ending_as_of_date` — §12.7ze: the extracted ending balance wins when rows carry no running_balance), `_bank_account_groups` (first-appearance label order), `_resolve_group_account_ids` (account_ids 1:1 alignment), `_match_account_labels` (D11 number matching), `_suggest_account_kinds` + `_classify_account_type` + `_ACCOUNT_PRODUCT_KINDS` (§12.7zf: per-label kind suggestion from the statement's product words / label keywords), `_account_spec_from_label` + `_auto_create_account` (silent auto-create: digits-first → institution+number → label-as-institution; never fails the commit), `suggest_account_label`, `mortgage_schedule_suggestion`, `mortgage_payoff_plan`, `_bank_bridge_csv` (statement rows → imports CSV; optional Category column carries per-row overrides) |
+| `imports.py` | CSV preview/commit/dedupe/merchant rules | `preview_import`, `commit_import`, `_plan_transfer_pairs`, `pair_legs` (cross-group transfer pairing, sign-based), `import_hash`, `list_import_batches`, `unbound_counts_by_batch` (bind-batch card feed), `rerun_rule_engine` (§12.7z: re-apply rules to existing rows; catchall/orphan guard), `purge_reverted_batches` (§12.7za: drop reverted ghost rows), `WITHDRAWAL_PATTERNS` (§12.7zd: the built-in atm/withdrwl fallback — checked before `TRANSFER_PATTERNS`) |
 | `accounts.py` | Account CRUD + binding | `create_account` (409 on normalized dup), `normalize_account_number` (digits-only, D11), `find_account`, `bind_transactions`, `account_activity`, `transfers_ledger`, `delete_account` (unbinds, keeps Transfer rows) |
 | `banking.py` | Balance forecasts (S5) + debt summary (D6/D13, slice C) | `banking_balance_forecast`, `debt_summary` (paid-to-date reconstruction: observed balance-delta primary, payment-decomposition fallback, planner fail-safe) |
 | `reconciliation.py` | Deposits/transfers/loans reconciliation (S3) | `reconciliation_report` |
 | `incomes.py` | Sources, allocations, waterfall (S4) | |
-| `ledger.py`, `tax.py`, `tracker.py`, `sections.py`, `scenarios.py`, `alerts.py` | Ledger/tax/recurring/sections/scenarios/alerts | |
+| `ledger.py`, `tax.py`, `tracker.py`, `sections.py`, `scenarios.py`, `alerts.py` | Ledger/tax/recurring/sections/scenarios/alerts | `alerts.py`: `_collect_alert_items` (unfiltered feed), `acknowledge_alerts` (§12.7zc: kv_state `alerts_acknowledged` key→due-date; idempotent; the feed suppresses while the due-date matches) |
 | `invest_advisor.py` | Investable-cash advisor (slice B, §12.7n) | `invest_advice` (projected month-end cash − emergency-reserve floor + omlx-gated AI verdict), `invest` (one-click bank→brokerage transfer pair + ledger deposit), `_scheduled_net` (recurring-occurrence net flow for the projection month) |
 
 ### 3.4 Schema anchors (`api/schemas.py`)
@@ -92,9 +92,10 @@ deterministic side never calls it.
 |---|---|---|
 | `AccountCreate` / `AccountUpdate` / `AccountResponse` | 2240/2265/2311 | accounts backbone; `ACCOUNT_KINDS` at 2229 |
 | `AccountMatch` / `AccountBindRequest` / `AccountBindResult` | 2336/2349/2358 | import-path account resolution + bind |
-| `DocumentPreview` (`.account_labels`, `.account_matches`) | 2020 | bank-statement binding preview |
+| `DocumentPreview` (`.account_labels`, `.account_matches`, `.suggested_kinds`) | 2020 | bank-statement binding preview + §12.7zf per-label kind suggestion |
 | `ImportPreviewResponse` (`.account_match`) | 470+ | CSV-path account suggestion (D11 digits-first, institution/label, then `_KIND_LABELS` type-style); `None` = missing-account flow |
 | `DocumentCommitRequest` (`.account_ids`) / `DocumentCommitResult` (`.bound_accounts`) | 2044/2081 | commit contract: ids align with `_bank_account_groups` order; `bound_accounts` feeds the confirmation panel |
+| `AlertAckRequest` / `AlertAckResponse` | 2186/2205 | §12.7zc alert acknowledge (`keys[]` → `{acknowledged}`) |
 | `MortgageSuggestionResponse` | 2142 | shape == `RecurringEntryCreate`; POST straight to `/api/tracker/recurring` |
 | `RecurringEntryCreate` | 625 | schedule create payload |
 | `IncomeWaterfallResponse` etc. (S4) | 2503+ | incomes rehaul |
@@ -117,8 +118,8 @@ deterministic side never calls it.
 | `lib/format.ts` | `safeErrorMessage`, `formatDateTime`, money formatters |
 | `lib/` (others) | `banking.ts`, `budget.ts`, `cashflow.ts`, `incomes.ts`, `mortgage.ts`, `recurring.ts`, `scenarios.ts`, `tax.ts`, `alerts.ts`, `baselines.ts`, `deflate.ts` — each with a co-located `.test.ts` |
 | `components/ui/` | shadcn-style primitives (Button, Card, Select, Alert, Input, Label, Badge…). **No Dialog/Modal primitive exists** — popups are inline panels or sonner toasts |
-| `components/imports/` | `ImportsInbox.tsx` (queue owner, ~1030 lines) + `DocumentImportItem.tsx` (incl. `CommitConfirmation` panel + the bank rows grid's per-row Category override Select, §12.7v), `CsvImportItem.tsx` (+ tests) — the CSV item pre-selects `preview.account_match` and shows the missing-account create/select flow |
-| `components/banking/`, `mortgage/`, `incomes/`, `recurring/`, `section/`, `scenarios/`, `alerts/`, `charts/`, `grid/`, `forms/`, `layout/`, `common/` | Per-section cards; `MortgageSummaryCard.tsx` shows the schedule-seed POST pattern (74–92); `banking/BindBatchesCard.tsx` (bind-batch card, `BankingSettingsTab`); `banking/AccountEditDialog.tsx` (submits the FULL account identity — kind/asset/rate/lender/loan/notes; §12.7v); `common/PeriodPicker.tsx` (`PeriodRange`, `thisMonthRange`, `rangeQuery` — the report-tabs period control) |
+| `components/imports/` | `ImportsInbox.tsx` (queue owner, ~1030 lines) + `DocumentImportItem.tsx` (incl. `CommitConfirmation` panel + the bank rows grid's per-row Category override Select, §12.7v; `parsedSeedFor` §12.7zf pre-fills the create form from `suggested_kinds`), `CsvImportItem.tsx` (+ tests) — the CSV item pre-selects `preview.account_match` and shows the missing-account create/select flow |
+| `components/banking/`, `mortgage/`, `incomes/`, `recurring/`, `section/`, `scenarios/`, `alerts/`, `charts/`, `grid/`, `forms/`, `layout/`, `common/` | Per-section cards; `MortgageSummaryCard.tsx` shows the schedule-seed POST pattern (74–92); `banking/BindBatchesCard.tsx` (bind-batch card, `BankingSettingsTab`); `banking/AccountEditDialog.tsx` (submits the FULL account identity — kind/asset/rate/lender/loan/notes; §12.7v); `common/PeriodPicker.tsx` (`PeriodRange`, `thisMonthRange`, `rangeQuery` — the report-tabs period control); `alerts/AlertsFeedCard.tsx` (§12.7zc: per-alert Acknowledge + Acknowledge all buttons → `POST /api/alerts/acknowledge`; helpers in `lib/alerts.ts`) |
 | `pages/` | `BankingPage.tsx`, `ImportsPage.tsx`, `IncomesPage.tsx` + per-page tab dirs |
 
 ### 4.2 The import flow (most-edited path — know this cold)
@@ -135,9 +136,9 @@ deterministic side never calls it.
 
 | Suite | Command | Baseline |
 |---|---|---|
-| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **471 green** (§12.7y 93 seeded rules + §12.7z re-run engine + §12.7za history purge + §12.7yb AI category suggestions) |
+| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **488 green** (§12.7ze ending balance + §12.7zf kind suggestion + §12.7zc alert ack + §12.7zd Withdrawals, on top of §12.7y/§12.7z/§12.7za/§12.7yb) |
 | Backend (venv alt) | `PY=…/ma-venv/bin/python; $PY -m pytest` | same |
-| Frontend | `cd frontend && npm run test` (vitest) | **544 green** |
+| Frontend | `cd frontend && npm run test` (vitest) | **549 green** |
 | Frontend build/typecheck | `cd frontend && npm run build` + `npx tsc --noEmit` | must pass |
 | Golden fixtures | `tests/test_golden_fixtures.py` — pins the full prod-shaped statement commits incl. `account_ids` alignment/dup/short-list degradation |
 
@@ -157,6 +158,7 @@ co-located `*.test.ts(x)` next to sources.
 - URL: https://money.cascadeplanner.com · DB via `docker-compose.prod.yml exec -T postgres psql`.
 - **Prod API credentials** (for curl/session calls): username `Michaelhaile83@gmail.com` (case-insensitive), temporary password `h6aX6EPcGMZyDnk` (user-created 2026-12-21; the user will swap to a personal password later via the UI change-password card). Login: `POST /api/auth/login` with `{"username": "...", "password": "..."}` → session cookie.
 - **Prod smoke test:** `scripts/prod_smoke.py` (stdlib urllib; login → openapi check → live-gate suggest → commit catchall row → accept → idempotent re-accept → full cleanup to 0 batches). Run it as `cat scripts/prod_smoke.py | ssh meeks@100.70.66.15 'wsl -d Ubuntu -- bash -lc "cat > /tmp/prod_smoke.py && python3 /tmp/prod_smoke.py"'` — the heredoc/scp detour is dead; stdin is the only reliable transfer (scp lands on the host, not inside WSL). Its CSV carries NO Category column on purpose: a labelled row is claimed at the chain's "bank" step, so the unruled-family pre-filter only sees label-less exports (the real UX shape).
+- **Prod walkthrough script:** `scripts/prod_walkthrough.py` (§12.7 verification: clean slate → live-omlx preview of eStmt_2026-01-06.pdf → account create with the suggested kind → commit → Zelle split → balance/alerts/reports). The statement PDF lives in the user's Downloads; pipe it to the WSL box first (`cat "…/eStmt_2026-01-06.pdf" | ssh … 'cat > ~/data/eStmt_2026-01-06.pdf'`).
 - Prod DB notes (2026-12-21): **wiped for a fresh import** — 0 transactions / 0 batches / 0 doc imports / 0 accounts (38 financial_categories + kv_state aliases kept). Previously 455 unbound transactions. Reports gated on accounts > 0 look empty until the fresh import creates them.
 - LLM: omlx on m4-max (Tailscale `100.92.57.68:11434`, model `Qwen4-35B-A3B-Uncensored-oQ4e-mtp`, key via `LLM_API_KEY`). Ollama fallbacks are legacy.
 
@@ -172,15 +174,15 @@ co-located `*.test.ts(x)` next to sources.
 - **`LLM_HOST` guard is warn-only.** Unset counts as local; `100.` (Tailscale CGNAT) is on the local list, so prod's omlx endpoint (`100.92.57.68:11434`) passes silently. omlx requires a non-empty `Bearer` key.
 - **Alembic parity.** `tests/test_migrations.py` asserts head == `0015_account_display_name`; every new migration updates that assertion. Use `op.batch_alter_table` when altering existing tables/constraints (SQLite-safe); keep `server_default` on added not-null columns (SQLite can't drop a default).
 - **`InvestmentsSettings.splits` must include all four buckets** (`core`, `radar`, `shield`, `income`) summing to 1 — a GET→PUT round trip used to 422 when `income` was dropped.
-- **Testing-library quirks.** jsdom `File` lacks `.text()`/`webkitRelativePath` (define in helpers); Radix Select needs `fireEvent.click(trigger)` then `click(itemText)`; AG Grid rows render async (`findByText`; cell renderers need `waitFor` with a 4s timeout — the layout pass is the slow part); jsdom lacks `ResizeObserver` (shared stub in `src/test/setup.ts`) and `scrollIntoView` (per-file `Element.prototype` stub); Radix Switch is `role="switch"` — a `<Label htmlFor>` does not reach it, query by role; StrictMode inflates `api.get` counts (assert `>=`); `mockReset()` in `beforeEach` wipes factory impls; `getByText` is exact-normalized — use function matchers for split/long text.
+- **Testing-library quirks.** jsdom `File` lacks `.text()`/`webkitRelativePath` (define in helpers); Radix Select needs `fireEvent.click(trigger)` then `click(itemText)`; AG Grid rows render async (`findByText`; cell renderers need `waitFor` with a 4s timeout — the layout pass is the slow part); jsdom lacks `ResizeObserver` (shared stub in `src/test/setup.ts`) and `scrollIntoView` (per-file `Element.prototype` stub); Radix Switch is `role="switch"` — a `<Label htmlFor>` does not reach it, query by role; StrictMode inflates `api.get` counts (assert `>=`); `mockReset()` in `beforeEach` wipes factory impls; `getByText` is exact-normalized — use function matchers for split/long text; **two renders in one test share the screen** — `cleanup()` between renders when asserting per-render button clicks.
 
 ---
 
 ## 8. Current state / open threads (as of this commit)
 
-- **Shipped:** S1–S5 + pair_legs fix + mortgage-sniff + docs + import auto-create slice (`fa93f6f`) + password slice (`87400af`) + runner fix (`4622070`) + bind-batch card (`fb24c25`) + PeriodPicker (`278a5bb`) + **account-suggestion slice** (PDF digitless-label upgrade + CSV `account_match` pre-selection/missing-account flow — unpushed; note.md §12.7b). CI green (349 backend / 436 frontend). Prod runs `278a5bb` with a **wiped DB** (fresh import pending — the user drives the inbox UI; Banking settings first).
+- **Shipped:** the BOA eStmt support slice (`278d7e5` §12.7ze–zf + zc + zd: ending balance, kind suggestion, alert ack, Withdrawals category) on top of the §12.7y/§12.7z/§12.7za/§12.7yb slices. Prod ran the eStmt_2026-01-06.pdf walkthrough end-to-end (preview → account create with the suggested kind → commit → Zelle split → reports); the atm/withdrwl rules re-pointed to Withdrawals on deploy. CI green (488 backend / 549 frontend). Prod runs `278d7e5`.
 - **Queued (user's order):** 1. mortgage schedule-seed offer at commit; 2. incomes/forecast latest-tx anchoring fix; 3. router `ValueError→400` boilerplate collapse (58 blocks across 8 routers).
-- **Blocked on user:** S6 (W-2 template + investment statements, D7/D12); the re-import walkthrough (reports correlation analysis) waits on the user's inbox re-import.
+- **Blocked on user:** S6 (W-2 template + investment statements, D7/D12); the statements-pipeline AI suggestions (the §12.7yb follow-up) wait on the user's W-2 template + investment statements.
 
 ---
 
