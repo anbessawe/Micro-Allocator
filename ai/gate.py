@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, Literal, Optional
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 #: Env var providing the OpenAI-compatible base URL, e.g.
 #: ``http://100.92.57.68:11434``. The gate is disabled (fail-safe VETO) when
@@ -24,6 +24,9 @@ HOST_ENV_VAR = "LLM_HOST"
 
 #: Env var for the bearer token sent to the endpoint, when required.
 API_KEY_ENV_VAR = "LLM_API_KEY"
+
+#: Default model name served by the omlx endpoint.
+DEFAULT_MODEL = "Qwen4-35B-A3B-Uncensored-oQ4e-mtp"
 
 
 class GateVerdict(BaseModel):
@@ -87,7 +90,7 @@ def _post_chat(payload: Dict[str, Any], timeout: float) -> Any:
 def ask_risk_gate(
     context_type: str,
     summary: str,
-    model: str = "Qwen4-35B-A3B-Uncensored-oQ4e-mtp",
+    model: str = DEFAULT_MODEL,
     timeout: float = 60.0,
 ) -> GateVerdict:
     """
@@ -150,7 +153,7 @@ def ask_risk_gate(
 
 def ask_invest_gate(
     summary: str,
-    model: str = "Qwen4-35B-A3B-Uncensored-oQ4e-mtp",
+    model: str = DEFAULT_MODEL,
     timeout: float = 60.0,
 ) -> GateVerdict:
     """
@@ -220,4 +223,131 @@ def ask_invest_gate(
         return GateVerdict(
             decision="VETO",
             reason=f"Fail-safe: {type(exc).__name__} - {str(exc)}",
+        )
+
+
+class CategorySuggestion(BaseModel):
+    """One AI-proposed category + merchant-rule pairing (§12.7y-next).
+
+    The LLM's proposal for a family of unruled merchant descriptions: the
+    rule ``pattern`` (a case-insensitive substring the descriptions share),
+    the ``category`` it should land in (an existing category name, or a NEW
+    name when ``create_category`` is true), the row sign it expects
+    (``is_income``), and the ``reason`` it would give the user. The service
+    validates the pattern against the descriptions and the category against
+    the seeded/created set before offering it; a bad proposal is dropped,
+    never surfaced.
+    """
+
+    pattern: str = Field(min_length=1, max_length=120)
+    category: str = Field(min_length=1, max_length=80)
+    #: True when the category does not exist yet and should be created.
+    create_category: bool = False
+    is_income: bool = False
+    reason: str = ""
+
+
+class CategorySuggestionResult(BaseModel):
+    """The fail-safe outcome of one category-gate call (§12.7y-next).
+
+    Exactly one of ``suggestions`` / ``error`` is populated: either the
+    validated proposals (possibly empty when the LLM returned a valid JSON
+    list with no usable items) or the fail-safe error string. A missing LLM
+    NEVER invents a suggestion — the caller degrades to the manual path.
+    """
+
+    suggestions: list[CategorySuggestion] = Field(default_factory=list)
+    error: Optional[str] = None
+
+    @property
+    def ok(self) -> bool:
+        """True when the call produced a (validated, possibly empty) list."""
+        return self.error is None
+
+
+def ask_category_gate(
+    summary: str,
+    model: str = DEFAULT_MODEL,
+    timeout: float = 60.0,
+) -> CategorySuggestionResult:
+    """
+    Propose category + merchant-rule pairings for unruled descriptions.
+
+    Slice §12.7y-next. The deterministic side collects the preview's
+    UNRULED description families (rows no merchant rule and no bank label
+    already claimed); this gate turns each family into a proposed rule
+    pattern + category the user can approve or dismiss. Like
+    :func:`ask_risk_gate` every failure mode (no host, timeout, connection
+    error, malformed JSON, schema mismatch) returns the fail-safe error —
+    so a missing LLM never invents a rule; the caller degrades to the
+    manual create/map path.
+
+    Args:
+        summary: Structured listing of the unruled families (descriptions,
+            the sign of each row, the existing category names the model may
+            pick from) and the rule-chain context.
+        model: Model name served by the endpoint.
+        timeout: HTTP timeout in seconds.
+
+    Returns:
+        :class:`CategorySuggestionResult` — the validated proposals or the
+        fail-safe error string.
+    """
+    try:
+        system_prompt = """
+        You are an AI bookkeeping assistant proposing merchant-rule
+        categorizations for a personal-finance ledger. You are given families
+        of transaction descriptions that NO existing merchant rule, alias or
+        bank label has claimed yet, plus the list of category names the
+        ledger already has.
+
+        For each family of related descriptions, propose:
+        - pattern: a short case-insensitive substring shared by the family's
+          descriptions (the merchant token — e.g. "publix", "comcast"). It
+          will be stored as a merchant rule and matched as a substring.
+        - category: the category these rows belong in. Prefer an EXISTING
+          category from the list when one fits; propose a new one only when
+          nothing fits (then set create_category true).
+        - create_category: true when the category does not exist yet.
+        - is_income: true when the rows are deposits (money in), false when
+          they are payments/spend (money out).
+        - reason: one short sentence explaining the pairing.
+
+        Guidelines:
+        - Propose at most one suggestion per family; skip families that are
+          genuinely ambiguous (a mix of unrelated merchants).
+        - Patterns must be substrings of the family's descriptions — never
+          invent a token the descriptions do not contain.
+        - Never propose a category outside the existing list unless you set
+          create_category.
+
+        Respond with a JSON array of objects, each with:
+        - pattern, category, create_category, is_income, reason
+        """
+
+        payload = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": summary},
+            ],
+            "temperature": 0.0,
+            "num_ctx": 8192,
+            "format": CategorySuggestionResult.model_json_schema(),
+        }
+
+        response = _post_chat(payload, timeout)
+        content = _extract_content(response)
+
+        # Validate against the exact schema; never trust unparsed model output.
+        try:
+            return CategorySuggestionResult.model_validate_json(_strip_fences(content))
+        except ValidationError:
+            return CategorySuggestionResult.model_validate(
+                json.loads(_strip_fences(content))
+            )
+
+    except Exception as exc:
+        return CategorySuggestionResult(
+            error=f"Fail-safe: {type(exc).__name__} - {str(exc)}"
         )

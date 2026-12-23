@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
 from pydantic import (
     BaseModel,
@@ -817,6 +817,122 @@ class RerunRuleEngineResult(BaseModel):
     rules_evaluated: int = 0
     #: Human-readable summary for the UI.
     message: str = ""
+
+
+# ---------------------------------------------------------------------------
+# §12.7y-next: the AI-proposes-a-category-and-rule approval flow
+# ---------------------------------------------------------------------------
+
+
+class AiCategorySuggestion(BaseModel):
+    """One validated AI proposal: a rule pattern → a category (§12.7y-next).
+
+    The service validates every field before surfacing it: ``pattern`` must
+    be a substring of at least one unruled description in the family it was
+    proposed for (the model never invents a token); ``category`` must exist
+    OR ``create_category`` must be true (a brand-new category the accept
+    path creates). ``is_income`` is derived from the family's row sign, so
+    the UI can pre-fill the create/map decision.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The rule pattern to seed (normalized lowercase, substring match).
+    pattern: str = Field(min_length=1, max_length=120)
+    #: The target category name (existing, or new when create_category).
+    category: str = Field(min_length=1, max_length=80)
+    #: True when the category does not exist yet — the accept path creates it.
+    create_category: bool = False
+    #: The family's sign: true = deposits (money in), false = spend.
+    is_income: bool = False
+    #: The descriptions the proposal was built from (the UI shows them as
+    #: examples the user approves against).
+    examples: List[str] = Field(default_factory=list)
+    #: One short sentence the AI gives for the pairing.
+    reason: str = ""
+
+    @field_validator("pattern", "category", "reason")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+
+class AiCategorySuggestionRequest(BaseModel):
+    """POST /api/imports/rules/suggest — the propose request (§12.7y-next).
+
+    Carries the preview's unruled rows (the family sources) so the gate has
+    the deterministic context the model needs; the service re-derives the
+    families itself (the payload is advisory, the DB is authoritative).
+    ``account``/``csv_text``/``mapping`` mirror the preview request so the
+    same file can be re-parsed; the rows drive the proposal.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The CSV text whose rows are being reviewed (re-parsed server-side).
+    csv_text: str = Field(min_length=1, max_length=MAX_IMPORT_CSV_CHARS)
+    #: The account label the rows belong to (fingerprint context only).
+    account: str = Field(default="", max_length=80)
+    #: Optional explicit column mapping (same shape as the preview's).
+    mapping: Optional[ImportMapping] = None
+
+    @field_validator("account")
+    @classmethod
+    def _strip_account(cls, value: str) -> str:
+        return value.strip()
+
+
+class AiCategorySuggestionResponse(BaseModel):
+    """POST /api/imports/rules/suggest — the validated proposals."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The proposals the AI returned (validated; empty on a fail-safe error).
+    suggestions: List[AiCategorySuggestion]
+    #: The fail-safe error string when the LLM call failed (empty otherwise).
+    #: The UI degrades to the manual create/map path — never an exception.
+    error: str = ""
+
+
+class CategorySuggestionAcceptRequest(BaseModel):
+    """POST /api/imports/rules/suggestions/accept — the approve (§12.7y-next).
+
+    Seeds one proposal: creates the category when ``create_category`` is
+    true (ignoring a duplicate-name collision), then the merchant rule. The
+    rule target must exist by the time the rule is written (the category is
+    created first). Returns what was created so the UI can refresh.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    patterns: Sequence[str] = Field(min_length=1, max_length=20)
+    category: str = Field(min_length=1, max_length=80)
+    #: Create the category first when it does not exist yet.
+    create_category: bool = False
+    #: The family's sign (drives the created category's is_income flag).
+    is_income: bool = False
+
+    @field_validator("category")
+    @classmethod
+    def _strip_category(cls, value: str) -> str:
+        return value.strip()
+
+
+class CategorySuggestionAcceptResult(BaseModel):
+    """POST /api/imports/rules/suggestions/accept — what got seeded."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Whether a NEW category was created by this accept.
+    category_created: bool = False
+    #: The created/verified category name.
+    category: str
+    #: The seeded merchant rule (null when the pattern already existed —
+    #: the rule's absence is not an error: the category is the guarantee).
+    rule: Optional[MerchantRuleResponse] = None
+    #: Rows the rule engine re-categorized with the new rule (the
+    #: catchall/orphan guard contract — same as the full re-run).
+    rerun_updated: int = 0
 
 
 # ---------------------------------------------------------------------------

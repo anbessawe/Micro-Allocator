@@ -47,7 +47,15 @@ import {
 } from "@/lib/imports";
 import type { CsvQueueItem } from "@/lib/importQueue";
 import { queueStatusLabel } from "@/lib/importQueue";
-import type { Category, ImportAliasesResponse, ImportPreviewRow, Account } from "@/types";
+import type {
+  AiCategorySuggestion,
+  AiCategorySuggestionResponse,
+  Category,
+  CategorySuggestionAcceptResult,
+  ImportAliasesResponse,
+  ImportPreviewRow,
+  Account,
+} from "@/types";
 
 function makePreviewColumnDefs(
   overrides: Record<number, string>,
@@ -233,6 +241,51 @@ export function CsvImportItem({
       category,
     });
     toast.success(`"${bankCategory}" now maps to ${category}`);
+    onPreview();
+  }
+
+  /**
+   * §12.7y-next: ask the AI for the unruled-row proposals (the mapping
+   * panel's "Ask the AI" button). The panel owns the returned list (it
+   * renders + accepts them); this only relays the post. The backend's
+   * fail-safe error string rides through for the panel to show inline.
+   */
+  async function suggestRules(): Promise<{
+    suggestions: AiCategorySuggestion[];
+    error: string;
+  }> {
+    return api.post<AiCategorySuggestionResponse>("/api/imports/rules/suggest", {
+      csv_text: item.csvText,
+      account: item.account.trim(),
+    });
+  }
+
+  /**
+   * §12.7y-next: seed one accepted proposal — the accept endpoint creates
+   * the category (when new), seeds the rule and re-runs the engine — then
+   * re-preview so the seeded rows resolve at the new rule. The hub refetches
+   * the category list when the accept created one.
+   */
+  async function acceptSuggestion(suggestion: AiCategorySuggestion) {
+    const result = await api.post<CategorySuggestionAcceptResult>(
+      "/api/imports/rules/suggestions/accept",
+      {
+        patterns: [suggestion.pattern],
+        category: suggestion.category,
+        create_category: suggestion.create_category,
+        is_income: suggestion.is_income,
+      },
+    );
+    const seeded =
+      result.rule !== null ? `"${result.rule.pattern}"` : "(already seeded)";
+    toast.success(
+      `Rule seeded: ${seeded} → ${result.category} · ${result.rerun_updated} row(s) re-categorized`,
+    );
+    if (result.category_created) {
+      // The accept created a category — the hub refetches the category list
+      // so it shows up in every override/mapping Select immediately.
+      onCategoryCreated?.(result.category);
+    }
     onPreview();
   }
 
@@ -469,6 +522,8 @@ export function CsvImportItem({
           onOverride={onOverride}
           onCreateCategory={createCategory}
           onMapAlias={mapAlias}
+          onSuggest={() => suggestRules()}
+          onAcceptSuggestion={acceptSuggestion}
           busy={busy}
         />
 

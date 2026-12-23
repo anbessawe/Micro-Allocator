@@ -971,6 +971,46 @@ export interface RerunRuleEngineResult {
   message: string;
 }
 
+/**
+ * One AI-proposed category + merchant-rule pairing (§12.7y-next). The
+ * service validated the pattern against the unruled descriptions and the
+ * category against the seeded/created set before surfacing it.
+ */
+export interface AiCategorySuggestion {
+  /** The rule pattern to seed (lowercase substring). */
+  pattern: string;
+  /** The target category name (existing, or new when create_category). */
+  category: string;
+  /** True when the category does not exist yet — the accept creates it. */
+  create_category: boolean;
+  /** The family's sign: true = deposits (money in), false = spend. */
+  is_income: boolean;
+  /** The descriptions the proposal was built from (the UI shows them). */
+  examples: string[];
+  /** One short sentence the AI gives for the pairing. */
+  reason: string;
+}
+
+/** The result of POST /api/imports/rules/suggest (§12.7y-next). */
+export interface AiCategorySuggestionResponse {
+  /** The validated proposals (empty on a fail-safe error). */
+  suggestions: AiCategorySuggestion[];
+  /** The fail-safe error string when the LLM call failed (empty otherwise). */
+  error: string;
+}
+
+/** The result of POST /api/imports/rules/suggestions/accept (§12.7y-next). */
+export interface CategorySuggestionAcceptResult {
+  /** Whether a NEW category was created by this accept. */
+  category_created: boolean;
+  /** The created/verified category name. */
+  category: string;
+  /** The seeded merchant rule (null when the pattern already existed). */
+  rule: MerchantRule | null;
+  /** Rows the rule engine re-categorized with the new rule. */
+  rerun_updated: number;
+}
+
 /** One persisted bank-label → app-category mapping (kv_state-backed). */
 export interface BankCategoryAlias {
   key: string;

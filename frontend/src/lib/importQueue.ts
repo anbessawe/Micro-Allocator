@@ -124,6 +124,9 @@ export interface DocumentQueueItem extends QueueItemBase {
 export interface CsvQueueItem extends QueueItemBase {
   pipeline: "csv";
   account: string;
+  /** The CSV text as read from the queue's File — the AI-suggest endpoint
+   *  re-parses the same rows the preview did (§12.7y-next). */
+  csvText: string;
   /** S2: the accounts row the committed rows bind to (null = leave
    *  unbound; the Banking-settings backfill binds it later). */
   accountId: number | null;

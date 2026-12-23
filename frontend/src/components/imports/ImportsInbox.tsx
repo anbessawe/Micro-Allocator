@@ -274,6 +274,7 @@ export function ImportsInbox() {
           status: "queued" as const,
           pipeline: "csv",
           account: defaultCsvAccount(entry.path),
+          csvText: "",
           accountId: null,
           preview: null,
           overrides: {},
@@ -583,6 +584,7 @@ export function ImportsInbox() {
         ...entry,
         status: "review",
         preview: result,
+        csvText: payload.text ?? "",
         overrides: {},
         error: null,
       }));

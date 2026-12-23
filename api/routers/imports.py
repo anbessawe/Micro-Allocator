@@ -11,8 +11,12 @@ from api.auth import require_user
 from api.database import get_db
 from api.routers._errors import bad_request
 from api.schemas import (
+    AiCategorySuggestionRequest,
+    AiCategorySuggestionResponse,
     BankCategoryAlias,
     BankCategoryAliasCreate,
+    CategorySuggestionAcceptRequest,
+    CategorySuggestionAcceptResult,
     ImportAliasesResponse,
     ImportBatchPurgeResult,
     ImportBatchRevertResponse,
@@ -209,6 +213,47 @@ def rerun_rules(
     deleted).
     """
     return imports_service.rerun_rule_engine(db)
+
+
+@router.post("/rules/suggest", response_model=AiCategorySuggestionResponse)
+def suggest_category_rules(
+    payload: AiCategorySuggestionRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> AiCategorySuggestionResponse:
+    """Propose category + merchant-rule pairings for unruled rows (§12.7y-next).
+
+    The AI-proposes half of the approval flow: the preview's UNRULED
+    description families (no rule/alias/label/transfer claimed them) go to
+    the omlx category gate, which proposes a rule pattern + category per
+    family. Every proposal is validated against the descriptions and the
+    category set before surfacing; a gate failure returns an empty list
+    with the fail-safe error (the UI degrades to the manual path).
+    """
+    return imports_service.propose_category_suggestion(db, payload)
+
+
+@router.post(
+    "/rules/suggestions/accept",
+    response_model=CategorySuggestionAcceptResult,
+    status_code=status.HTTP_201_CREATED,
+)
+def accept_category_suggestion(
+    payload: CategorySuggestionAcceptRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> CategorySuggestionAcceptResult:
+    """Seed one approved proposal: the category (optional) + the rule (§12.7y-next).
+
+    The approve half: creates the category first when it is new (idempotent
+    on a duplicate name), then seeds the rule (a duplicate pattern is not
+    an error), then re-runs the engine with that rule only — rows sitting
+    in a catchall that the new rule claims are re-categorized.
+    """
+    try:
+        return imports_service.accept_category_suggestion(db, payload)
+    except ValueError as exc:
+        raise bad_request(exc) from exc
 
 
 @router.post("/rules/rerun/{rule_id}", response_model=RerunRuleEngineResult)

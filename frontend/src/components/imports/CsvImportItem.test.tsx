@@ -102,6 +102,7 @@ function csvItem(overrides: Partial<CsvQueueItem> = {}): CsvQueueItem {
     error: null,
     pipeline: "csv",
     account: "capital-one-2026",
+    csvText: "Date,Description,Amount\n2026-01-15,COFFEE SHOP,-4.50\n",
     accountId: null,
     preview: null,
     overrides: {},
@@ -560,6 +561,112 @@ describe("CsvImportItem — account match suggestion", () => {
     expect(screen.queryByLabelText("Institution")).toBeNull();
     expect(
       screen.getByRole("button", { name: "Create a new account" }),
+    ).toBeInTheDocument();
+  });
+});
+// ---------------------------------------------------------------------------
+// §12.7y-next: the AI suggestion wiring (suggest + accept POSTs)
+// ---------------------------------------------------------------------------
+
+describe("CsvImportItem — AI suggestions (§12.7y-next)", () => {
+  function renderItemWithPreview() {
+    return renderItem(
+      csvItem({
+        status: "review",
+        preview: preview([
+          row({
+            category_source: "fallback",
+            category: "Other Expenses",
+            bank_category: null,
+          }),
+        ]),
+      }),
+    );
+  }
+
+  function suggestionResponse(
+    suggestions: unknown[] = [],
+    error = "",
+  ): { suggestions: unknown[]; error: string } {
+    return { suggestions, error };
+  }
+
+  it("posts /rules/suggest with the CSV text when Ask the AI is clicked", async () => {
+    const post = vi.mocked(api.post);
+    post.mockResolvedValue(suggestionResponse() as never);
+    renderItemWithPreview();
+    fireEvent.click(screen.getByRole("button", { name: "Ask the AI" }));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        "/api/imports/rules/suggest",
+        expect.objectContaining({
+          csv_text: expect.stringContaining("2026-01-15"),
+          account: "capital-one-2026",
+        }),
+      ),
+    );
+  });
+
+  it("renders a returned proposal and accepts it via the accept endpoint", async () => {
+    const post = vi.mocked(api.post);
+    post.mockResolvedValue(
+      suggestionResponse([
+        {
+          pattern: "some unrulled merchant",
+          category: "Merchandise",
+          create_category: true,
+          is_income: false,
+          examples: ["SOME UNRULLED MERCHANT"],
+          reason: "It is a merchant.",
+        },
+      ]) as never,
+    );
+    const handlers = renderItemWithPreview();
+    fireEvent.click(screen.getByRole("button", { name: "Ask the AI" }));
+    const accept = await screen.findByRole("button", { name: "Accept" });
+    post.mockResolvedValue({
+      category_created: true,
+      category: "Merchandise",
+      rule: {
+        id: 1,
+        pattern: "some unrulled merchant",
+        category: "Merchandise",
+        priority: 0,
+        created_at: "2026-01-15T00:00:00Z",
+        updated_at: "2026-01-15T00:00:00Z",
+      },
+      rerun_updated: 1,
+    } as never);
+    fireEvent.click(accept);
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        "/api/imports/rules/suggestions/accept",
+        {
+          patterns: ["some unrulled merchant"],
+          category: "Merchandise",
+          create_category: true,
+          is_income: false,
+        },
+      ),
+    );
+    // The accept created a category + re-previews: the hub's category
+    // refetch and the item's re-preview both fire.
+    expect(handlers.onCategoryCreated).toHaveBeenCalledWith("Merchandise");
+    expect(handlers.onPreview).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the fail-safe error inline without throwing", async () => {
+    const post = vi.mocked(api.post);
+    post.mockResolvedValue(
+      suggestionResponse([], "Fail-safe: LLM_HOST is not configured") as never,
+    );
+    renderItemWithPreview();
+    fireEvent.click(screen.getByRole("button", { name: "Ask the AI" }));
+    expect(
+      await screen.findByText(/Fail-safe: LLM_HOST is not configured/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/no unruled families worth proposing/),
     ).toBeInTheDocument();
   });
 });

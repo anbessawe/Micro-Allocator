@@ -1619,3 +1619,368 @@ def test_rerun_rule_engine_single_rule_path(client: TestClient) -> None:
 def test_rerun_rule_engine_requires_auth(client: TestClient) -> None:
     assert client.post("/api/imports/rules/rerun").status_code == 401
     assert client.post("/api/imports/rules/rerun/1").status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# §12.7y-next: the AI-proposes-a-category-and-rule approval flow
+# ---------------------------------------------------------------------------
+
+
+def _fake_category_gate(items: list):
+    """A stand-in ``ask_category_gate`` returning the given suggestion items."""
+
+    def _fake(summary: str, model: str = "m", timeout: float = 60.0):
+        from ai.gate import CategorySuggestion, CategorySuggestionResult
+
+        return CategorySuggestionResult(
+            suggestions=[CategorySuggestion(**item) for item in items],
+            error=None,
+        )
+
+    return _fake
+
+
+def _patch_gate(monkeypatch, items: list) -> None:
+    from ai import gate as ai_gate
+
+    monkeypatch.setattr(ai_gate, "ask_category_gate", _fake_category_gate(items))
+
+
+def test_suggest_requires_auth(client: TestClient) -> None:
+    assert (
+        client.post(
+            "/api/imports/rules/suggest",
+            json={"csv_text": "Date,Description,Amount\n2026-01-01,X,-1.00\n"},
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/api/imports/rules/suggestions/accept",
+            json={"patterns": ["x"], "category": "X"},
+        ).status_code
+        == 401
+    )
+
+
+def test_suggest_empty_when_everything_is_ruleed(client: TestClient) -> None:
+    """No unruled rows → no gate call, no suggestions, no error."""
+    _login(client)
+    response = client.post(
+        "/api/imports/rules/suggest",
+        json={
+            "csv_text": (
+                "Date,Description,Amount\n"
+                "2026-01-15,PUBLIX #1777 CHAMBLEE GA,-42.10\n"
+            ),
+            "account": "checking",
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["suggestions"] == []
+    assert body["error"] == ""
+
+
+def test_suggest_fails_safe_without_llm(client: TestClient) -> None:
+    """No LLM host configured → the gate fail-safes: empty + the error."""
+    _login(client)
+    response = client.post(
+        "/api/imports/rules/suggest",
+        json={
+            "csv_text": (
+                "Date,Description,Amount\n"
+                "2026-01-15,SOME UNRULLED MERCHANT,-9.99\n"
+            ),
+            "account": "checking",
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["suggestions"] == []
+    assert "Fail-safe" in body["error"]
+
+
+def test_suggest_returns_validated_proposals(client: TestClient, monkeypatch) -> None:
+    """The gate proposes a rule; the service validates it against the rows."""
+    _login(client)
+    _patch_gate(
+        monkeypatch,
+        [
+            {
+                "pattern": "some unrulled merchant",
+                "category": "Food & Dining",
+                "create_category": False,
+                "is_income": False,
+                "reason": "It is a merchant.",
+            }
+        ],
+    )
+    response = client.post(
+        "/api/imports/rules/suggest",
+        json={
+            "csv_text": (
+                "Date,Description,Amount\n"
+                "2026-01-15,SOME UNRULLED MERCHANT,-9.99\n"
+            ),
+            "account": "checking",
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["error"] == ""
+    assert len(body["suggestions"]) == 1
+    suggestion = body["suggestions"][0]
+    assert suggestion["pattern"] == "some unrulled merchant"
+    assert suggestion["category"] == "Food & Dining"
+    assert suggestion["create_category"] is False
+    assert suggestion["is_income"] is False
+    assert suggestion["examples"] == ["SOME UNRULLED MERCHANT"]
+
+
+def test_suggest_drops_an_invented_pattern(client: TestClient, monkeypatch) -> None:
+    """A pattern no description contains is dropped — never surfaced."""
+    _login(client)
+    _patch_gate(
+        monkeypatch,
+        [
+            {
+                "pattern": "totally invented token",
+                "category": "Food & Dining",
+                "create_category": False,
+                "is_income": False,
+                "reason": "Hallucinated.",
+            },
+            {
+                "pattern": "some unrulled merchant",
+                "category": "Food & Dining",
+                "create_category": False,
+                "is_income": False,
+                "reason": "Real token.",
+            },
+        ],
+    )
+    response = client.post(
+        "/api/imports/rules/suggest",
+        json={
+            "csv_text": (
+                "Date,Description,Amount\n"
+                "2026-01-15,SOME UNRULLED MERCHANT,-9.99\n"
+            ),
+            "account": "checking",
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert len(body["suggestions"]) == 1
+    assert body["suggestions"][0]["pattern"] == "some unrulled merchant"
+
+
+def test_suggest_drops_a_wrong_sign_category(client: TestClient, monkeypatch) -> None:
+    """A payment rule aimed at an income category is dropped (the commit 400s it)."""
+    _login(client)
+    _patch_gate(
+        monkeypatch,
+        [
+            {
+                "pattern": "some unrulled merchant",
+                "category": "Salary",
+                "create_category": False,
+                "is_income": False,
+                "reason": "Wrong sign.",
+            }
+        ],
+    )
+    response = client.post(
+        "/api/imports/rules/suggest",
+        json={
+            "csv_text": (
+                "Date,Description,Amount\n"
+                "2026-01-15,SOME UNRULLED MERCHANT,-9.99\n"
+            ),
+            "account": "checking",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["suggestions"] == []
+
+
+def test_accept_seeds_the_category_and_rule(client: TestClient) -> None:
+    """Accept: creates the new category, seeds the rule, re-runs the engine."""
+    _login(client)
+    # A committed row sitting in the catchall the new rule will claim.
+    _commit_csv(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-01-15,SOME UNRULLED MERCHANT,-9.99,Other Expenses\n",
+        "jan.csv",
+    )
+    response = client.post(
+        "/api/imports/rules/suggestions/accept",
+        json={
+            "patterns": ["SOME UNRULLED MERCHANT"],
+            "category": "Merchandise",
+            "create_category": True,
+            "is_income": False,
+        },
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["category_created"] is True
+    assert body["category"] == "Merchandise"
+    assert body["rule"] is not None
+    assert body["rule"]["pattern"] == "some unrulled merchant"
+    assert body["rule"]["category"] == "Merchandise"
+    # The engine re-categorized the catchall row with the new rule.
+    assert body["rerun_updated"] == 1
+
+    categories = {row["name"] for row in client.get("/api/tracker/categories").json()}
+    assert "Merchandise" in categories
+    transactions = client.get("/api/tracker/transactions").json()
+    assert transactions[0]["category"] == "Merchandise"
+
+
+def test_accept_is_idempotent(client: TestClient) -> None:
+    """A second accept: the category exists, the rule exists — no duplicates."""
+    _login(client)
+    _commit_csv(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-01-15,SOME UNRULLED MERCHANT,-9.99,Other Expenses\n",
+        "jan.csv",
+    )
+    first = client.post(
+        "/api/imports/rules/suggestions/accept",
+        json={
+            "patterns": ["SOME UNRULLED MERCHANT"],
+            "category": "Merchandise",
+            "create_category": True,
+            "is_income": False,
+        },
+    )
+    assert first.status_code == 201, first.text
+    second = client.post(
+        "/api/imports/rules/suggestions/accept",
+        json={
+            "patterns": ["SOME UNRULLED MERCHANT"],
+            "category": "Merchandise",
+            "create_category": True,
+            "is_income": False,
+        },
+    )
+    assert second.status_code == 201, second.text
+    body = second.json()
+    # No second category, no second rule (the pattern is taken), nothing to re-run.
+    assert body["category_created"] is False
+    assert body["rule"] is None
+    assert body["rerun_updated"] == 0
+    categories = [
+        row["name"] for row in client.get("/api/tracker/categories").json()
+    ]
+    assert categories.count("Merchandise") == 1
+
+
+def test_accept_seeds_multiple_patterns(client: TestClient) -> None:
+    """One accept may seed several patterns (a family's description variants)."""
+    _login(client)
+    _commit_csv(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-01-15,SOME UNRULLED MERCHANT,-9.99,Other Expenses\n"
+        "2026-01-16,SOME UNRULLED MERCHANT LLC,-9.99,Other Expenses\n",
+        "jan.csv",
+    )
+    response = client.post(
+        "/api/imports/rules/suggestions/accept",
+        json={
+            "patterns": [
+                "SOME UNRULLED MERCHANT",
+                "SOME UNRULLED MERCHANT LLC",
+            ],
+            "category": "Merchandise",
+            "create_category": True,
+            "is_income": False,
+        },
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["category_created"] is True
+    assert body["rule"] is not None
+    # Both rows were in the catchall; the engine re-tagged both.
+    assert body["rerun_updated"] == 2
+    transactions = client.get("/api/tracker/transactions").json()
+    assert {row["category"] for row in transactions} == {"Merchandise"}
+
+
+def test_accept_rejects_an_unknown_category(client: TestClient) -> None:
+    """create_category false + a missing category → 400 (the rule needs a target)."""
+    _login(client)
+    response = client.post(
+        "/api/imports/rules/suggestions/accept",
+        json={
+            "patterns": ["some merchant"],
+            "category": "Nope",
+            "create_category": False,
+            "is_income": False,
+        },
+    )
+    assert response.status_code == 400, response.text
+    assert "Unknown category" in response.json()["detail"]
+
+
+def test_accept_keeps_deliberate_choices(client: TestClient) -> None:
+    """The engine's catchall/orphan guard: a row outside a catchall keeps its category."""
+    _login(client)
+    _commit_csv(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-01-15,SOME UNRULLED MERCHANT,-9.99,Housing\n",
+        "jan.csv",
+    )
+    response = client.post(
+        "/api/imports/rules/suggestions/accept",
+        json={
+            "patterns": ["SOME UNRULLED MERCHANT"],
+            "category": "Merchandise",
+            "create_category": True,
+            "is_income": False,
+        },
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["rerun_updated"] == 0
+    transactions = client.get("/api/tracker/transactions").json()
+    assert transactions[0]["category"] == "Housing"
+
+
+def test_suggest_skips_ruled_rows(client: TestClient, monkeypatch) -> None:
+    """A row a seeded rule already claims is NOT part of the unruled families."""
+    _login(client)
+    # "publix" is a seeded rule → Groceries; it must never reach the gate.
+    _patch_gate(
+        monkeypatch,
+        [
+            {
+                "pattern": "some unrulled merchant",
+                "category": "Food & Dining",
+                "create_category": False,
+                "is_income": False,
+                "reason": "Real token.",
+            }
+        ],
+    )
+    response = client.post(
+        "/api/imports/rules/suggest",
+        json={
+            "csv_text": (
+                "Date,Description,Amount\n"
+                "2026-01-15,PUBLIX #1777 CHAMBLEE GA,-42.10\n"
+                "2026-01-15,SOME UNRULLED MERCHANT,-9.99\n"
+            ),
+            "account": "checking",
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    # Only the unrulled merchant's family reached the gate.
+    assert len(body["suggestions"]) == 1
+    assert body["suggestions"][0]["examples"] == ["SOME UNRULLED MERCHANT"]
