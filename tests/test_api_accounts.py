@@ -455,6 +455,45 @@ def test_account_spec_from_label_parses_institution_kind_and_number() -> None:
     assert spec_from_label("   ") is None
 
 
+def test_spec_from_label_16digit_heuristic_reads_credit_card() -> None:
+    """§12.7w: a label whose number run is exactly 16 digits and carries
+    no kind keyword is a bare card account → ``credit_card``; the network
+    noise word is stripped from the institution (but a digits-only label's
+    institution stays the full label, digits-first)."""
+    from api.services.accounts import spec_from_label
+
+    # The BofA production case: the statement prints the card number alone.
+    spec = spec_from_label("4400 6600 2720 2802")
+    assert spec is not None
+    assert spec.kind == "credit_card"
+    assert spec.institution == "4400 6600 2720 2802"
+    # The spec keeps the label's grouping verbatim (the D11 contract).
+    assert spec.account_number == "4400 6600 2720 2802"
+
+    # Noise word + institution: BOA keeps, "Visa" drops.
+    spec = spec_from_label("BOA Visa 4400 6600 2720 2802")
+    assert spec is not None
+    assert spec.kind == "credit_card"
+    assert spec.institution == "BOA"
+    assert spec.label == "BOA Visa 4400 6600 2720 2802"
+
+    # Keyword wins first (debit card → credit_card already; here the
+    # heuristic must NOT override a keyword-matched kind).
+    spec = spec_from_label("EveryDay Checking - 7077096985")
+    assert spec is not None
+    assert spec.kind == "checking"
+
+    # A 10-digit run with no keyword stays "other".
+    spec = spec_from_label("NFCU account 1234")
+    assert spec is not None
+    assert spec.kind == "other"
+
+    # A 16-digit run that still carries the keyword: unchanged.
+    spec = spec_from_label("BOA Credit Card 4400 6600 2720 2802")
+    assert spec is not None
+    assert spec.kind == "credit_card"
+
+
 def test_bank_commit_silently_auto_creates_unmatched_account(
     client: TestClient, monkeypatch
 ) -> None:

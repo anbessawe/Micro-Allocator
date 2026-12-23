@@ -141,6 +141,15 @@ _ACCOUNT_KIND_KEYWORDS: Tuple[Tuple[str, str], ...] = (
     ("401", "investment"),
 )
 
+#: §12.7w: the kind-noise words that ride on a bare 16-digit card number
+#: without changing its read ("BOA Visa 4400 6600 2720 2802"). Kept only
+#: for documentation + the institution-split noise strip.
+_KIND_NOISE_RE = re.compile(
+    r"\b(?:visa|mastercard|master\s*card|amex|discover|debit|debit\s*card|"
+    r"credit\s*card|debit|credit)\b",
+    re.IGNORECASE,
+)
+
 #: A separator between the institution words and the account kind: a dash
 #: (``EveryDay Checking - 7077096985``), an ``account`` word (``NFCU account
 #: 1234``), or whitespace before a kind keyword (``NFCU EveryDay Checking``).
@@ -158,6 +167,21 @@ _ACCOUNT_SPEC_SPLIT_RE = re.compile(
 _ACCOUNT_NUMBER_RUN_RE = re.compile(r"\d{4,}(?:[ -]\d+)*(?:[ -]\d{4,})?")
 
 
+def _looks_like_card_number(label: str) -> bool:
+    """§12.7w: does the label look like a bare credit-card account?
+
+    True when the FIRST number run has exactly 16 digits (a card number,
+    whatever the grouping — "4400 6600 2720 2802" or "1234-5678-9012-
+    3456"). Only reached when no kind keyword matched, so any remaining
+    words are the institution ("BOA Visa 4400…" → BOA's card); 10-digit
+    runs ("NFCU account") and short runs stay ``other``.
+    """
+    numbers = _ACCOUNT_NUMBER_RUN_RE.findall(label)
+    if not numbers:
+        return False
+    return len(numbers[0].replace(" ", "").replace("-", "")) == 16
+
+
 def spec_from_label(label: str) -> Optional[AccountSpec]:
     """Parse one statement account label into an :class:`AccountSpec` (D11).
 
@@ -166,8 +190,11 @@ def spec_from_label(label: str) -> Optional[AccountSpec]:
 
     - ``account_number``: the FIRST number run (4+ digit groups joined by
       single spaces/dashes, e.g. ``3340 2895 5110``), digits only.
-    - ``kind``: the first :data:`_ACCOUNT_KIND_KEYWORDS` hit in the label,
-      else ``"other"``.
+    - ``kind``: the first :data:`_ACCOUNT_KIND_KEYWORDS` hit in the label;
+      with no keyword, §12.7w's 16-digit heuristic (a label that is *just*
+      a 16-digit run — with optional network noise words like ``VISA`` — is
+      a card number, not an account number) → ``"credit_card"``; else
+      ``"other"``.
     - ``institution``/``label``: the leading text before the kind keyword
       (or before the number when there is no keyword), whitespace-collapsed;
       falls back to the whole label when nothing precedes the number.
@@ -189,6 +216,10 @@ def spec_from_label(label: str) -> Optional[AccountSpec]:
         if re.search(re.escape(keyword), collapsed, re.IGNORECASE):
             kind = kind_value
             break
+    if kind == "other" and _looks_like_card_number(collapsed):
+        # §12.7w: no kind keyword but the number run is exactly 16 digits —
+        # the statement labels a card that way ("4400 6600 2720 2802").
+        kind = "credit_card"
     match = _ACCOUNT_SPEC_SPLIT_RE.search(collapsed)
     if match is not None and match.start() > 0:
         institution = collapsed[: match.start()]
@@ -200,6 +231,14 @@ def spec_from_label(label: str) -> Optional[AccountSpec]:
         institution = institution.rstrip(" -–—:#").strip()
         if not institution:
             institution = collapsed
+    # §12.7w: strip the card-network noise words from the institution so a
+    # bare card label reads like the bank ("BOA Visa 4400 …" → institution
+    # "BOA"); a digits-only label keeps the full label (nothing precedes
+    # the number, so institution == label and the strip is a no-op).
+    if kind == "credit_card" and institution != collapsed:
+        stripped = _KIND_NOISE_RE.sub(" ", institution).strip(" -–—:#").strip()
+        stripped = " ".join(stripped.split())
+        institution = stripped or institution
     institution = " ".join(institution.split())[:120]
     return AccountSpec(
         institution=institution,
