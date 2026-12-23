@@ -2788,3 +2788,99 @@ def test_alert_acknowledge_unknown_key_is_recorded_without_error(
     _login(client)
     ack = _acknowledge(client, ["bill:999"])
     assert ack == {"acknowledged": 1}
+
+
+def test_overall_report_cash_balance_folds_into_net_worth(client: TestClient) -> None:
+    """§12.7zh: the overall report carries the recorded bank cash and a
+    net-worth variant that includes it — the headline no longer hides the
+    user's real money."""
+    _login(client)
+    _create_row(client, amount="5000.00", category="Salary")
+    _create_row(client, amount="-2000.00", category="Mortgage")
+
+    account = client.post(
+        "/api/accounts",
+        json={
+            "institution": "Bank of America",
+            "kind": "checking",
+            "account_number": "4400660027202802",
+            "label": "BOA Checking",
+            "display_name": "",
+            "is_asset": True,
+        },
+    ).json()
+    client.put(
+        f"/api/accounts/{account['id']}",
+        json={"balance": "2597.22", "balance_as_of": "2026-01-23"},
+    )
+
+    data = client.get("/api/overall/report?days=90").json()
+    # Free cash flow = 5000 - 2000 = 3000; no ledger yet so the investment
+    # side is zero.
+    assert data["free_cash_flow"] == "3000.00"
+    assert data["net_worth"] == "3000.00"
+    assert data["cash_balance"] == "2597.22"
+    assert data["net_worth_incl_cash"] == "5597.22"
+
+
+def test_overall_report_cash_balance_is_zero_without_balances(
+    client: TestClient,
+) -> None:
+    """An account with no recorded balance contributes nothing to cash."""
+    _login(client)
+    client.post(
+        "/api/accounts",
+        json={
+            "institution": "Bank of America",
+            "kind": "checking",
+            "account_number": "4400660027202802",
+            "label": "BOA Checking",
+            "display_name": "",
+            "is_asset": True,
+        },
+    )
+    data = client.get("/api/overall/report?days=90").json()
+    assert data["cash_balance"] == "0.00"
+    assert data["net_worth_incl_cash"] == data["net_worth"]
+
+
+def test_income_report_surfaces_unassigned_income(client: TestClient) -> None:
+    """§12.7zh: the income report reports how much of the window's income
+    has no bound source, so the waterfall's Unassigned row is actionable."""
+    _login(client)
+    source = client.post(
+        "/api/incomes/sources", json={"name": "House Rental", "kind": "rental"}
+    ).json()
+    _create_row(
+        client,
+        amount="2000.00",
+        category="Other Income",
+        description="Zelle rent",
+        source_id=source["id"],
+    )
+    _create_row(
+        client,
+        amount="1444.49",
+        category="Other Income",
+        description="PAYMENT FROM CHK 5110",
+    )
+
+    data = client.get("/api/incomes/report?days=90").json()
+    assert data["total_income"] == "3444.49"
+    assert data["unassigned_income"] == "1444.49"
+    assert data["unassigned_count"] == 1
+    assert data["bound_source_count"] == 1
+
+
+def test_payment_report_surfaces_uncategorized_rows(client: TestClient) -> None:
+    """§12.7zh: the payments report counts the catchall rows so mis-filed
+    imports are visible instead of silently inflating a total."""
+    _login(client)
+    _create_row(client, amount="-100.00", category="Groceries")
+    _create_row(client, amount="-50.00", category="Uncategorized")
+    _create_row(client, amount="-25.00", category="Other Expenses")
+
+    data = client.get("/api/payments/report?days=90").json()
+    assert data["total_payments"] == "175.00"
+    assert data["uncategorized_count"] == 2
+    assert data["uncategorized_amount"] == "75.00"

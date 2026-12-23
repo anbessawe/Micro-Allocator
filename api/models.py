@@ -316,6 +316,12 @@ class ImportBatch(Base):
     reverted_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    #: §12.7zh: the document_imports audit row this batch was committed
+    #: from (null for the standalone CSV path) — the join key that lets
+    #: the history tab render batches + document audit rows in ONE table.
+    document_import_id: Mapped[Optional[int]] = mapped_column(
+        Integer, nullable=True, index=True
+    )
 
 
 class MerchantRule(Base):

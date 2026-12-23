@@ -1,16 +1,11 @@
-import { ImportHistoryCard } from "@/components/imports/ImportHistoryCard";
-import { DocumentImportsHistoryCard } from "@/components/imports/DocumentImportsHistoryCard";
+import { ImportsHistoryCard } from "@/components/imports/ImportsHistoryCard";
 
 /**
- * §12.2 Imports hub — history tab: the CSV/statement import batches (with
- * per-row undo) stacked above the document audit rows. Loading/empty/error
- * states come from the cards themselves.
+ * §12.2 Imports hub — history tab. §12.7zh consolidated it: every commit
+ * (CSV batches + document audit rows) renders in ONE table, joined by the
+ * batch's ``document_import_id``. Loading/empty/error states come from the
+ * card itself.
  */
 export function ImportsHistoryTab() {
-  return (
-    <div className="space-y-6">
-      <ImportHistoryCard />
-      <DocumentImportsHistoryCard />
-    </div>
-  );
+  return <ImportsHistoryCard />;
 }

@@ -306,6 +306,22 @@ cd frontend && npx tsc --noEmit && npx vitest run && npm run build
 - **Verification:** **492 backend green** (488 + 4); **554 frontend green** (549 + 5); tsc clean; build clean; CI green on `bb3236e`.
 - **Gotchas:** the user's "clean app" ask is now a standing instruction — `prod_reset.py` is the single source of truth for the reset (CODEBASE §6 documents the pipe command); mortgage statements and recurring entries are the two insert-only tables that outlived every "clear the imports" pass — both now have delete paths.
 
+### 12.7zh Dashboard optimization + the consolidated Imports history (2026-12-23, pending push)
+
+- **Motivation (user):** de-duplicate repeated numbers, make every section judgment-ready, give the rules ONE home, and surface missing data — plus "consolidate the Imports history tab's two stacked cards into one table."
+- **Backend — overall report:** `overall_report` gains `cash_balance` + `net_worth_incl_cash` (`_recorded_cash` sums the recorded account balances); `net_worth` stays (investment-only view).
+- **Backend — incomes report:** gains `unassigned_income`/`unassigned_count` (the unbound sweep rows — e.g. the 1,444.49 "PAYMENT FROM CHK 5110" one-sided outflow) + `bound_source_count`.
+- **Backend — payments report:** gains `uncategorized_count`/`uncategorized_amount` (`_CATCHALL_NAMES` = Uncategorized / Other Expenses) so the catchall rows are a judgment signal, not a filler card.
+- **Backend — history link (§12.7zh):** `ImportBatch.document_import_id` column + migration `0016_batch_document_link` (head assertion updated); `commit_document` stamps every batch it creates with the audit row's id and returns it (`DocumentCommitResult.audit_id`); CSV commits keep `null`. +2 tests (doc link stamped / CSV null).
+- **Frontend — OverallReportTab:** rebuilt as a headline row (Net worth incl. cash / Cash on hand / FCF / Savings rate) + an `ActionList` "Needs your attention"; the investment-only cards dropped (linked to Investments). **IncomesReportTab:** de-duped + `UnassignedIncomeCallout`. **PaymentsReportTab:** de-duped + the catchall callout (the "Payment transactions" count card replaced by the catchall card — the grid card keeps the title, so the test asserts exactly one occurrence).
+- **Frontend — rules home (§12.7zh):** Imports → Rules is the single home (`ImportsRulesTab`); `MerchantRulesSettingsCard` → `MerchantRulesSummaryCard` (rule count + "Manage rules" link) in Banking settings. Both test files rewritten with `MemoryRouter` wrappers.
+- **Frontend — consolidated history:** `ImportsHistoryCard.tsx` — ONE table joining batches to their document audit rows (newest-first; pure `joinHistoryRows` export: doc-linked batches first, then orphan audit rows, then CSV-only batches). Per-row **Revert** (batch) + **Delete** (audit) actions, per-row warning lists, "Clear history" purge for the reverted ghosts. `ImportsHistoryTab` renders it alone; `ImportHistoryCard` retitled **"Import batches"** (kept for batch-only views); `DocumentImportsHistoryCard` (+test) deleted — fully superseded.
+- **Tests:** +4 backend report tests + 2 doc-link tests → **502 backend green** (496 + 6); +Overall/Incomes/Payments report-tab tests + the 12-test `ImportsHistoryCard.test.tsx` (joined render, CSV-only, orphan audit, empty/error, revert + failed revert, purge, delete + failed delete, newest-first sort) − 5 deleted doc-card tests → **577 frontend green** (554 − 5 + 12 + 3 + 3 + 10); tsc clean; build clean.
+- **Prod shapes (paper):** Jan income 3,444.49 (1,444.49 unassigned sweep); cash 2,597.22 (savings 2,532.23 + checking 64.99); payments 979.44; 95 rules / 43 categories.
+- **Gotchas:** the Confirm-revert button's accessible name is its `aria-label` (`revertConfirmMessage` copy), NOT its "Confirm revert" text — test matchers must match the aria-label; a joined row's filename/source come from the BATCH (`rowFilename` prefers `batchDisplayName`), so joined-batch test stubs must carry the document's own filename; `TransactionUpdate` is `extra="forbid"`; `ActionList` returns the settled banner INSTEAD of the "Needs your attention" card when empty.
+- **Open data question:** the 1,444.49 "PAYMENT FROM CHK 5110" row is a one-sided sweep (outflow leg never imported) — shows Unassigned; the user hasn't said how to bind/pair it.
+- **Follow-ups:** S6 (investments/401k) still awaits the user's W-2 template + investment statements (D7/D12).
+
 ---
 
 ## 12.x — where the rest lives

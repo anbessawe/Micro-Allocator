@@ -1,13 +1,23 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
+import type { ReactNode } from "react";
 
-import { ImportsRulesTab, MerchantRulesSettingsCard } from "@/pages/imports/ImportsRulesTab";
+import { ImportsRulesTab, MerchantRulesSummaryCard } from "@/pages/imports/ImportsRulesTab";
 import { api } from "@/lib/api";
 import type {
   Category,
   ImportAliasesResponse,
   MerchantRule,
 } from "@/types";
+
+/**
+ * §12.7zh: the rules tab and the summary card both render router
+ * ``Link``s — every render needs a router context.
+ */
+function renderTab(node: ReactNode) {
+  return render(<MemoryRouter>{node}</MemoryRouter>);
+}
 
 vi.mock("@/lib/api", () => ({
   api: {
@@ -103,7 +113,7 @@ beforeEach(() => {
 describe("ImportsRulesTab", () => {
   it("renders the three rule cards once their data loads", async () => {
     stubApiGet();
-    render(<ImportsRulesTab />);
+    renderTab(<ImportsRulesTab />);
 
     await waitForAllCards();
 
@@ -121,7 +131,7 @@ describe("ImportsRulesTab", () => {
 
   it("shows the error state with a retry button when the categories fail", async () => {
     stubApiGet({ "/api/tracker/categories": new Error("Categories blew up") });
-    render(<ImportsRulesTab />);
+    renderTab(<ImportsRulesTab />);
 
     await waitFor(() => {
       expect(screen.getByText("Something went wrong")).toBeInTheDocument();
@@ -134,32 +144,49 @@ describe("ImportsRulesTab", () => {
   });
 });
 
-describe("MerchantRulesSettingsCard", () => {
-  it("renders the merchant-rules card standalone (§12.7v)", async () => {
+describe("MerchantRulesSummaryCard", () => {
+  it("renders the compact rule-set summary and links to Imports (§12.7zh)", async () => {
     stubApiGet();
-    render(<MerchantRulesSettingsCard />);
+    renderTab(<MerchantRulesSummaryCard />);
 
     await waitFor(
       () => {
         expect(screen.getByText("Merchant rules")).toBeInTheDocument();
-        expect(screen.getAllByText(/uber/i).length).toBeGreaterThan(0);
+        expect(screen.getByText(/1 rule\(s\) map merchant patterns/)).toBeInTheDocument();
       },
       { timeout: 4000 },
     );
-    // The categories card (rules-tab-only) must NOT render here.
+    // The summary must NOT render the full rule list (that lives in
+    // Imports → Rules) nor the rules-tab-only cards.
+    expect(screen.queryByText(/uber/i)).toBeNull();
     expect(screen.queryByText("Bank-category mappings")).toBeNull();
+    expect(screen.getByRole("link", { name: /Manage rules/i })).toBeInTheDocument();
   });
 
-  it("shows the error state when the categories fail", async () => {
-    stubApiGet({ "/api/tracker/categories": new Error("Categories blew up") });
-    render(<MerchantRulesSettingsCard />);
+  it("reports an empty rule set", async () => {
+    stubApiGet({ "/api/imports/rules": [] });
+    renderTab(<MerchantRulesSummaryCard />);
+
+    await waitFor(
+      () => {
+        expect(screen.getByText(/No rules yet/)).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+  });
+
+  it("shows the error state when the rules fail", async () => {
+    stubApiGet({ "/api/imports/rules": new Error("Rules blew up") });
+    renderTab(<MerchantRulesSummaryCard />);
 
     await waitFor(() => {
-      expect(screen.getByText("Categories blew up")).toBeInTheDocument();
+      expect(screen.getByText("Rules blew up")).toBeInTheDocument();
     });
   });
+});
 
-  it("re-runs the rule engine over existing transactions (§12.7z)", async () => {
+describe("MerchantRulesCard re-run (§12.7z)", () => {
+  it("re-runs the rule engine over existing transactions", async () => {
     stubApiGet();
     vi.mocked(api.post).mockResolvedValue({
       updated: 42,
@@ -167,7 +194,7 @@ describe("MerchantRulesSettingsCard", () => {
       rules_evaluated: 93,
       message: "42 transactions re-categorized by 93 rules",
     });
-    render(<MerchantRulesSettingsCard />);
+    renderTab(<ImportsRulesTab />);
 
     await waitFor(
       () => {

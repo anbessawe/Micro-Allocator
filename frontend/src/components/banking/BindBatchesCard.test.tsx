@@ -44,6 +44,7 @@ function batch(overrides: Partial<ImportBatch> = {}): ImportBatch {
     transaction_count: 2,
     reverted_at: null,
     unbound_count: 2,
+    document_import_id: null,
     ...overrides,
   };
 }

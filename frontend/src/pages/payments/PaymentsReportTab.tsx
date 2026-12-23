@@ -253,11 +253,29 @@ export function PaymentsReportTab() {
               hint="Payments category total"
             />
             <StatCard
-              label="Payment transactions"
-              value={String(data.transactions.length)}
-              hint="Recorded outflow entries"
+              label="Uncategorized rows"
+              value={String(data.uncategorized_count)}
+              hint={
+                data.uncategorized_count === 0
+                  ? "Every row has a deliberate category"
+                  : `${formatMoney(data.uncategorized_amount)} in catchall categories`
+              }
+              tone={data.uncategorized_count > 0 ? "warning" : "neutral"}
             />
           </div>
+
+          {data.uncategorized_count > 0 && (
+            <div className="rounded-lg border border-dashed bg-muted/30 p-3 text-sm">
+              <p className="font-medium">
+                {data.uncategorized_count} row(s) sit in a catchall category
+              </p>
+              <p className="text-muted-foreground">
+                {formatMoney(data.uncategorized_amount)} landed in Uncategorized
+                / Other Expenses. Re-categorize them below, or add a merchant
+                rule in Imports → Rules so the next import files them.
+              </p>
+            </div>
+          )}
 
           <CategoryBreakdownCard
             title="Payments by category"

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ColDef } from "ag-grid-community";
-import { Download, RefreshCw, Wallet } from "lucide-react";
+import { Download, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
 import { CategoryBreakdownCard } from "@/components/common/CategoryBreakdown";
@@ -159,27 +159,30 @@ export function IncomesReportTab() {
         <>
           <IncomeWaterfallCard period={period} />
 
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <StatCard
-              label="Total income"
-              value={formatMoney(data.total_income)}
-              hint="Positive-amount transactions in period"
-              icon={<Wallet className="size-4" />}
-            />
+          {Number(data.unassigned_income) > 0 && (
+            <UnassignedIncomeCallout data={data} />
+          )}
+
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             <StatCard
               label="Income transactions"
               value={String(data.transactions.length)}
-              hint="Recorded income entries"
+              hint="Recorded income entries in the period"
             />
             <StatCard
-              label="Income categories"
-              value={String(Object.keys(data.income_by_category).length)}
-              hint="Categories with recorded income"
+              label="Bound sources"
+              value={String(data.bound_source_count)}
+              hint="Distinct income sources these rows bind to"
             />
             <StatCard
-              label="Period"
-              value={formatDate(data.period_start)}
-              hint={`Through ${formatDate(data.period_end)}`}
+              label="Unassigned income"
+              value={formatMoney(data.unassigned_income)}
+              hint={
+                data.unassigned_count === 0
+                  ? "Every row has a source"
+                  : `${data.unassigned_count} row(s) with no source bound`
+              }
+              tone={Number(data.unassigned_income) > 0 ? "warning" : "neutral"}
             />
           </div>
 
@@ -259,6 +262,25 @@ export function IncomesReportTab() {
           )}
         </>
       )}
+    </div>
+  );
+}
+
+/**
+ * §12.7zh: the actionable callout for income the waterfall files under
+ * "Unassigned" — a source still needs creating/binding for these rows.
+ */
+function UnassignedIncomeCallout({ data }: { data: IncomeReport }) {
+  return (
+    <div className="rounded-lg border border-dashed bg-muted/30 p-3 text-sm">
+      <p className="font-medium">
+        {formatMoney(data.unassigned_income)} has no income source
+      </p>
+      <p className="text-muted-foreground">
+        {data.unassigned_count} row(s) sit in the waterfall's "Unassigned"
+        bucket. Create the source in Incomes → Income sources, then bind it
+        from a row's edit dialog.
+      </p>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { History, Trash2, Undo2 } from "lucide-react";
+import { RefreshCw, Trash2, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
@@ -36,6 +36,10 @@ import type {
  * re-imported cleanly. Only tracker transactions are touched. The
  * "Clear history" action removes the reverted ghost rows (their
  * transactions are already gone) so the history shows only live imports.
+ *
+ * §12.7zh superseded: the consolidated ``ImportsHistoryCard`` (batches +
+ * document audit rows in ONE table) is what the History tab renders; this
+ * card is kept for any surface that wants the batch-only view.
  */
 export function ImportHistoryCard() {
   const batches = useAsyncData(() => api.get<ImportBatch[]>("/api/imports/batches"), []);
@@ -88,11 +92,11 @@ export function ImportHistoryCard() {
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
-          <History className="size-4" />
-          Import history
+          <RefreshCw className="size-4" />
+          Import batches
         </CardTitle>
         <CardDescription>
-          Every committed import as one batch. Revert deletes the batch&apos;s
+          Every committed batch import. Revert deletes the batch&apos;s
           transactions so the same file can be re-imported cleanly.
         </CardDescription>
       </CardHeader>

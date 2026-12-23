@@ -299,6 +299,10 @@ export interface OverallReport {
   investment_contributions: string;
   investment_payouts: string;
   net_worth: string;
+  /** §12.7zh: recorded bank cash (asset accounts' stored balances). */
+  cash_balance: string;
+  /** ``net_worth + cash_balance`` — the headline including real money. */
+  net_worth_incl_cash: string;
   child_support_paid: string;
   mortgage_paid: string;
   income_by_category: Record<string, string>;
@@ -750,6 +754,11 @@ export interface IncomeReport {
   transactions: Transaction[];
   /** S4: persisted gross-to-net allocation slices per transaction id. */
   allocations_by_transaction: Record<string, IncomeAllocationSlice[]>;
+  /** §12.7zh: income with no bound source (the waterfall's Unassigned). */
+  unassigned_income: string;
+  unassigned_count: number;
+  /** Distinct sources the window's income rows bind to. */
+  bound_source_count: number;
 }
 
 /* ------------------------------- Incomes S4 ------------------------------- */
@@ -867,6 +876,9 @@ export interface PaymentReport {
   mortgage_paid: string;
   monthly: PaymentMonthPoint[];
   transactions: Transaction[];
+  /** §12.7zh: rows in a catchall category (Uncategorized / Other Expenses). */
+  uncategorized_count: number;
+  uncategorized_amount: string;
 }
 
 export interface PaymentForecastPoint {
@@ -958,6 +970,9 @@ export interface ImportBatch {
   reverted_at: string | null;
   /** How many of this batch's rows are still unbound (no account). */
   unbound_count: number;
+  /** §12.7zh: the document_imports audit row this batch came from (null
+   * for the standalone CSV path) — the consolidated history's join key. */
+  document_import_id: number | null;
 }
 
 export interface ImportBatchRevertResult {
@@ -1092,6 +1107,8 @@ export interface CommittedAccountLabel {
 export interface DocumentCommitResult {
   status: "committed";
   document_id: number | null;
+  /** §12.7zh: the document_imports audit row this commit created. */
+  audit_id?: number | null;
   imported: number;
   skipped_duplicates: number;
   /** Import batch grouping the bank rows (null for non-bank commits). */

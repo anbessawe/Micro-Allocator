@@ -722,6 +722,9 @@ class ImportBatchResponse(BaseModel):
     #: The Banking-settings bind-batch card offers a bulk bind for exactly
     #: these rows; 0 for reverted batches (their rows are gone).
     unbound_count: int = 0
+    #: §12.7zh: the document_imports audit row this batch came from (null
+    #: for the standalone CSV path) — the history tab's join key.
+    document_import_id: Optional[int] = None
 
 
 class ImportBatchRevertResponse(BaseModel):
@@ -1545,6 +1548,11 @@ class OverallReportResponse(BaseModel):
     investment_contributions: Decimal
     investment_payouts: Decimal
     net_worth: Decimal
+    #: §12.7zh: the recorded bank cash (every asset account's stored
+    #: balance) — the cash side the net worth headline was missing.
+    cash_balance: Decimal
+    #: ``net_worth + cash_balance`` — the headline that includes real money.
+    net_worth_incl_cash: Decimal
     child_support_paid: Decimal
     mortgage_paid: Decimal
     income_by_category: Dict[str, Decimal]
@@ -2027,6 +2035,13 @@ class IncomeReportResponse(BaseModel):
     #: S4 (§5.1/R1): the persisted gross-to-net allocation slices per
     #: transaction id (only income transactions carry any).
     allocations_by_transaction: Dict[int, List[IncomeAllocationResponse]]
+    #: §12.7zh: income with no bound source — the amount and row count the
+    #: waterfall files under "Unassigned", surfaced so the user knows a
+    #: source still needs binding.
+    unassigned_income: Decimal = Decimal("0.00")
+    unassigned_count: int = 0
+    #: Distinct sources the window's income rows actually bind to.
+    bound_source_count: int = 0
 
 
 class IncomeForecastPoint(BaseModel):
@@ -2064,6 +2079,10 @@ class PaymentReportResponse(BaseModel):
     mortgage_paid: Decimal
     monthly: List[PaymentMonthPoint]
     transactions: List[TransactionResponse]
+    #: §12.7zh: rows in a catchall category (Uncategorized / Other Expenses)
+    #: — the rule set's health, so mis-filed imports are visible.
+    uncategorized_count: int = 0
+    uncategorized_amount: Decimal = Decimal("0.00")
 
 
 class PaymentForecastPoint(BaseModel):
@@ -2499,6 +2518,9 @@ class DocumentCommitResult(BaseModel):
     status: Literal["committed"]
     #: tax_documents / mortgage row id; null for bank-statement commits.
     document_id: Optional[int] = None
+    #: §12.7zh: the document_imports audit row this commit created (all
+    #: kinds) — the consolidated history tab's anchor id.
+    audit_id: Optional[int] = None
     #: Bank rows committed through the imports path.
     imported: int = 0
     skipped_duplicates: int = 0

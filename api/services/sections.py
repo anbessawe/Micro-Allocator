@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
 from api.models import (
+    Account,
     AppSetting,
     FinancialCategory,
     ForecastSnapshot,
@@ -69,6 +70,10 @@ logger = logging.getLogger(__name__)
 CENT = Decimal("0.01")
 ZERO = Decimal("0.00")
 HUNDRED = Decimal("100")
+
+#: §12.7zh: the rule engine's catchall categories — rows landing here are
+#: "undecided", so the payments report surfaces their count/amount.
+_CATCHALL_NAMES = frozenset({"Uncategorized", "Other Expenses"})
 
 SECTION_MODELS: Dict[str, Type[BaseModel]] = {
     "overall": OverallSettings,
@@ -609,6 +614,23 @@ def _investment_period_flows(
 # ---------------------------------------------------------------------------
 
 
+def _recorded_cash(db: Session) -> Decimal:
+    """The sum of every asset account's stored balance (§12.7zh).
+
+    The cash side of the net-worth headline: banking rows the user
+    recorded (balances from statement imports or the manual balance
+    dialog). Accounts without a stored balance contribute zero — the same
+    convention ``accounts_service.cash_position`` uses.
+    """
+    total = ZERO
+    for account in db.scalars(
+        select(Account).where(Account.is_asset.is_(True))
+    ).all():
+        if account.balance is not None:
+            total += money(parse_decimal(account.balance, field="balance"))
+    return money(total)
+
+
 def overall_report(
     db: Session,
     cfg: Mapping[str, Any],
@@ -639,6 +661,8 @@ def overall_report(
     total_resources = money(total_income + payouts)
     free_cash_flow = money(total_resources - total_payments - contributions)
     net_worth = money(investment_value + free_cash_flow)
+    cash_balance = _recorded_cash(db)
+    net_worth_incl_cash = money(net_worth + cash_balance)
 
     monthly: Dict[str, Dict[str, Decimal]] = {}
     transfers = _transfer_category_names(db)
@@ -693,6 +717,8 @@ def overall_report(
         "investment_contributions": contributions,
         "investment_payouts": payouts,
         "net_worth": net_worth,
+        "cash_balance": cash_balance,
+        "net_worth_incl_cash": net_worth_incl_cash,
         "child_support_paid": money(
             child_support["total_child_support_paid"]
         ),
@@ -2080,6 +2106,27 @@ def income_report(
     ]
     # S4 (§5.1/R1): surface the persisted gross-to-net allocation slices.
     allocations_by_transaction = _allocations_by_transaction(db)
+    # §12.7zh: how much of the window's income has NO bound source (the
+    # waterfall's "Unassigned" row) — the surface that tells the user a
+    # source still needs creating/binding instead of hiding it in a grid.
+    source_ids = {
+        transaction.source_id
+        for transaction in transactions
+        if transaction.source_id is not None
+    }
+    unassigned_income = money(
+        sum(
+            (
+                parse_decimal(transaction.amount, field="transactions.amount")
+                for transaction in transactions
+                if transaction.source_id is None
+            ),
+            ZERO,
+        )
+    )
+    unassigned_count = sum(
+        1 for transaction in transactions if transaction.source_id is None
+    )
     return {
         "period_start": start,
         "period_end": end,
@@ -2088,6 +2135,9 @@ def income_report(
         "income_percentages": percentages,
         "monthly": monthly_points,
         "transactions": transactions,
+        "unassigned_income": unassigned_income,
+        "unassigned_count": unassigned_count,
+        "bound_source_count": len(source_ids),
         "allocations_by_transaction": {
             tx_id: [
                 {"allocation": entry["allocation"], "amount": money(entry["amount"])}
@@ -2141,6 +2191,24 @@ def payment_report(
         for key, value in sorted(monthly.items())
     ]
     child_support = tracker_service._child_support_impact(all_transactions)
+    # §12.7zh: rows sitting in a catchall (``Uncategorized`` / the rule
+    # engine's ``Other Expenses``) — the rule set's own health, surfaced so
+    # the user can fix mis-filed imports instead of trusting the totals.
+    uncategorized = [
+        tx
+        for tx in all_transactions
+        if tx.category in _CATCHALL_NAMES
+    ]
+    uncategorized_amount = money(
+        sum(
+            (
+                -parse_decimal(tx.amount, field="transactions.amount")
+                for tx in uncategorized
+                if parse_decimal(tx.amount, field="transactions.amount") < ZERO
+            ),
+            ZERO,
+        )
+    )
     return {
         "period_start": start,
         "period_end": end,
@@ -2153,6 +2221,8 @@ def payment_report(
         "mortgage_paid": money(payments_by_category.get("Mortgage", ZERO)),
         "monthly": monthly_points,
         "transactions": transactions,
+        "uncategorized_count": len(uncategorized),
+        "uncategorized_amount": uncategorized_amount,
     }
 
 

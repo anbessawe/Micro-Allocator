@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
 
 import { BankingSettingsTab } from "@/pages/banking/BankingSettingsTab";
 import { api } from "@/lib/api";
@@ -20,6 +21,18 @@ vi.mock("@/lib/api", () => ({
 // Radix Select calls ``scrollIntoView`` on the hovered item; jsdom does not
 // implement it. Stub it once on Element.prototype for the whole file.
 Element.prototype.scrollIntoView = function scrollIntoView() {};
+
+/**
+ * §12.7zh: the settings tab renders the merchant-rules summary, whose
+ * "Manage rules" is a router ``Link`` — every render needs a router.
+ */
+function renderTab() {
+  return render(
+    <MemoryRouter>
+      <BankingSettingsTab />
+    </MemoryRouter>,
+  );
+}
 
 const ACCOUNT: Account = {
   id: 5,
@@ -69,23 +82,25 @@ describe("BankingSettingsTab", () => {
     stubApiGet();
   });
 
-  it("renders the accounts list and the merchant-rules card (§12.7v)", async () => {
-    render(<BankingSettingsTab />);
+  it("renders the accounts list and the compact rules summary (§12.7zh)", async () => {
+    renderTab();
 
     await waitFor(
       () => {
         expect(screen.getByText("Capital One Card 6132")).toBeInTheDocument();
         expect(screen.getByText("Merchant rules")).toBeInTheDocument();
+        expect(screen.getByText(/No rules yet/)).toBeInTheDocument();
       },
       { timeout: 4000 },
     );
-    // The embed fetches its own categories + rules.
-    expect(api.get).toHaveBeenCalledWith("/api/tracker/categories");
+    // §12.7zh: the summary fetches only the rule count — rule authoring
+    // (and its category list) lives in Imports → Rules.
     expect(api.get).toHaveBeenCalledWith("/api/imports/rules");
+    expect(api.get).not.toHaveBeenCalledWith("/api/tracker/categories");
   });
 
   it("opens the edit dialog from an account row's Edit button", async () => {
-    render(<BankingSettingsTab />);
+    renderTab();
 
     await waitFor(
       () => {
@@ -112,7 +127,7 @@ describe("BankingSettingsTab", () => {
   });
 
   it("re-types an account through the dialog's Type select (§12.7v)", async () => {
-    render(<BankingSettingsTab />);
+    renderTab();
 
     await waitFor(
       () => {

@@ -1131,6 +1131,73 @@ def test_commit_bank_statement_creates_a_statement_batch(
     assert listed[0]["source_kind"] == "statement"
 
 
+def test_document_commit_stamps_batch_with_document_link(
+    client: TestClient, monkeypatch
+) -> None:
+    """§12.7zh: every batch a document commit creates carries the audit
+    row's id, so the consolidated history table can join batches to their
+    document; the standalone CSV path leaves it null."""
+    _login(client)
+    bank = BankStatementFields(
+        account="checking",
+        rows=[
+            BankRow(
+                date="2026-01-15", description="ACME PAYROLL", amount="2500.00"
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    result = client.post("/api/documents/commit", json=_bank_preview_body(bank))
+    assert result.status_code == 201, result.text
+    batch_id = result.json()["batch_id"]
+    assert batch_id is not None
+
+    listed = client.get("/api/imports/batches").json()
+    assert listed[0]["document_import_id"] is not None
+    documents = client.get("/api/documents").json()
+    assert documents[0]["id"] == listed[0]["document_import_id"]
+    assert documents[0]["filename"] == "status-statement.txt"
+
+
+def test_csv_commit_batch_has_no_document_link(client: TestClient) -> None:
+    """The standalone CSV path has no document audit row — its batch's
+    ``document_import_id`` stays null."""
+    _login(client)
+    preview = client.post(
+        "/api/imports/preview",
+        json={
+            "csv_text": (
+                "Date,Description,Amount,Balance\n"
+                "02/10/2026,GROCERY MART,-60.00,1000.00\n"
+            ),
+            "account": "checking",
+        },
+    )
+    assert preview.status_code == 200, preview.text
+    rows = [
+        {
+            "line": row["line"],
+            "date": row["date"],
+            "description": row["description"],
+            "amount": row["amount"],
+            "category": row["category"],
+        }
+        for row in preview.json()["rows"]
+        if not row["errors"] and not row["duplicate"]
+    ]
+    commit = client.post(
+        "/api/imports/commit",
+        json={"account": "checking", "filename": "feb.csv", "rows": rows},
+    )
+    assert commit.status_code == 201, commit.text
+    batch_id = commit.json()["batch_id"]
+    assert batch_id is not None
+
+    listed = client.get("/api/imports/batches").json()
+    assert listed[0]["id"] == batch_id
+    assert listed[0]["document_import_id"] is None
+
+
 def test_commit_bank_quotes_comma_descriptions(client: TestClient, monkeypatch) -> None:
     """Descriptions containing commas survive the CSV bridge unsplit."""
     _login(client)

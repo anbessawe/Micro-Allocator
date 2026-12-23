@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 
 from api.config import get_settings
 from api.database import money, parse_decimal
-from api.models import Account, DocumentImport, LedgerEntry, MortgageStatement, TaxDocument, Transaction
+from api.models import Account, DocumentImport, ImportBatch, LedgerEntry, MortgageStatement, TaxDocument, Transaction
 from api.schemas import (
     AccountCreate,
     AccountResponse,
@@ -2126,8 +2126,14 @@ def commit_document(
         warnings="\n".join(warnings),
     )
     db.add(audit)
+    db.flush()
+    # §12.7zh: stamp every batch this commit created with the audit row's
+    # id — the join key the consolidated history table renders on.
+    for batch_id in batch_ids:
+        batch = db.get(ImportBatch, batch_id)
+        if batch is not None:
+            batch.document_import_id = audit.id
     try:
-        db.flush()
         db.commit()
     except Exception:
         db.rollback()
@@ -2135,6 +2141,7 @@ def commit_document(
     return DocumentCommitResult(
         status="committed",
         document_id=document_id,
+        audit_id=audit.id,
         imported=imported,
         skipped_duplicates=skipped_duplicates,
         batch_id=batch_ids[0] if batch_ids else None,

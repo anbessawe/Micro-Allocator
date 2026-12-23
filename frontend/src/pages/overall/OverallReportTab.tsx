@@ -1,13 +1,10 @@
 import { useState } from "react";
 import type { ColDef } from "ag-grid-community";
 import {
-  ArrowRightLeft,
-  CreditCard,
   Landmark,
   PiggyBank,
   RefreshCw,
   ShieldAlert,
-  TrendingUp,
   Wallet,
 } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -19,9 +16,7 @@ import { EmptyState, ErrorState, LoadingState } from "@/components/common/States
 import { AlertsFeedCard } from "@/components/alerts/AlertsFeedCard";
 import { DataGrid } from "@/components/grid/DataGrid";
 import {
-  dateTimeFormatter,
   moneyFormatter,
-  textFormatter,
 } from "@/components/grid/renderers";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -37,23 +32,13 @@ import { api } from "@/lib/api";
 import { formatMoney, formatPercent, isNegativeMoneyString } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
-import type { LedgerEntry, MonthlyCashFlowPoint, OverallReport } from "@/types";
+import type { MonthlyCashFlowPoint, OverallReport } from "@/types";
 
 const cashFlowColumns: ColDef<MonthlyCashFlowPoint>[] = [
   { field: "month", headerName: "Month", maxWidth: 130 },
   { field: "income", headerName: "Income", valueFormatter: moneyFormatter },
   { field: "payments", headerName: "Payments", valueFormatter: moneyFormatter },
   { field: "net", headerName: "Net", valueFormatter: moneyFormatter },
-];
-
-const ledgerColumns: ColDef<LedgerEntry>[] = [
-  { field: "ts", headerName: "Timestamp", valueFormatter: dateTimeFormatter },
-  { field: "kind", headerName: "Kind", maxWidth: 140 },
-  { field: "ticker", headerName: "Ticker", maxWidth: 100, valueFormatter: textFormatter },
-  { field: "engine", headerName: "Engine", maxWidth: 100, valueFormatter: textFormatter },
-  { field: "usd", headerName: "USD", valueFormatter: moneyFormatter },
-  { field: "shares", headerName: "Shares" },
-  { field: "pnl", headerName: "P&L", valueFormatter: moneyFormatter },
 ];
 
 export function OverallReportTab() {
@@ -129,82 +114,34 @@ export function OverallReportTab() {
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
-          label="Net financial position"
-          value={formatMoney(data.net_worth)}
-          hint="Investment value + free cash flow"
+          label="Net worth incl. cash"
+          value={formatMoney(data.net_worth_incl_cash)}
+          hint={`Investments + free cash flow ${formatMoney(data.net_worth)} + bank cash ${formatMoney(data.cash_balance)}`}
           icon={<Landmark className="size-4" />}
-          tone={isNegativeMoneyString(data.net_worth) ? "negative" : "neutral"}
+          tone={isNegativeMoneyString(data.net_worth_incl_cash) ? "negative" : "positive"}
         />
         <StatCard
-          label="Investment value"
-          value={formatMoney(data.investment_value)}
-          hint={`Principal ${formatMoney(data.investment_principal)} · Safe to pocket ${formatMoney(data.safe_to_pocket)}`}
-          icon={<TrendingUp className="size-4" />}
-        />
-        <StatCard
-          label="Total resources in"
-          value={formatMoney(data.total_resources)}
-          hint={`Income ${formatMoney(data.total_income)} + payouts ${formatMoney(data.investment_payouts)}`}
-          icon={<ArrowRightLeft className="size-4" />}
+          label="Cash on hand"
+          value={formatMoney(data.cash_balance)}
+          hint="Recorded balances across your bank accounts"
+          icon={<Wallet className="size-4" />}
         />
         <StatCard
           label="Free cash flow"
           value={formatMoney(data.free_cash_flow)}
-          hint={`Resources − payments ${formatMoney(data.total_payments)} − contributions ${formatMoney(data.investment_contributions)}`}
+          hint={`Income ${formatMoney(data.total_income)} + payouts − payments ${formatMoney(data.total_payments)}`}
           icon={<PiggyBank className="size-4" />}
           tone={isNegativeMoneyString(data.free_cash_flow) ? "negative" : "positive"}
         />
-      </div>
-
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard
-          label="From income"
-          value={formatMoney(data.total_income)}
-          hint={`${Object.keys(data.income_by_category).length} income categories`}
-          icon={<Wallet className="size-4" />}
-        />
-        <StatCard
-          label="From investment payouts"
-          value={formatMoney(data.investment_payouts)}
-          hint="Payouts taken from the ledger in this period"
-        />
-        <StatCard
-          label="Into investments"
-          value={formatMoney(data.investment_contributions)}
-          hint="Deposits contributed in this period"
-        />
-        <StatCard
-          label="Out as payments"
-          value={formatMoney(data.total_payments)}
-          hint={`Child support ${formatMoney(data.child_support_paid)} · Mortgage ${formatMoney(data.mortgage_paid)}`}
-          icon={<CreditCard className="size-4" />}
-        />
-      </div>
-
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="Savings rate"
           value={formatPercent(data.savings_rate)}
-          hint={`Target ${formatPercent(data.savings_target_percent)} · ${belowTarget ? "negative cash flow" : "positive cash flow"}`}
+          hint={`Target ${formatPercent(data.savings_target_percent)}`}
           tone={belowTarget ? "negative" : "positive"}
         />
-        <StatCard
-          label="Tax escrow"
-          value={formatMoney(data.investment_tax_escrow)}
-          hint="Reserved for federal + Georgia tax"
-        />
-        <StatCard
-          label="Safe to pocket"
-          value={formatMoney(data.safe_to_pocket)}
-          hint="Available payout capacity"
-        />
-        <StatCard
-          label="Unrealized P&L"
-          value={formatMoney(data.investment_unrealized)}
-          hint="Market value minus cost basis"
-          tone={isNegativeMoneyString(data.investment_unrealized) ? "negative" : "neutral"}
-        />
       </div>
+
+      <ActionList data={data} />
 
       <div className="grid gap-6 xl:grid-cols-2">
         <CategoryBreakdownCard
@@ -260,23 +197,84 @@ export function OverallReportTab() {
           )}
         </CardContent>
       </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Recent investment ledger</CardTitle>
-          <CardDescription>
-            Latest ledger entries recorded by the deterministic investing engine.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <DataGrid<LedgerEntry>
-            rowData={data.recent_ledger}
-            columnDefs={ledgerColumns}
-            height={340}
-            emptyMessage="No ledger entries yet."
-          />
-        </CardContent>
-      </Card>
     </div>
   );
+}
+
+/**
+ * §12.7zh: the judgement layer — the things that need the user's attention
+ * this period, derived from the report itself (no new endpoint). Empty
+ * state when everything is settled, so a quiet month reads as quiet.
+ */
+function ActionList({ data }: { data: OverallReport }) {
+  const items: { label: string; detail: string; to: string }[] = [];
+  const investmentFlows =
+    !isZeroMoney(data.investment_contributions) ||
+    !isZeroMoney(data.investment_payouts);
+  if (investmentFlows) {
+    items.push({
+      label: "Investment activity this period",
+      detail: `Contributions ${formatMoney(data.investment_contributions)} · payouts ${formatMoney(data.investment_payouts)} — review in Investments`,
+      to: "/investments/report",
+    });
+  }
+  if (isZeroMoney(data.investment_value) && !isZeroMoney(data.cash_balance)) {
+    items.push({
+      label: "No investments yet",
+      detail: `${formatMoney(data.cash_balance)} of cash is idle — the portfolio needs deposit/payout records to project`,
+      to: "/investments/settings",
+    });
+  }
+  if (!isZeroMoney(data.investment_unrealized) && isNegativeMoneyString(data.investment_unrealized)) {
+    items.push({
+      label: "Unrealized loss",
+      detail: `${formatMoney(data.investment_unrealized)} below cost basis — check the scorecard before adding`,
+      to: "/investments/report",
+    });
+  }
+  if (isNegativeMoneyString(data.savings_rate)) {
+    items.push({
+      label: "Negative cash flow",
+      detail: "Payments exceeded income this period — trim a category",
+      to: "/payments/report",
+    });
+  }
+  if (data.price_warnings.length === 0 && items.length === 0) {
+    return (
+      <div className="rounded-lg border bg-muted/30 p-3 text-sm text-muted-foreground">
+        Everything is settled — no action needed this period.
+      </div>
+    );
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Needs your attention</CardTitle>
+        <CardDescription>
+          Derived from this period's report — the gaps worth a decision.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        {items.map((item) => (
+          <div
+            key={item.label}
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3"
+          >
+            <div className="min-w-0">
+              <p className="text-sm font-medium">{item.label}</p>
+              <p className="text-xs text-muted-foreground">{item.detail}</p>
+            </div>
+            <Button variant="outline" size="sm" asChild>
+              <Link to={item.to}>Open</Link>
+            </Button>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** True when a decimal money string is exactly zero ("0", "0.00", "-0.0"). */
+function isZeroMoney(value: string): boolean {
+  return /^[+-]?0+(?:\.0+)?$/.test(value.trim());
 }
