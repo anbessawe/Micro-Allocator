@@ -3,6 +3,7 @@ import { ArrowRightLeft, BadgeDollarSign, Landmark, PiggyBank } from "lucide-rea
 import { useEffect, useState } from "react";
 
 import { StatCard } from "@/components/common/StatCard";
+import { rangeQuery, type PeriodRange } from "@/components/common/PeriodPicker";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { DataGrid } from "@/components/grid/DataGrid";
 import { moneyFormatter } from "@/components/grid/renderers";
@@ -29,6 +30,10 @@ import type {
  * deposits split into allocated vs unallocated, the source and
  * allocation breakdowns, and the W-2 baseline variance (a placeholder
  * until the W-2 document exists). Deterministic — no LLM.
+ *
+ * ``period`` is the page's PeriodPicker selection — the card fetches the
+ * waterfall for THAT window (an explicit start/end range or a trailing
+ * ``days`` preset), never its own fixed window.
  */
 
 const allocationColumns: ColDef<WaterfallAllocationRow>[] = [
@@ -36,10 +41,10 @@ const allocationColumns: ColDef<WaterfallAllocationRow>[] = [
   { field: "amount", headerName: "Allocated", valueFormatter: moneyFormatter },
 ];
 
-export function IncomeWaterfallCard() {
+export function IncomeWaterfallCard({ period }: { period: PeriodRange }) {
   const waterfall = useAsyncData<IncomeWaterfallResponse>(
-    () => api.get<IncomeWaterfallResponse>("/api/incomes/waterfall?days=90"),
-    [],
+    () => api.get<IncomeWaterfallResponse>(`/api/incomes/waterfall${rangeQuery(period)}`),
+    [period],
   );
   const data = waterfall.data;
 
@@ -71,7 +76,7 @@ export function IncomeWaterfallCard() {
           )}
         </CardTitle>
         <CardDescription>
-          Net deposits over the last 90 days, split into allocated slices
+          Net deposits over the selected period, split into allocated slices
           (401k, taxes, garnishment, …) and the unallocated remainder — the
           deposit side of the gross-to-net model (D12). The W-2 baseline
           variance lights up once a W-2 document exists.

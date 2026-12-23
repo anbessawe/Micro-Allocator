@@ -345,6 +345,53 @@ def test_waterfall_w2_baseline_variance(client: TestClient) -> None:
     # Variance = net deposits (window) minus the W-2 gross baseline.
     assert data["deposits_vs_gross"] == "-85000.00"
 
+
+def test_waterfall_explicit_range_wins_over_days(client: TestClient) -> None:
+    """§waterfall-period: the PeriodPicker's custom range (explicit
+    start/end) filters the window — the trailing-days fallback must not
+    leak deposits outside the selected range."""
+    _login(client)
+    # A deposit inside the custom range and one far outside it.
+    _create_transaction(
+        client,
+        description="JANUARY PAYROLL",
+        amount="2500.00",
+        date="2026-01-15T00:00:00",
+    )
+    _create_transaction(
+        client,
+        description="OUT OF RANGE",
+        amount="999.00",
+        date=date.today().isoformat() + "T00:00:00",
+    )
+
+    data = client.get(
+        f"{WATERFALL_URL}?start=2026-01-01&end=2026-01-31"
+    ).json()
+    assert data["net_deposits"] == "2500.00"
+    by_source = {row["source"]: row["amount"] for row in data["by_source"]}
+    assert by_source == {"Unassigned": "2500.00"}
+    assert data["period_start"].startswith("2026-01-01")
+    assert data["period_end"].startswith("2026-01-31")
+
+    # The days fallback still works for callers without a range.
+    fallback = client.get(f"{WATERFALL_URL}?days=1").json()
+    assert fallback["net_deposits"] == "999.00"
+
+
+def test_waterfall_explicit_range_validation(client: TestClient) -> None:
+    """Inverted and oversized ranges are 400s (the picker's wording)."""
+    _login(client)
+    inverted = client.get(f"{WATERFALL_URL}?start=2026-02-01&end=2026-01-01")
+    assert inverted.status_code == 400
+    assert "on or before" in inverted.json()["detail"]
+
+    oversized = client.get(
+        f"{WATERFALL_URL}?start=2015-01-01&end=2026-12-23"
+    )
+    assert oversized.status_code == 400
+    assert "3650" in oversized.json()["detail"]
+
 def test_bind_source_wires_unbound_income_rows(client: TestClient) -> None:
     """PUT /sources/{id}/bind bulk-binds unbound income rows (the
     "income from where" wiring for already-imported deposits)."""

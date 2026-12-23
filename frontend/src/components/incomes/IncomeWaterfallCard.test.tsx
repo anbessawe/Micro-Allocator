@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { IncomeWaterfallCard } from "@/components/incomes/IncomeWaterfallCard";
+import type { PeriodRange } from "@/components/common/PeriodPicker";
 import { api } from "@/lib/api";
 import type { IncomeWaterfallResponse } from "@/types";
 
@@ -16,6 +17,13 @@ vi.mock("@/lib/api", () => ({
   login: vi.fn(),
   logout: vi.fn(),
 }));
+
+/** A trailing-days preset — the card must fetch ``?days=30`` for it. */
+const PRESET: PeriodRange = { kind: "preset", days: 30 };
+const PRESET_PATH = "/api/incomes/waterfall?days=30";
+/** An explicit range — the card must fetch ``?start=…&end=…`` for it. */
+const RANGE: PeriodRange = { kind: "range", start: "2026-01-01", end: "2026-01-31" };
+const RANGE_PATH = "/api/incomes/waterfall?start=2026-01-01&end=2026-01-31";
 
 const WATERFALL: IncomeWaterfallResponse = {
   period_start: "2026-09-22T00:00:00",
@@ -54,8 +62,8 @@ describe("IncomeWaterfallCard", () => {
   });
 
   it("renders the waterfall, breakdowns and the W-2 placeholder", async () => {
-    stubApiGet();
-    render(<IncomeWaterfallCard />);
+    stubApiGet({ [PRESET_PATH]: WATERFALL });
+    render(<IncomeWaterfallCard period={PRESET} />);
 
     await waitFor(() => {
       expect(
@@ -77,12 +85,24 @@ describe("IncomeWaterfallCard", () => {
     // D5/D12: the W-2 variance is a placeholder until a W-2 exists.
     expect(screen.getByText("W-2 baseline pending")).toBeInTheDocument();
 
-    expect(api.get).toHaveBeenCalledWith("/api/incomes/waterfall?days=90");
+    expect(api.get).toHaveBeenCalledWith(PRESET_PATH);
+  });
+
+  it("fetches the page's explicit custom range (§waterfall-period)", async () => {
+    stubApiGet({ [RANGE_PATH]: WATERFALL });
+    render(<IncomeWaterfallCard period={RANGE} />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Gross-to-net waterfall"),
+      ).toBeInTheDocument();
+    });
+    expect(api.get).toHaveBeenCalledWith(RANGE_PATH);
   });
 
   it("renders the W-2 baseline badge and variance when a W-2 exists", async () => {
     stubApiGet({
-      "/api/incomes/waterfall?days=90": {
+      [PRESET_PATH]: {
         ...WATERFALL,
         w2_baseline: "90000.00",
         w2_issuer: "ACME CORP",
@@ -90,7 +110,7 @@ describe("IncomeWaterfallCard", () => {
         deposits_vs_gross: "-85000.00",
       },
     });
-    render(<IncomeWaterfallCard />);
+    render(<IncomeWaterfallCard period={PRESET} />);
 
     await waitFor(() => {
       expect(
@@ -104,8 +124,8 @@ describe("IncomeWaterfallCard", () => {
   });
 
   it("shows the error state when the fetch fails", async () => {
-    stubApiGet({ "/api/incomes/waterfall?days=90": new Error("Waterfall blew up") });
-    render(<IncomeWaterfallCard />);
+    stubApiGet({ [PRESET_PATH]: new Error("Waterfall blew up") });
+    render(<IncomeWaterfallCard period={PRESET} />);
 
     await waitFor(() => {
       expect(screen.getByText("Waterfall blew up")).toBeInTheDocument();

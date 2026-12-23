@@ -3,11 +3,14 @@
 Sources CRUD, the editable allocation vocabulary, and the
 gross-to-net waterfall report. The waterfall is deterministic and
 LLM-free; money travels as decimal strings (Decimal TEXT rule).
+
+No ``from __future__ import annotations``: the ``Optional[date]`` query
+params must resolve eagerly — pydantic's TypeAdapter chokes on the
+ForwardRef the future import creates (the sections router does the same).
 """
 
-from __future__ import annotations
-
-from typing import List
+from datetime import date, datetime
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
@@ -179,11 +182,28 @@ def remove_allocation(
 @router.get("/waterfall", response_model=IncomeWaterfallResponse)
 def income_waterfall(
     days: int = Query(default=90, ge=1, le=3650),
+    start: Optional[date] = Query(default=None),
+    end: Optional[date] = Query(default=None),
     db: Session = Depends(get_db),
     _user: str = Depends(require_user),
 ) -> IncomeWaterfallResponse:
-    """The gross-to-net waterfall report (§5.6 Incomes row, D4/D5/D12)."""
-    data = incomes_service.income_waterfall(db, days)
+    """The gross-to-net waterfall report (§5.6 Incomes row, D4/D5/D12).
+
+    ``start``/``end`` (ISO dates, the PeriodPicker's custom range) win over
+    the trailing ``days`` window; an inverted or oversized range is a 400.
+    """
+    window_start = (
+        datetime(start.year, start.month, start.day) if start is not None else None
+    )
+    window_end = (
+        datetime(end.year, end.month, end.day, 23, 59, 59, 999999)
+        if end is not None
+        else None
+    )
+    try:
+        data = incomes_service.income_waterfall(db, days, window_start, window_end)
+    except ValueError as exc:
+        raise bad_request(exc) from exc
     return IncomeWaterfallResponse.model_validate(
         {
             **data,

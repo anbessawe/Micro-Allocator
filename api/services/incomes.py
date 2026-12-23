@@ -82,6 +82,25 @@ def _period(days: int) -> Tuple[datetime, datetime]:
     return start, end
 
 
+def _resolve_period(
+    start: Optional[datetime], end: Optional[datetime], days: int
+) -> Tuple[datetime, datetime]:
+    """An explicit ``start``/``end`` window wins, else the trailing ``days``.
+
+    The PeriodPicker UI sends explicit ISO dates (month presets, year+month,
+    or a custom from/to); the trailing window remains the fallback for
+    callers that only know the day count. Mirrors sections' ``_period_range``
+    so the waterfall agrees with the other section reports.
+    """
+    if start is not None and end is not None:
+        if start > end:
+            raise ValueError("The range start must be on or before its end.")
+        if (end - start).days > 3650:
+            raise ValueError("The range must span at most 3650 days.")
+        return start, end
+    return _period(days)
+
+
 # ---------------------------------------------------------------------------
 # Sources CRUD
 # ---------------------------------------------------------------------------
@@ -296,7 +315,12 @@ def _allocations_by_transaction(db: Session) -> Dict[int, List[Dict[str, Any]]]:
 # ---------------------------------------------------------------------------
 
 
-def income_waterfall(db: Session, days: int = 90) -> Dict[str, Any]:
+def income_waterfall(
+    db: Session,
+    days: int = 90,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+) -> Dict[str, Any]:
     """Aggregate the period window into the gross-to-net waterfall shape.
 
     ``net_deposits`` — positive non-transfer income transactions in the
@@ -306,14 +330,17 @@ def income_waterfall(db: Session, days: int = 90) -> Dict[str, Any]:
     transactions with no bound source). ``by_allocation`` — per
     vocabulary name. ``w2_baseline`` — the latest W-2 box-1 gross with
     ``deposits_vs_gross`` variance (zero/absent until the W-2 exists,
-    D5/D12).
+    D5/D12). An explicit ``start``/``end`` window (the PeriodPicker's
+    custom range) wins over the trailing ``days`` window.
     """
-    start, end = _period(days)
+    window_start, window_end = _resolve_period(start, end, days)
     transfers = _transfer_names(db)
     transactions = [
         tx
         for tx in db.scalars(
-            select(Transaction).where(Transaction.date >= start, Transaction.date <= end)
+            select(Transaction).where(
+                Transaction.date >= window_start, Transaction.date <= window_end
+            )
         ).all()
         if tx.category not in transfers and parse_decimal(tx.amount) > ZERO
     ]
@@ -342,8 +369,8 @@ def income_waterfall(db: Session, days: int = 90) -> Dict[str, Any]:
     w2_baseline, w2_issuer, w2_year = _latest_w2(db)
 
     return {
-        "period_start": start,
-        "period_end": end,
+        "period_start": window_start,
+        "period_end": window_end,
         "net_deposits": net_deposits,
         "allocated": allocated,
         "unallocated": net_deposits - allocated,
