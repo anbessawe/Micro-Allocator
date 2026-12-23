@@ -98,10 +98,12 @@ export interface DocumentQueueItem extends QueueItemBase {
   /** S1: bank-statement account binding — label → chosen account id
    *  (null = leave unbound). Only populated for bank statements. */
   accountSelections: Record<string, number | null>;
-  /** The statement preview's create-new flow: per-label account drafts
-   *  (a label whose entry is present creates an account at commit; the
-   *  draft's fields are the user's edits of the parsed label spec). */
-  accountDrafts: Record<string, AccountDraft>;
+  /** The statement preview's create-new flow: per-label account drafts.
+   *  ``{ draft, open: true }`` = the form is showing (the entry holds the
+   *  form's live state); ``{ draft, open: false }`` = a SAVED draft (the
+   *  form hides behind an Edit button and the draft creates an account at
+   *  commit). An absent entry = the label is untouched. */
+  accountDrafts: Record<string, { draft: AccountDraft; open: boolean }>;
   /** §11.5b: whether this item's TIN/EIN row is revealed. */
   tinRevealed: boolean;
   commitResult: DocumentCommitResult | null;

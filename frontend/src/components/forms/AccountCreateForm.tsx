@@ -58,7 +58,7 @@ export function AccountCreateForm({
   idPrefix: string;
   draft: AccountDraft;
   onChange: (draft: AccountDraft) => void;
-  onSubmit: () => void;
+  onSubmit: (draft: AccountDraft) => void;
   onCancel: () => void;
   busy?: boolean;
   /** The Label field's hint (e.g. "Defaults to the CSV's account label"). */
@@ -74,7 +74,7 @@ export function AccountCreateForm({
       return;
     }
     setError(null);
-    onSubmit();
+    onSubmit(draft);
   }
 
   return (

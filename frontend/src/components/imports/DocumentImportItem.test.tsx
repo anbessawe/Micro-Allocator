@@ -695,25 +695,31 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     expect(onAccountDraftChange).toHaveBeenCalledWith(
       "EveryDay Checking - 7077096985",
       {
-        institution: "EveryDay",
-        kind: "checking",
-        account_number: "7077096985",
-        label: "EveryDay Checking - 7077096985",
-        display_name: "",
+        open: true,
+        draft: {
+          institution: "EveryDay",
+          kind: "checking",
+          account_number: "7077096985",
+          label: "EveryDay Checking - 7077096985",
+          display_name: "",
+        },
       },
     );
   });
 
-  it("swaps the Select for the create form while a draft is open", () => {
+  it("shows the create form while a draft entry is open", () => {
     renderBankItem(
       {
         accountDrafts: {
           "EveryDay Checking - 7077096985": {
-            institution: "EveryDay",
-            kind: "checking",
-            account_number: "7077096985",
-            label: "EveryDay Checking - 7077096985",
-            display_name: "My Checking",
+            open: true,
+            draft: {
+              institution: "EveryDay",
+              kind: "checking",
+              account_number: "7077096985",
+              label: "EveryDay Checking - 7077096985",
+              display_name: "My Checking",
+            },
           },
         },
       },
@@ -723,17 +729,53 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     expect(screen.getByLabelText("Display name")).toHaveValue("My Checking");
   });
 
-  it("Cancel routes the draft close through onAccountDraftChange", () => {
+  it("Edit on a saved draft reopens the form from the parser (entry drops)", () => {
+    const onAccountDraftChange = vi.fn();
+    const saved = {
+      institution: "EveryDay",
+      kind: "checking" as const,
+      account_number: "7077096985",
+      label: "EveryDay Checking - 7077096985",
+      display_name: "My Checking",
+    };
+    renderBankItem(
+      {
+        accountDrafts: {
+          "EveryDay Checking - 7077096985": { open: false, draft: saved },
+        },
+      },
+      { onAccountDraftChange },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(onAccountDraftChange).toHaveBeenCalledWith(
+      "EveryDay Checking - 7077096985",
+      {
+        open: true,
+        draft: {
+          institution: "EveryDay",
+          kind: "checking",
+          account_number: "7077096985",
+          label: "EveryDay Checking - 7077096985",
+          display_name: "",
+        },
+      },
+    );
+  });
+
+  it("Cancel on a fresh form removes the entry (back to the buttons)", () => {
     const onAccountDraftChange = vi.fn();
     renderBankItem(
       {
         accountDrafts: {
           "EveryDay Checking - 7077096985": {
-            institution: "EveryDay",
-            kind: "checking",
-            account_number: "7077096985",
-            label: "EveryDay Checking - 7077096985",
-            display_name: "My Checking",
+            open: true,
+            draft: {
+              institution: "EveryDay",
+              kind: "checking",
+              account_number: "7077096985",
+              label: "EveryDay Checking - 7077096985",
+              display_name: "",
+            },
           },
         },
       },
@@ -742,21 +784,24 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onAccountDraftChange).toHaveBeenCalledWith(
       "EveryDay Checking - 7077096985",
-      null,
+      undefined,
     );
   });
 
-  it("edits a draft through onAccountDraftChange and commits it on submit", () => {
+  it("edits the open form through onAccountDraftChange", () => {
     const onAccountDraftChange = vi.fn();
     renderBankItem(
       {
         accountDrafts: {
           "EveryDay Checking - 7077096985": {
-            institution: "EveryDay",
-            kind: "checking",
-            account_number: "7077096985",
-            label: "EveryDay Checking - 7077096985",
-            display_name: "",
+            open: true,
+            draft: {
+              institution: "EveryDay",
+              kind: "checking",
+              account_number: "7077096985",
+              label: "EveryDay Checking - 7077096985",
+              display_name: "",
+            },
           },
         },
       },
@@ -767,34 +812,35 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     });
     expect(onAccountDraftChange).toHaveBeenCalledWith(
       "EveryDay Checking - 7077096985",
-      expect.objectContaining({ display_name: "Capital One" }),
+      expect.objectContaining({
+        open: true,
+        draft: expect.objectContaining({ display_name: "Capital One" }),
+      }),
     );
   });
 
-  it("the form's Create account keeps the draft; the card's button commits", () => {
+  it("Save draft hides the form behind the Edit button; the card commits", () => {
     const onAccountDraftChange = vi.fn();
     const onCommit = vi.fn();
+    const saved = {
+      institution: "EveryDay",
+      kind: "checking" as const,
+      account_number: "7077096985",
+      label: "EveryDay Checking - 7077096985",
+      display_name: "My Checking",
+    };
     renderBankItem(
       {
         accountDrafts: {
-          "EveryDay Checking - 7077096985": {
-            institution: "EveryDay",
-            kind: "checking",
-            account_number: "7077096985",
-            label: "EveryDay Checking - 7077096985",
-            display_name: "My Checking",
-          },
+          "EveryDay Checking - 7077096985": { open: false, draft: saved },
         },
       },
       { onAccountDraftChange, onCommit },
     );
-    // The form's button only keeps the draft (create ≠ commit).
-    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
-    expect(onAccountDraftChange).toHaveBeenCalledWith(
-      "EveryDay Checking - 7077096985",
-      expect.objectContaining({ display_name: "My Checking" }),
-    );
-    expect(onCommit).not.toHaveBeenCalled();
+    // A saved draft shows the bound-name caption + Edit, not the form.
+    expect(screen.getByText(/New account:/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Institution")).toBeNull();
     // The card's contextual button says what the commit will do.
     expect(
       screen.getByRole("button", { name: "Create account & commit" }),
@@ -805,11 +851,92 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     expect(onCommit).toHaveBeenCalledTimes(1);
   });
 
-  it("the card's button stays plain Commit without an open draft", () => {
+  it("the form's Save draft stores the entry closed", () => {
+    const onAccountDraftChange = vi.fn();
+    const onCommit = vi.fn();
+    renderBankItem(
+      {
+        accountDrafts: {
+          "EveryDay Checking - 7077096985": {
+            open: true,
+            draft: {
+              institution: "EveryDay",
+              kind: "checking",
+              account_number: "7077096985",
+              label: "EveryDay Checking - 7077096985",
+              display_name: "My Checking",
+            },
+          },
+        },
+      },
+      { onAccountDraftChange, onCommit },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    expect(onAccountDraftChange).toHaveBeenCalledWith(
+      "EveryDay Checking - 7077096985",
+      {
+        open: false,
+        draft: expect.objectContaining({ display_name: "My Checking" }),
+      },
+    );
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it("Remove on a saved draft drops the entry (buttons return)", () => {
+    const onAccountDraftChange = vi.fn();
+    const saved = {
+      institution: "EveryDay",
+      kind: "checking" as const,
+      account_number: "7077096985",
+      label: "EveryDay Checking - 7077096985",
+      display_name: "My Checking",
+    };
+    renderBankItem(
+      {
+        accountDrafts: {
+          "EveryDay Checking - 7077096985": { open: false, draft: saved },
+        },
+      },
+      { onAccountDraftChange },
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Remove the new-account draft for EveryDay Checking - 7077096985",
+      }),
+    );
+    expect(onAccountDraftChange).toHaveBeenCalledWith(
+      "EveryDay Checking - 7077096985",
+      undefined,
+    );
+  });
+
+  it("the card's button stays plain Commit without a saved draft", () => {
     const onCommit = vi.fn();
     renderBankItem({}, { onCommit });
     expect(screen.getByRole("button", { name: "Commit" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Commit" }));
     expect(onCommit).toHaveBeenCalledTimes(1);
+  });
+
+  it("an open (unsaved) form does not change the Commit label", () => {
+    const onCommit = vi.fn();
+    renderBankItem(
+      {
+        accountDrafts: {
+          "EveryDay Checking - 7077096985": {
+            open: true,
+            draft: {
+              institution: "EveryDay",
+              kind: "checking",
+              account_number: "7077096985",
+              label: "EveryDay Checking - 7077096985",
+              display_name: "",
+            },
+          },
+        },
+      },
+      { onCommit },
+    );
+    expect(screen.getByRole("button", { name: "Commit" })).toBeInTheDocument();
   });
 });

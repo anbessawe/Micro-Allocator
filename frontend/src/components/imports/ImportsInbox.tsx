@@ -662,8 +662,10 @@ export function ImportsInbox() {
     const labels = item.preview.account_labels ?? [];
     const drafts = item.accountDrafts ?? {};
     const specs = labels.map((label) => {
-      const draft = drafts[label];
-      if (draft === undefined) return null;
+      const entry = drafts[label];
+      // Only SAVED drafts (``open: false``) create an account at commit.
+      if (entry === undefined || entry.open) return null;
+      const draft = entry.draft;
       return {
         institution: draft.institution.trim(),
         kind: draft.kind,
@@ -675,18 +677,21 @@ export function ImportsInbox() {
     return specs.some((spec) => spec !== null) ? specs : undefined;
   }
 
-  /** The draft update for one statement label (null closes the form). */
+  /** The draft update for one statement label: ``entry`` replaces the
+   *  label's draft entry wholesale (``undefined`` removes it — the label
+   *  returns to the binding buttons). The entry carries the form's live
+   *  state while open and the saved draft after "Save draft". */
   function handleAccountDraftChange(
     key: string,
     label: string,
-    draft: AccountDraft | null,
+    entry: { draft: AccountDraft; open: boolean } | undefined,
   ): void {
     patchDocumentItem(key, (item) => {
       const drafts = { ...(item.accountDrafts ?? {}) };
-      if (draft === null) {
+      if (entry === undefined) {
         delete drafts[label];
       } else {
-        drafts[label] = draft;
+        drafts[label] = entry;
       }
       return { ...item, accountDrafts: drafts };
     });
@@ -1099,8 +1104,8 @@ export function ImportsInbox() {
                 onAccountSelectionChange={(label, accountId) =>
                   handleDocumentAccountSelection(item.key, label, accountId)
                 }
-                onAccountDraftChange={(label, draft) =>
-                  handleAccountDraftChange(item.key, label, draft)
+                onAccountDraftChange={(label, entry) =>
+                  handleAccountDraftChange(item.key, label, entry)
                 }
                 createBusy={documentItem.status === "committing"}
                 onChangeKind={(kind) => handleChangeKind(item.key, kind)}

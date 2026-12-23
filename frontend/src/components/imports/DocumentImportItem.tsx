@@ -326,7 +326,10 @@ export interface DocumentImportItemProps {
   onAccountSelectionChange?: (label: string, accountId: number | null) => void;
   /** The create-new flow: per-label draft open/close + edit (the commit
    *  creates the account from the draft when the label's draft is present). */
-  onAccountDraftChange?: (label: string, draft: AccountDraft | null) => void;
+  onAccountDraftChange?: (
+    label: string,
+    entry: { draft: AccountDraft; open: boolean } | undefined,
+  ) => void;
   /** True while this item's commit request is in flight (the create form's
    *  buttons disable with it). */
   createBusy?: boolean;
@@ -390,20 +393,47 @@ export function DocumentImportItem({
     preview !== null && kind === "bank_statement"
       ? bankRows(preview.fields)
       : [];
-  /** The create-new flow: a label whose draft is present creates its
-   *  account at commit; the form shows while the draft exists. */
+  /** The create-new flow: a label's draft entry holds ``{ draft, open }``.
+   *  ``open: true`` = the form is showing (the entry is the form's live
+   *  state); ``open: false`` = a SAVED draft — the form hides behind an
+   *  Edit button and the draft creates an account at commit. */
   const accountDrafts = item.accountDrafts ?? {};
-  function draftFor(label: string): AccountDraft | undefined {
-    return accountDrafts[label];
+  function savedDraftFor(label: string): AccountDraft | undefined {
+    const entry = accountDrafts[label];
+    return entry !== undefined && !entry.open ? entry.draft : undefined;
   }
-  function openDraft(label: string) {
+  function isDraftOpen(label: string): boolean {
+    const entry = accountDrafts[label];
+    return entry !== undefined && entry.open;
+  }
+  /** The parser's pre-fill for a label with no saved draft yet (the form
+   *  seeds itself from this on first open). */
+  function parsedSeedFor(label: string): AccountDraft {
     const parsed = parseAccountLabel(label);
-    onAccountDraftChange?.(label, {
+    return {
       institution: parsed?.institution ?? "",
       kind: parsed?.kind ?? "checking",
       account_number: parsed?.account_number ?? "",
       label: parsed?.label ?? label,
       display_name: "",
+    };
+  }
+  /** The saved draft's display name (the precedence rule applied to the
+   *  draft's own fields — no account row exists yet). */
+  function draftDisplayName(draft: AccountDraft): string {
+    const name = draft.display_name.trim();
+    if (name !== "") return name;
+    if (draft.label.trim() !== "") return draft.label.trim();
+    return draft.institution.trim() !== ""
+      ? draft.institution.trim()
+      : draft.account_number.trim();
+  }
+  /** Open the form (the "New account…" / "Edit" buttons) — always from a
+   *  fresh parse of the label, so re-editing starts clean. */
+  function openDraft(label: string) {
+    onAccountDraftChange?.(label, {
+      draft: parsedSeedFor(label),
+      open: true,
     });
   }
   // Every editable value must be a valid whole number/decimal/empty before
@@ -420,15 +450,17 @@ export function DocumentImportItem({
   }
 
   /** What the card's Commit button will do, stated on the button itself:
-   *  an open draft means "create the account and commit"; otherwise the
+   *  a SAVED draft means "create the account and commit"; otherwise the
    *  plain commit (bound or unbound per the panel's choices). */
   const commitLabel = (() => {
     if (item.status === "committing") return "Saving…";
-    const drafts = Object.keys(item.accountDrafts ?? {});
-    if (drafts.length > 0) {
-      return drafts.length === 1
+    const savedCount = Object.values(item.accountDrafts ?? {}).filter(
+      (entry) => !entry.open,
+    ).length;
+    if (savedCount > 0) {
+      return savedCount === 1
         ? "Create account & commit"
-        : `Create ${drafts.length} accounts & commit`;
+        : `Create ${savedCount} accounts & commit`;
     }
     return "Commit";
   })();
@@ -596,7 +628,8 @@ export function DocumentImportItem({
                   <div className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
                     {(preview.account_labels ?? []).map((label, index) => {
                       const match = preview.account_matches?.[index] ?? null;
-                      const draft = draftFor(label);
+                      const saved = savedDraftFor(label);
+                      const formOpen = isDraftOpen(label);
                       const selection =
                         item.accountSelections[label] ??
                         (match !== null ? match.id : null);
@@ -611,24 +644,76 @@ export function DocumentImportItem({
                           >
                             {label}
                           </Label>
-                          {draft !== undefined ? (
+                          {formOpen ? (
                             <AccountCreateForm
                               idPrefix={`account-new-${item.key}-${index}`}
-                              draft={draft}
-                              onChange={(next) => onAccountDraftChange?.(label, next)}
-                              onSubmit={() => {
-                                // "Create account" only KEEPS the draft —
-                                // creating and committing are different
-                                // actions; the card's contextual Commit
-                                // button ("Create account & commit") is the
-                                // one that fires.
-                                onAccountDraftChange?.(label, draft);
+                              draft={
+                                accountDrafts[label] !== undefined
+                                  ? accountDrafts[label].draft
+                                  : parsedSeedFor(label)
+                              }
+                              onChange={(next) =>
+                                onAccountDraftChange?.(label, {
+                                  draft: next,
+                                  open: true,
+                                })
+                              }
+                              onSubmit={(filled) => {
+                                // "Save draft" SAVES the form's current
+                                // state — the form hides behind an Edit
+                                // button and the card's contextual Commit
+                                // ("Create account & commit") creates the
+                                // account with the rows.
+                                onAccountDraftChange?.(label, {
+                                  draft: filled,
+                                  open: false,
+                                });
                               }}
-                              onCancel={() => onAccountDraftChange?.(label, null)}
+                              onCancel={() =>
+                                onAccountDraftChange?.(
+                                  label,
+                                  saved !== undefined
+                                    ? { draft: saved, open: false }
+                                    : undefined,
+                                )
+                              }
                               busy={createBusy || busy}
-                              submitLabel="Create account"
-                              labelHint="Keeps the draft — the Commit button below creates the account and imports the rows."
+                              submitLabel="Save draft"
+                              labelHint="Saves the draft — the Commit button below creates the account and imports the rows."
                             />
+                          ) : saved !== undefined ? (
+                            <div className="flex flex-col gap-1.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <p className="text-xs text-muted-foreground">
+                                  New account:{" "}
+                                  <span className="font-medium text-foreground">
+                                    {draftDisplayName(saved)}
+                                  </span>{" "}
+                                  {saved.account_number !== "" &&
+                                    `(${saved.account_number})`}{" "}
+                                  — the commit creates it.
+                                </p>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => openDraft(label)}
+                                >
+                                  Edit
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() =>
+                                    onAccountDraftChange?.(label, undefined)
+                                  }
+                                  aria-label={`Remove the new-account draft for ${label}`}
+                                >
+                                  Remove
+                                </Button>
+                              </div>
+                            </div>
                           ) : (
                             <div className="flex flex-col gap-1.5">
                               <div className="flex flex-wrap items-center gap-2">
