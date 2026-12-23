@@ -114,7 +114,7 @@ deterministic side never calls it.
 | `lib/hooks.ts` | `useAsyncData` (the data-fetch pattern everywhere) |
 | `lib/accounts.ts` | **Pure helpers, already unit-tested**: `bankCommitAccountIds` (label→ids for commit), `defaultBankSelections` (preview→selections), `groupAccountsByKind`, `accountDisplayName` |
 | `lib/importQueue.ts` | Queue item types: `DocumentQueueItem.accountSelections` (99), `CsvQueueItem.accountId` (115), `planScan`, `itemKey` |
-| `lib/documents.ts` | `bankRows`, `describeCommit` (297), `mortgageScheduleSeed` (317), `commitFieldsFor`, `editableFieldsFor` |
+| `lib/documents.ts` | `bankRows`, `describeCommit` (297), `mortgageScheduleSeed` (317), `commitFieldsFor` (carries the preview's non-row bank fields verbatim — `rows_status`/`ending_balance`/`ending_balance_date`/`account_type`), `editableFieldsFor` |
 | `lib/format.ts` | `safeErrorMessage`, `formatDateTime`, money formatters |
 | `lib/` (others) | `banking.ts`, `budget.ts`, `cashflow.ts`, `incomes.ts`, `mortgage.ts`, `recurring.ts`, `scenarios.ts`, `tax.ts`, `alerts.ts`, `baselines.ts`, `deflate.ts` — each with a co-located `.test.ts` |
 | `components/ui/` | shadcn-style primitives (Button, Card, Select, Alert, Input, Label, Badge…). **No Dialog/Modal primitive exists** — popups are inline panels or sonner toasts |
@@ -136,9 +136,9 @@ deterministic side never calls it.
 
 | Suite | Command | Baseline |
 |---|---|---|
-| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **492 green** (§12.7zg mortgage-statement delete on top of §12.7ze–zf + zc + zd + §12.7y/§12.7z/§12.7za/§12.7yb) |
+| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **493 green** (§12.7ze follow-up: the UI commit carries the ending-balance fields, on top of §12.7zg + §12.7ze–zf/zc/zd + §12.7y/§12.7z/§12.7za/§12.7yb) |
 | Backend (venv alt) | `PY=…/ma-venv/bin/python; $PY -m pytest` | same |
-| Frontend | `cd frontend && npm run test` (vitest) | **554 green** |
+| Frontend | `cd frontend && npm run test` (vitest) | **556 green** |
 | Frontend build/typecheck | `cd frontend && npm run build` + `npx tsc --noEmit` | must pass |
 | Golden fixtures | `tests/test_golden_fixtures.py` — pins the full prod-shaped statement commits incl. `account_ids` alignment/dup/short-list degradation |
 
