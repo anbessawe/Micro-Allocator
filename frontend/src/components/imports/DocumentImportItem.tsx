@@ -717,17 +717,43 @@ export function DocumentImportItem({
                           ) : (
                             <div className="flex flex-col gap-1.5">
                               <div className="flex flex-wrap items-center gap-2">
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant={selection === null ? "default" : "outline"}
-                                  onClick={() =>
-                                    onAccountSelectionChange(label, null)
+                                <Select
+                                  value={
+                                    selection === null
+                                      ? UNBOUND_VALUE
+                                      : String(selection)
                                   }
-                                  aria-pressed={selection === null}
+                                  onValueChange={(value) =>
+                                    onAccountSelectionChange(
+                                      label,
+                                      value === UNBOUND_VALUE ? null : Number(value),
+                                    )
+                                  }
                                 >
-                                  Leave unbound
-                                </Button>
+                                  <SelectTrigger
+                                    id={`account-select-${item.key}-${index}`}
+                                    className="h-8 w-56"
+                                    aria-label={`Bind ${label} to an account`}
+                                  >
+                                    <SelectValue placeholder="Choose account" />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value={UNBOUND_VALUE}>
+                                      Leave unbound
+                                    </SelectItem>
+                                    {accounts.map((account) => (
+                                      <SelectItem
+                                        key={account.id}
+                                        value={String(account.id)}
+                                      >
+                                        {accountDisplayName(account)}
+                                        {account.account_number !== ""
+                                          ? ` (${account.account_number})`
+                                          : ""}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
                                 <Button
                                   type="button"
                                   size="sm"
@@ -736,45 +762,6 @@ export function DocumentImportItem({
                                 >
                                   New account…
                                 </Button>
-                                {accounts.length > 0 && (
-                                  <Select
-                                    value={
-                                      selection === null
-                                        ? UNBOUND_VALUE
-                                        : String(selection)
-                                    }
-                                    onValueChange={(value) =>
-                                      onAccountSelectionChange(
-                                        label,
-                                        value === UNBOUND_VALUE ? null : Number(value),
-                                      )
-                                    }
-                                  >
-                                    <SelectTrigger
-                                      id={`account-select-${item.key}-${index}`}
-                                      className="h-8 w-44"
-                                      aria-label={`Bind ${label} to an existing account`}
-                                    >
-                                      <SelectValue placeholder="Choose account" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                      <SelectItem value={UNBOUND_VALUE}>
-                                        Leave unbound
-                                      </SelectItem>
-                                      {accounts.map((account) => (
-                                        <SelectItem
-                                          key={account.id}
-                                          value={String(account.id)}
-                                        >
-                                          {accountDisplayName(account)}
-                                          {account.account_number !== ""
-                                            ? ` (${account.account_number})`
-                                            : ""}
-                                        </SelectItem>
-                                      ))}
-                                    </SelectContent>
-                                  </Select>
-                                )}
                               </div>
                               {selection !== null && (
                                 <p className="text-xs text-muted-foreground">
@@ -790,7 +777,7 @@ export function DocumentImportItem({
                                             : "")
                                       : "";
                                   })()}
-                                  {" — use the buttons or the list to change."}
+                                  {" — choose another in the list."}
                                 </p>
                               )}
                             </div>

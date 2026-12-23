@@ -632,16 +632,13 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
 
   it("renders one bind Select per account label", () => {
     renderBankItem();
-    // The panel is explicit buttons now: "Leave unbound" + "New account…"
-    // plus the existing-account Select (only when accounts exist).
+    // One Select per label: "Leave unbound" + the existing accounts, with
+    // a "New account…" button beside it.
     expect(
-      screen.getByRole("button", { name: "Leave unbound" }),
+      screen.getByLabelText("Bind EveryDay Checking - 7077096985 to an account"),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "New account…" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByLabelText("Bind EveryDay Checking - 7077096985 to an existing account"),
     ).toBeInTheDocument();
   });
 
@@ -651,10 +648,14 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     expect(screen.getByText(/Binding to NFCU EveryDay Checking/)).toBeInTheDocument();
   });
 
-  it("routes the Leave unbound button through onAccountSelectionChange", () => {
+  it("routes the Leave unbound Select item through onAccountSelectionChange", () => {
     const onAccountSelectionChange = vi.fn();
     renderBankItem({}, { onAccountSelectionChange });
-    fireEvent.click(screen.getByRole("button", { name: "Leave unbound" }));
+    const select = screen.getByLabelText(
+      "Bind EveryDay Checking - 7077096985 to an account",
+    );
+    fireEvent.click(select);
+    fireEvent.click(screen.getByRole("option", { name: "Leave unbound" }));
     expect(onAccountSelectionChange).toHaveBeenCalledWith(
       "EveryDay Checking - 7077096985",
       null,
@@ -665,7 +666,7 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     const onAccountSelectionChange = vi.fn();
     renderBankItem({}, { onAccountSelectionChange });
     const select = screen.getByLabelText(
-      "Bind EveryDay Checking - 7077096985 to an existing account",
+      "Bind EveryDay Checking - 7077096985 to an account",
     );
     fireEvent.click(select);
     // The matched account is the current selection (no onValueChange); pick
@@ -684,7 +685,9 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
   it("hides the binding block when the parent passes no selection handler", () => {
     renderBankItem({}, { onAccountSelectionChange: undefined });
     expect(
-      screen.queryByRole("button", { name: "Leave unbound" }),
+      screen.queryByLabelText(
+        "Bind EveryDay Checking - 7077096985 to an account",
+      ),
     ).toBeNull();
   });
 

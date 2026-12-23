@@ -119,11 +119,8 @@ export function defaultBankSelections(
   return selections;
 }
 
-/** The binding panel's "leave unbound" choice (a button, not a Select item). */
+/** The binding panel's "leave unbound" choice (the Select's first item). */
 export const UNBOUND_VALUE = "__unbound__";
-
-/** The binding panel's "create a new account" choice. */
-export const NEW_ACCOUNT_VALUE = "__new__";
 /** The statement label parser's kind keywords, in the backend's order
  *  (``_ACCOUNT_KIND_KEYWORDS``): the first hit wins, so "credit card" is
  *  checked before "card" and "money market" before "savings". */
