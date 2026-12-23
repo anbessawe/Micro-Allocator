@@ -664,7 +664,10 @@ def test_bank_commit_row_category_overrides_the_suggestion(
             for transaction in db.query(Transaction).all()
         }
         assert by_description["PUBLIX 1234"].category == "Food & Dining"
-        assert by_description["DILLARDS"].category == "Other Expenses"
+        # §12.7x: DILLARDS matches the seeded clothing rule now — the
+        # per-row override still outranks it, but the blank row takes the
+        # rule's category instead of the sign fallback.
+        assert by_description["DILLARDS"].category == "Clothing"
         assert by_description["ACME PAYROLL"].category == "Salary"
 
 

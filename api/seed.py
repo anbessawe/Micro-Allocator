@@ -35,6 +35,11 @@ DEFAULT_CATEGORIES = [
     ("Housing", "Rent and utilities", False),
     ("Mortgage", "Mortgage payments", False),
     ("Child Support", "Child support payments made", False),
+    # §12.7x: the two spend categories the user's real BofA import needed —
+    # grocery-store rows and retail-clothing rows used to fall to the sign
+    # fallback ("Other Expenses") because only Food & Dining existed.
+    ("Groceries", "Supermarket and grocery store purchases", False),
+    ("Clothing", "Clothing and apparel stores", False),
     ("Food & Dining", "Groceries, restaurants", False),
     ("Transportation", "Gas, public transit, car payments", False),
     ("Insurance", "Life, health, property insurance", False),
@@ -79,16 +84,71 @@ TRANSFER_ALIASES = (
     ("Payment/Credit", "Transfers"),
 )
 
-#: Seeded merchant rules (D10 transfer family). The descriptions live in
-#: the bank statements the user imports, so the rules make the transfer
-#: category deterministic for the built-in patterns' near-misses (NFCU
-#: spells the card payment "Mobile Pmt"; the built-in list has only
-#: "mobile pymt"). Idempotent insert; a user-edited rule keeps its row.
+#: Seeded merchant rules. The descriptions live in the bank statements the
+#: user imports, so the rules make the category deterministic for each
+#: merchant family (D10 transfer family + §12.7x spend families built from
+#: the user's real BofA import). Idempotent insert; a user-edited rule
+#: keeps its row. Matching is a case-insensitive substring of the lowered
+#: description (``_suggest_category``), patterns sorted most-specific first.
 DEFAULT_MERCHANT_RULES = (
+    # D10 transfer family (pre-§12.7x).
     ("mobile pmt", "Transfers"),
     ("paid to", "Transfers"),
     ("withdrwl", "Transfers"),
     ("atm", "Transfers"),
+    # §12.7x grocery stores (the BofA import's PUBLIX/H MART/Merkato rows).
+    ("publix", "Groceries"),
+    ("h mart", "Groceries"),
+    ("merkato", "Groceries"),
+    ("yeshi mart", "Groceries"),
+    ("kroger", "Groceries"),
+    ("safeway", "Groceries"),
+    ("aldi", "Groceries"),
+    ("trader joe", "Groceries"),
+    ("costco", "Groceries"),
+    ("whole foods", "Groceries"),
+    ("walmart", "Groceries"),
+    # §12.7x gas / transport (the import's QT rows — user: "qt is gas").
+    ("qt ", "Transportation"),
+    ("quiktrip", "Transportation"),
+    ("shell", "Transportation"),
+    ("chevron", "Transportation"),
+    ("exxon", "Transportation"),
+    ("mobil", "Transportation"),
+    ("uber", "Transportation"),
+    ("lyft", "Transportation"),
+    # §12.7x clothing/retail apparel (the import's Lowes/Dillards/T.J.Maxx).
+    ("lowes", "Clothing"),
+    ("dillards", "Clothing"),
+    ("t.j. maxx", "Clothing"),
+    ("tj maxx", "Clothing"),
+    ("macys", "Clothing"),
+    ("old navy", "Clothing"),
+    ("gap ", "Clothing"),
+    ("h&m", "Clothing"),
+    ("zara", "Clothing"),
+    ("ross ", "Clothing"),
+    ("marshalls", "Clothing"),
+    # §12.7x restaurants / food (the import's McDonald's/TST*/Square rows).
+    ("mcdonald", "Food & Dining"),
+    ("chick-fil", "Food & Dining"),
+    ("chipotle", "Food & Dining"),
+    ("starbucks", "Food & Dining"),
+    ("tst*", "Food & Dining"),
+    ("tous les jours", "Food & Dining"),
+    ("pizza", "Food & Dining"),
+    ("taco", "Food & Dining"),
+    ("subway", "Food & Dining"),
+    # §12.7x utilities (the import's Comcast/XFINITY row + the user's
+    # Georgia utility payers: DeKalb County water, Georgia Natural Gas, GPC).
+    ("comcast", "Utilities"),
+    ("xfinity", "Utilities"),
+    ("at&t", "Utilities"),
+    ("verizon", "Utilities"),
+    ("t-mobile", "Utilities"),
+    ("dekalb", "Utilities"),
+    ("georgia natural", "Utilities"),
+    ("gpc", "Utilities"),
 )
 
 

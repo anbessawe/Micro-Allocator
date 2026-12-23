@@ -119,10 +119,18 @@ def _percent(part: Decimal, total: Decimal) -> Decimal:
 
 
 def list_categories(db: Session) -> List[FinancialCategory]:
+    """Every category, purely alphabetical (§12.7x).
+
+    The income-first grouping this used to apply made the import
+    grid's Category Selects read non-alphabetically (income categories
+    always on top); the user asked for one alphabetical list, so the
+    sign class no longer orders the list — the Selects group by sign
+    themselves where it matters (``signCompatibleNames``).
+    """
     return list(
         db.scalars(
             select(FinancialCategory).order_by(
-                FinancialCategory.is_income.desc(), FinancialCategory.name
+                func.lower(FinancialCategory.name), FinancialCategory.name
             )
         ).all()
     )

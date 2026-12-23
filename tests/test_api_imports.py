@@ -9,6 +9,7 @@ database.
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event
 
@@ -453,9 +454,11 @@ def test_preview_rejects_oversized_row_counts(client: TestClient) -> None:
 def test_merchant_rules_crud_and_precedence(client: TestClient) -> None:
     _login(client)
     # The seed inserts the D10 transfer-family defaults (mobile pmt /
-    # paid to / withdrwl / atm → Transfers); everything else is user-made.
-    seeded = [item["pattern"] for item in client.get("/api/imports/rules").json()]
-    assert seeded == ["atm", "mobile pmt", "paid to", "withdrwl"]
+    # paid to / withdrwl / atm → Transfers) plus the §12.7x spend families
+    # (publix → Groceries et al.); everything else is user-made.
+    seeded = {item["pattern"] for item in client.get("/api/imports/rules").json()}
+    assert {"atm", "mobile pmt", "paid to", "withdrwl"} <= seeded
+    assert {"publix", "kroger", "qt ", "lowes", "dillards", "comcast"} <= seeded
 
     invalid = client.post(
         "/api/imports/rules",
@@ -466,51 +469,48 @@ def test_merchant_rules_crud_and_precedence(client: TestClient) -> None:
 
     created = client.post(
         "/api/imports/rules",
-        json={"pattern": "  Shop  ", "category": "Entertainment"},
+        json={"pattern": "  Zzz Shop  ", "category": "Entertainment"},
     )
     assert created.status_code == 201, created.text
     rule = created.json()
-    assert rule["pattern"] == "shop"
+    assert rule["pattern"] == "zzz shop"
     assert rule["category"] == "Entertainment"
     assert rule["priority"] == 0
 
     duplicate = client.post(
         "/api/imports/rules",
-        json={"pattern": "SHOP", "category": "Food & Dining"},
+        json={"pattern": "ZZZ SHOP", "category": "Food & Dining"},
     )
     assert duplicate.status_code == 409, duplicate.text
 
     second = client.post(
         "/api/imports/rules",
-        json={"pattern": "coffee shop", "category": "Food & Dining"},
+        json={"pattern": "zzz cafe", "category": "Food & Dining"},
     )
     assert second.status_code == 201, second.text
 
     # Higher priority wins over a longer pattern.
     high = client.post(
         "/api/imports/rules",
-        json={"pattern": "coffee", "category": "Entertainment", "priority": 5},
+        json={"pattern": "zzz", "category": "Entertainment", "priority": 5},
     )
     assert high.status_code == 201, high.text
 
     listed = client.get("/api/imports/rules")
     assert listed.status_code == 200
-    # The seeded transfer defaults stay (priority 0); the user's three
-    # follow, ordered by pattern. The high-priority "coffee" (5) leads.
+    # Ordering contract: priority desc, then pattern asc, then id — so the
+    # high-priority "zzz" (5) leads and the priority-0 zzz siblings sit in
+    # the alphabetical slot of the seeded block (right after "withdrwl").
     names = [item["pattern"] for item in listed.json()]
-    assert names == [
-        "coffee",
-        "atm",
-        "coffee shop",
-        "mobile pmt",
-        "paid to",
-        "shop",
-        "withdrwl",
-    ]
+    assert names[0] == "zzz"
+    user_patterns = {"zzz", "zzz cafe", "zzz shop"}
+    assert user_patterns <= set(names)
+    # All priority-0 rules (seeded + the zzz siblings) sort by pattern.
+    assert names[1:] == sorted(name for name in names[1:])
 
     preview = _preview(
         client,
-        "Date,Description,Amount\n2026-01-05,COFFEE SHOP #42,-4.50\n",
+        "Date,Description,Amount\n2026-01-05,ZZZ CAFE #42,-4.50\n",
     )
     assert preview["rows"][0]["category"] == "Entertainment"
     assert preview["rows"][0]["category_source"] == "rule"
@@ -523,7 +523,7 @@ def test_merchant_rules_crud_and_precedence(client: TestClient) -> None:
 
     preview = _preview(
         client,
-        "Date,Description,Amount\n2026-01-05,COFFEE SHOP #42,-4.50\n",
+        "Date,Description,Amount\n2026-01-05,ZZZ CAFE #42,-4.50\n",
     )
     assert preview["rows"][0]["category"] == "Food & Dining"
 
@@ -537,7 +537,7 @@ def test_merchant_rules_crud_and_precedence(client: TestClient) -> None:
 
     conflict_update = client.put(
         f"/api/imports/rules/{second.json()['id']}",
-        json={"pattern": "SHOP"},
+        json={"pattern": "ZZZ SHOP"},
     )
     assert conflict_update.status_code == 409, conflict_update.text
 
@@ -1320,6 +1320,48 @@ def test_transfer_pattern_covers_atm_withdrawal(client: TestClient) -> None:
     row = preview["rows"][0]
     assert row["category_source"] == "rule"
     assert row["category"] == "Transfers"
+
+
+#: §12.7x golden data: the REAL merchant descriptions from the user's
+#: BofA credit import (prod DB) + the Capital One template. One table, one
+#: test — a new merchant rule is pinned by appending one data row.
+_SEED_RULE_GOLDEN_ROWS = [
+    ("PUBLIX #1777 CHAMBLEE GA", "Groceries"),
+    ("H MART DORAVILLE INC DORAVILLE GA", "Groceries"),
+    ("MERKATO MARKET LLC ATLANTA GA", "Groceries"),
+    ("YESHI MART CLARKSTON GA", "Groceries"),
+    ("KROGER #695 ATLANTA GA", "Groceries"),
+    ("QT 709 ATLANTA GA", "Transportation"),
+    ("QT 795 STONE MOUNTAIN GA", "Transportation"),
+    ("CHEVRON 0207762", "Transportation"),
+    ("LOWES #01119* CHAMBLEE GA", "Clothing"),
+    ("DILLARDS 264 PERIMETER ATLANTA GA", "Clothing"),
+    ("T.J. MAXX #1553 CHAMBLEE GA", "Clothing"),
+    ("MACYS 0362 DORAVILLE GA", "Clothing"),
+    ("MCDONALD'S F36882 DORAVILLE GA", "Food & Dining"),
+    ("TST*SIAM THAI RESTAURANT Decatur GA", "Food & Dining"),
+    ("TOUS LES JOURS DORAVILLE DORAVILLE GA", "Food & Dining"),
+    ("COMCAST / XFINITY 800-266-2278 GA", "Utilities"),
+    ("GEORGIA NATURAL DES:UTIL PAYMT ID:051543525132432", "Utilities"),
+    ("DEKALB CO GA DES:UTL WTRSWR ID:3135229", "Utilities"),
+    ("GPC DES:GPC EFT ID:3261796073CHM", "Utilities"),
+]
+
+
+@pytest.mark.parametrize("description,expected", _SEED_RULE_GOLDEN_ROWS)
+def test_seeded_merchant_rules_cover_real_import_descriptions(
+    client: TestClient, description: str, expected: str
+) -> None:
+    """Every real BofA/Capital One merchant description resolves through a
+    seeded rule to its intended category (table-driven golden test)."""
+    _login(client)
+    preview = _preview(
+        client,
+        f"Date,Description,Amount\n2026-01-05,{description},-12.34\n",
+    )
+    row = preview["rows"][0]
+    assert row["category_source"] == "rule"
+    assert row["category"] == expected
 
 
 def test_recategorize_moves_rows_in_bulk(client: TestClient) -> None:
