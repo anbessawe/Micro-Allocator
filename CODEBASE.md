@@ -70,7 +70,7 @@ deterministic side never calls it.
 |---|---|---|
 | `accounts.py` | `/api/accounts` | CRUD + `/bind`, `/activity/{id}`, `/transfers`, `/reconciliation`, `/forecast` |
 | `documents.py` | `/api/documents` | `/preview`, `/commit`, `/tax-documents`, `/mortgage-statements`, `/mortgage-statements/{id}/schedule-suggestion`, `/payments/mortgage-planner`, DELETE |
-| `imports.py` | `/api/imports` | CSV `/preview`, `/commit`, batch history, merchant rules + `/rules/rerun` (re-apply engine) |
+| `imports.py` | CSV `/preview`, `/commit`, batch history, merchant rules + `/rules/rerun` (re-apply engine) + `/batches/purge` (drop reverted ghosts) |
 | `incomes.py`, `sections.py`, `tracker.py`, `scenarios.py`, `dashboard.py` | various | Incomes waterfall/sources/allocations, section targets, recurring entries & tracker, scenarios, dashboard |
 
 ### 3.3 Services (`api/services/`) — business logic
@@ -78,7 +78,7 @@ deterministic side never calls it.
 | Service | Responsibility | Key symbols |
 |---|---|---|
 | `documents.py` | Document pipeline (PDF/text → LLM extract → validate → commit) | `preview_document`, `commit_document`, `_commit_bank`, `_bank_account_groups` (first-appearance label order), `_resolve_group_account_ids` (account_ids 1:1 alignment), `_match_account_labels` (D11 number matching), `_account_spec_from_label` + `_auto_create_account` (silent auto-create: digits-first → institution+number → label-as-institution; never fails the commit), `suggest_account_label`, `mortgage_schedule_suggestion`, `mortgage_payoff_plan`, `_bank_bridge_csv` (statement rows → imports CSV; optional Category column carries per-row overrides) |
-| `imports.py` | CSV preview/commit/dedupe/merchant rules | `preview_import`, `commit_import`, `_plan_transfer_pairs`, `pair_legs` (cross-group transfer pairing, sign-based), `import_hash`, `list_import_batches`, `unbound_counts_by_batch` (bind-batch card feed), `rerun_rule_engine` (§12.7z: re-apply rules to existing rows; catchall/orphan guard) |
+| `imports.py` | CSV preview/commit/dedupe/merchant rules | `preview_import`, `commit_import`, `_plan_transfer_pairs`, `pair_legs` (cross-group transfer pairing, sign-based), `import_hash`, `list_import_batches`, `unbound_counts_by_batch` (bind-batch card feed), `rerun_rule_engine` (§12.7z: re-apply rules to existing rows; catchall/orphan guard), `purge_reverted_batches` (§12.7za: drop reverted ghost rows) |
 | `accounts.py` | Account CRUD + binding | `create_account` (409 on normalized dup), `normalize_account_number` (digits-only, D11), `find_account`, `bind_transactions`, `account_activity`, `transfers_ledger`, `delete_account` (unbinds, keeps Transfer rows) |
 | `banking.py` | Balance forecasts (S5) + debt summary (D6/D13, slice C) | `banking_balance_forecast`, `debt_summary` (paid-to-date reconstruction: observed balance-delta primary, payment-decomposition fallback, planner fail-safe) |
 | `reconciliation.py` | Deposits/transfers/loans reconciliation (S3) | `reconciliation_report` |
@@ -135,9 +135,9 @@ deterministic side never calls it.
 
 | Suite | Command | Baseline |
 |---|---|---|
-| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **450 green** (§12.7y 93 seeded rules + §12.7z re-run engine + golden row table) |
+| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **454 green** (§12.7y 93 seeded rules + §12.7z re-run engine + §12.7za history purge) |
 | Backend (venv alt) | `PY=…/ma-venv/bin/python; $PY -m pytest` | same |
-| Frontend | `cd frontend && npm run test` (vitest) | **524 green** |
+| Frontend | `cd frontend && npm run test` (vitest) | **534 green** |
 | Frontend build/typecheck | `cd frontend && npm run build` + `npx tsc --noEmit` | must pass |
 | Golden fixtures | `tests/test_golden_fixtures.py` — pins the full prod-shaped statement commits incl. `account_ids` alignment/dup/short-list degradation |
 
