@@ -461,6 +461,9 @@ def test_merchant_rules_crud_and_precedence(client: TestClient) -> None:
     seeded = {item["pattern"] for item in client.get("/api/imports/rules").json()}
     assert {"atm", "mobile pmt", "paid to", "withdrwl", "zelle payment from"} <= seeded
     assert {"publix", "kroger", "qt ", "lowes", "dillards", "comcast"} <= seeded
+    # §12.7zi: the BOA card-payment family is seeded (Transfers), so a
+    # fresh DB never files "PAYMENT FROM CHK …" under a payment category.
+    assert {"payment from chk", "recurring from chk"} <= seeded
 
     invalid = client.post(
         "/api/imports/rules",
@@ -1408,9 +1411,146 @@ def test_withdrawal_pattern_falls_back_without_rules(client: TestClient) -> None
     assert row["category_source"] == "rule"
 
 
-#: §12.7x golden data: the REAL merchant descriptions from the user's
-#: BofA credit import (prod DB) + the Capital One template. One table, one
-#: test — a new merchant rule is pinned by appending one data row.
+def test_sign_aware_rule_chain_prevents_commit_400(client: TestClient) -> None:
+    """§12.7zi: a rule whose target carries the OPPOSITE sign of the row
+    never wins — the commit path 400s the cross-sign pair, so the preview
+    must downgrade the match instead of showing a row that cannot commit.
+
+    The real failures: a positive ``HOMEGOODS …`` row matched the
+    payment-side Shopping rule (created here — the seed has no HomeGoods
+    family), and a positive ``…RECURRING FROM CHK…`` row matched the
+    payment-side Transfers rule via the built-in pattern. Both must
+    resolve commit-safe: the first sign-compatible rule match wins, and a
+    sign-incompatible match falls to the sign fallback / Refund sink.
+    """
+    _login(client)
+    # A payment-side rule the row can mismatch against.
+    client.post(
+        "/api/imports/rules",
+        json={"pattern": "homegoods", "category": "Shopping"},
+    )
+    # A positive row on a payment-side rule target → the Refund sink
+    # (sign-agnostic — the commit accepts), never the opposite-signed
+    # Shopping category.
+    preview = _preview(
+        client,
+        "Date,Description,Amount\n"
+        "2026-06-28,HOMEGOODS #1031 CHAMBLEE GA,64.79\n",
+    )
+    row = preview["rows"][0]
+    assert row["category"] == "Refund"
+    assert row["category_source"] == "mapped"
+    committed = client.post(
+        "/api/imports/commit",
+        json={
+            "rows": [
+                {
+                    "line": row["line"],
+                    "date": row["date"],
+                    "description": row["description"],
+                    "amount": row["amount"],
+                    "category": row["category"],
+                }
+            ],
+        },
+    )
+    assert committed.status_code == 201, committed.text
+
+    # The same description NEGATIVE stays on its rule target (the normal
+    # spend shape — the sign-aware chain only downgrades mismatches).
+    negative = _preview(
+        client,
+        "Date,Description,Amount\n"
+        "2026-06-29,HOMEGOODS #1031 CHAMBLEE GA,-64.79\n",
+    )
+    assert negative["rows"][0]["category"] == "Shopping"
+    assert negative["rows"][0]["category_source"] == "rule"
+
+    # An income-family rule target on a NEGATIVE row downgrades the same
+    # way ("zelle payment from" → Other Income vs a negative Zelle row):
+    # the built-in transfer detection claims it first (sign-safe), so the
+    # commit accepts — the row never lands on an opposite-signed category.
+    refund_row = _preview(
+        client,
+        "Date,Description,Amount\n"
+        "2026-07-02,Zelle payment from DAMTE HAILE Conf# abc123,-25.00\n",
+    )
+    assert refund_row["rows"][0]["category"] == "Transfers"
+    assert refund_row["rows"][0]["category_source"] == "rule"
+
+
+def test_boa_card_payment_family_is_seed_transfers(client: TestClient) -> None:
+    """§12.7zi: the BOA card's own payment rows (checking paying the card
+    down) resolve to Transfers — a transfer accepts either sign, so the
+    commit never 400s them."""
+    _login(client)
+    for description, amount in [
+        ("PAYMENT FROM CHK 5110 CONF#eysx4ox2z", "483.33"),
+        ("ONLINE/MOBILE RECURRING FROM CHK 5110", "127.00"),
+        ("PAYMENT FROM CHK 5110 CONF#1g9tgozkv", "2147.00"),
+    ]:
+        preview = _preview(
+            client, f"Date,Description,Amount\n2026-04-17,{description},{amount}\n"
+        )
+        row = preview["rows"][0]
+        assert row["category"] == "Transfers", (description, row)
+        assert row["category_source"] == "rule"
+        committed = client.post(
+            "/api/imports/commit",
+            json={
+                "rows": [
+                    {
+                        "line": row["line"],
+                        "date": row["date"],
+                        "description": row["description"],
+                        "amount": row["amount"],
+                        "category": row["category"],
+                    }
+                ],
+            },
+        )
+        assert committed.status_code == 201, (description, committed.text)
+
+
+def test_atm_deposit_row_sinks_to_refund(client: TestClient) -> None:
+    """§12.7zi: the BOA debit statements carry positive ``BKOFAMERICA ATM
+    … DEPOSIT`` rows — cash ARRIVING at the ATM (the bank's deposit line),
+    not a withdrawal. The built-in Withdrawals fallback is payment-side, so
+    the positive row would 400 at commit; the §12.7c sign-mismatch sink
+    takes it instead (Refund, sign-agnostic). A NEGATIVE ATM row (the real
+    withdrawal shape) still files under Withdrawals."""
+    _login(client)
+    deposit = _preview(
+        client,
+        "Date,Description,Amount\n"
+        "2026-09-10,BKOFAMERICA ATM 09/10 #000005243 DEPOSIT BUFORD HW,5000.00\n",
+    )
+    row = deposit["rows"][0]
+    assert row["category"] == "Refund", row
+    assert row["category_source"] == "mapped"
+    committed = client.post(
+        "/api/imports/commit",
+        json={
+            "rows": [
+                {
+                    "line": row["line"],
+                    "date": row["date"],
+                    "description": row["description"],
+                    "amount": row["amount"],
+                    "category": row["category"],
+                }
+            ],
+        },
+    )
+    assert committed.status_code == 201, committed.text
+
+    withdrawal = _preview(
+        client,
+        "Date,Description,Amount\n"
+        "2026-09-18,BKOFAMERICA ATM 09/18 #000007555 WITHDRWL,-120.00\n",
+    )
+    assert withdrawal["rows"][0]["category"] == "Withdrawals"
+    assert withdrawal["rows"][0]["category_source"] == "rule"
 _SEED_RULE_GOLDEN_ROWS = [
     ("PUBLIX #1777 CHAMBLEE GA", "Groceries"),
     ("H MART DORAVILLE INC DORAVILLE GA", "Groceries"),
@@ -1467,15 +1607,59 @@ def test_seeded_merchant_rules_cover_real_import_descriptions(
     client: TestClient, description: str, expected: str
 ) -> None:
     """Every real BofA/Capital One merchant description resolves through a
-    seeded rule to its intended category (table-driven golden test)."""
+    seeded rule to its intended category (table-driven golden test).
+
+    §12.7zi: the amount's sign follows the family — an income family's real
+    rows are CREDITS (positive), a payment family's are debits. The old
+    blanket ``-12.34`` let income-family rows pin a sign the sign-aware
+    chain (correctly) demotes to the Refund sink; each income row here now
+    carries its real positive shape.
+    """
     _login(client)
+    income_families = {"Other Income"}
+    amount = "12.34" if expected in income_families else "-12.34"
     preview = _preview(
         client,
-        f"Date,Description,Amount\n2026-01-05,{description},-12.34\n",
+        f"Date,Description,Amount\n2026-01-05,{description},{amount}\n",
     )
     row = preview["rows"][0]
     assert row["category_source"] == "rule"
     assert row["category"] == expected
+
+
+@pytest.mark.parametrize(
+    "description,amount,expected",
+    [
+        # §12.7zi: the real BOA eStmt payment family — positive amounts on
+        # Transfers targets (sign-agnostic via is_transfer).
+        ("PAYMENT FROM CHK 5110 CONF#eysx4ox2z", "483.33", "Transfers"),
+        ("ONLINE/MOBILE RECURRING FROM CHK 5110", "127.00", "Transfers"),
+        ("PAYMENT FROM CHK 5110 CONF#1g9tgozkv", "2147.00", "Transfers"),
+        # §12.7zi: a POSITIVE row on a payment-side spend family (the
+        # HomeGoods credit shape) downgrades to the Refund sign — the
+        # preview's "rule" source becomes "mapped" and the commit accepts.
+        ("HOMEGOODS #1031 CHAMBLEE GA", "64.79", "Refund"),
+        ("LOWES #01119* CHAMBLEE GA", "0.73", "Refund"),
+    ],
+)
+def test_sign_mismatch_rows_resolve_commit_safe(
+    client: TestClient, description: str, amount: str, expected: str
+) -> None:
+    """§12.7zi: sign-mismatched rows never suggest a category the commit
+    would 400 — transfer targets stay "rule", spend families sink to the
+    Refund sign ("mapped")."""
+    _login(client)
+    # The HomeGoods/Lowes spend families the mismatch tests rely on.
+    client.post(
+        "/api/imports/rules",
+        json={"pattern": "homegoods", "category": "Shopping"},
+    )
+    preview = _preview(
+        client, f"Date,Description,Amount\n2026-04-17,{description},{amount}\n"
+    )
+    row = preview["rows"][0]
+    assert row["category"] == expected, (description, row)
+    assert row["category_source"] == ("rule" if expected == "Transfers" else "mapped")
 
 
 def test_recategorize_moves_rows_in_bulk(client: TestClient) -> None:

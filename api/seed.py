@@ -185,6 +185,17 @@ DEFAULT_MERCHANT_RULES = (
     # Capital One CSV exports (Amazon ×99, Spotify ×12, Kindercare ×41,
     # Airbnb, the airlines, the bank fees, Zelle).
     # §12.7y money movement (the debit statements' Zelle/scheduled payments).
+    # §12.7zi: the BOA card's own payment family — "PAYMENT FROM CHK 5110"
+    # and "ONLINE/MOBILE RECURRING FROM CHK 5110" are the checking account
+    # paying the card down (money moving between own accounts), never
+    # income; the 26 eStmt statements carry these rows in every period.
+    # "zelle payment from" must stay LONGER than the bare "zelle" pattern so
+    # the specificity sort keeps the Zelle deposit rows on the income side
+    # (see below); the two new patterns below do not interact with it —
+    # "payment from chk"/"recurring from chk" never occur inside a Zelle
+    # description.
+    ("payment from chk", "Transfers"),
+    ("recurring from chk", "Transfers"),
     # §12.7zd: the two Zelle rows are split by shape — a Zelle DEPOSIT
     # ("Zelle payment from …", the rent/family credits) is money arriving
     # and counts as Other Income; a Zelle PAYMENT SENT stays a transfer
@@ -371,6 +382,14 @@ def seed_defaults(db: Session) -> None:
     _LEGACY_RULE_REPOINT = {
         "withdrwl": ("Transfers", "Withdrawals"),
         "atm": ("Transfers", "Withdrawals"),
+        # §12.7zi: "mobil" was retired from the seed (a substring of
+        # "MOBILE PYMT"/"MOBILE RECURRING FROM CHK"/"MARTA- BREEZE MOBILE"),
+        # but a DB seeded before the retirement still carries the row and it
+        # hijacks the recurring-payment rows. Re-point it to Shopping: the
+        # sign-aware chain (§12.7zi) demotes the mismatched positive rows
+        # anyway, and a real gas row ("MOBIL OIL") keeps Transportation via
+        # the other seeded gas patterns when one matches.
+        "mobil": ("Transportation", "Shopping"),
     }
     for pattern, category in DEFAULT_MERCHANT_RULES:
         existing = existing_rules.get(pattern)

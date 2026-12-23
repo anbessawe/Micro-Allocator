@@ -559,15 +559,16 @@ def _suggest_category(
     rules: Optional[Sequence[MerchantRule]] = None,
     aliases: Optional[Dict[str, str]] = None,
     transfer_names: Optional[frozenset] = None,
+    sign_agnostic_names: Optional[frozenset] = None,
 ) -> Tuple[Optional[str], Literal["bank", "mapped", "new", "rule", "fallback"]]:
     """Suggest a category for a row: bank mapping, merchant rule, fallback.
 
     Applies the §12.1 resolution table with ``row_is_income = amount > 0``.
-    ``rules`` / ``aliases`` / ``transfer_names`` may be pre-loaded (callers
-    looping over many rows pass one shared set to avoid a per-row query);
-    when ``None`` each is loaded from the database here. An empty
-    ``bank_category`` keeps the unchanged behaviour (merchant rule → sign
-    fallback).
+    ``rules`` / ``aliases`` / ``transfer_names`` / ``sign_agnostic_names``
+    may be pre-loaded (callers looping over many rows pass one shared set
+    to avoid a per-row query); when ``None`` each is loaded from the
+    database here. An empty ``bank_category`` keeps the unchanged behaviour
+    (merchant rule → sign fallback).
 
     S2 (D10): a built-in transfer pattern in the description (``PAYMENT TO
     CARD``, ``AUTOPAY PYMT``, ``TRANSFER FROM``/``TRANSFER TO``, ``CREDIT
@@ -575,6 +576,11 @@ def _suggest_category(
     the deterministic detection path for card payments and internal
     transfers. A merchant rule whose target is a transfer category
     (``is_transfer``) also matches regardless of sign.
+
+    §12.7zi: a rule match whose category carries the OPPOSITE sign of the
+    row never wins — the commit path would 400 it. The first sign-
+    compatible match wins; with none compatible the row falls to the Refund
+    sink (sign-agnostic) instead of the mismatched category.
     """
     row_is_income = amount > ZERO
     transfers = _transfer_categories(db) if transfer_names is None else transfer_names
@@ -617,19 +623,52 @@ def _suggest_category(
     )
     matched = [rule for rule in loaded_rules if rule.pattern in lowered]
     matched.sort(key=lambda rule: (-rule.priority, -len(rule.pattern), rule.id))
+    #: §12.7zi: the sign-aware rule chain. The commit path validates the
+    #: row's sign against the category, so a payment-side rule target on a
+    #: positive row (or an income-side target on a negative one) would 400
+    #: at commit while the preview showed the row "ready". The first
+    #: sign-compatible match wins in specificity order. When NO rule match
+    #: is sign-compatible the row remembers the mismatch and falls to the
+    #: built-in transfer detection (sign-safe) and then the Refund sink —
+    #: the sign fallback's catchall would carry the opposite sign and 400
+    #: at commit, so the sink takes the row instead. A row whose best match
+    #: IS compatible never reaches the sink.
+    sign_agnostic = (
+        _sign_agnostic_names(db) if sign_agnostic_names is None else sign_agnostic_names
+    )
+    incompatible_matched = False
     for rule in matched:
-        if rule.category in categories:
+        if rule.category not in categories:
+            continue
+        if (
+            rule.category in transfers
+            or rule.category in sign_agnostic
+            or categories[rule.category] == row_is_income
+        ):
             return rule.category, "rule"
+        incompatible_matched = True
     # §12.7zd: the Withdrawals fallback — an ATM/withdrwl row files under
     # the seeded Withdrawals category even without a rule (the built-in
     # pattern), and NEVER under Transfers (cash the user spends, not an
     # internal transfer). Checked before the transfer-pattern fallback.
+    # §12.7zi: Withdrawals is payment-side, so a POSITIVE "ATM … DEPOSIT"
+    # row (the BOA debit statements carry them) would 400 at commit — the
+    # mismatch sinks to the Refund sign instead (the same §12.7c
+    # sign-mismatch destination the bank-label channel uses).
     if _matches_withdrawal_pattern(description):
         for name in sorted(categories):
             if name.lower() == "withdrawals":
-                return name, "rule"
+                if (
+                    not row_is_income
+                    or refund_name is None
+                    or refund_name not in categories
+                    or refund_name in transfers
+                ):
+                    return name, "rule"
+                return refund_name, "mapped"
     # Built-in transfer detection (D10): patterns win over the sign
-    # fallback so a card payment is never filed as an expense.
+    # fallback so a card payment is never filed as an expense. Transfers
+    # accept EITHER sign by design, so this branch is always sign-safe.
     if transfer_name is not None and transfer_name in categories:
         if _matches_transfer_pattern(description):
             return transfer_name, "rule"
@@ -646,6 +685,21 @@ def _suggest_category(
             if proposed_is_income is not None and proposed_is_income != row_is_income:
                 return refund_name, "mapped"
         return proposed, "new" if proposed is not None else None
+    # §12.7zi: the sign-mismatch sink. Every rule that matched the
+    # description carries the OPPOSITE sign of the row (a negative Zelle
+    # DEPOSIT row whose income rules lost to the built-in transfer
+    # detection; a positive credit on a payment-side merchant family — the
+    # HomeGoods refund shape) and no sign-safe channel claimed it. The sign
+    # fallback would file the row under the opposite-signed catchall and
+    # the commit would 400 it, so the Refund sink takes it instead (the
+    # same destination the bank-label channel uses for a flipped sign).
+    if (
+        incompatible_matched
+        and refund_name is not None
+        and refund_name in categories
+        and refund_name not in transfers
+    ):
+        return refund_name, "mapped"
     fallback_name = "Other Income" if row_is_income else "Other Expenses"
     if fallback_name in categories:
         return fallback_name, "fallback"
@@ -884,6 +938,7 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
         aliases = {}
     # Transfer-category names load once per preview (S2 detection path).
     transfers = _transfer_categories(db)
+    sign_agnostic_names = _sign_agnostic_names(db)
 
     for line_number, values in raw_rows:
         errors: List[str] = []
@@ -916,6 +971,7 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
                 rules=rules,
                 aliases=aliases,
                 transfer_names=transfers,
+                sign_agnostic_names=sign_agnostic_names,
             )
             row_hash = import_hash(payload.account, day, amount, description)
             hashes.append(row_hash)
@@ -1572,6 +1628,7 @@ def rerun_rule_engine(
         rules = [rule for rule in rules if rule.id == only_rule_id]
     aliases = get_category_aliases(db)
     transfers = _transfer_categories(db)
+    sign_agnostic_names = _sign_agnostic_names(db)
     #: The catchall categories a rule-matched row may be re-tagged out of.
     #: Rows land here from the sign fallback (imports) or a deleted
     #: category (delete-without-replacement); both are "undecided" rows
@@ -1594,6 +1651,7 @@ def rerun_rule_engine(
             rules=rules,
             aliases=aliases,
             transfer_names=transfers,
+            sign_agnostic_names=sign_agnostic_names,
         )
         if suggestion is None or suggestion == transaction.category:
             skipped += 1
@@ -1701,6 +1759,7 @@ def _unruled_families_for_rows(
     except Exception:
         aliases = {}
     transfers = _transfer_categories(db)
+    sign_agnostic_names = _sign_agnostic_names(db)
 
     families: Dict[Tuple[str, str], List[str]] = {}
     amounts: Dict[Tuple[str, str], Decimal] = {}
@@ -1717,6 +1776,7 @@ def _unruled_families_for_rows(
             rules=rules,
             aliases=aliases,
             transfer_names=transfers,
+            sign_agnostic_names=sign_agnostic_names,
         )
         if source not in ("fallback", "new"):
             # A rule, a bank label, a mapped alias or a transfer pattern
