@@ -136,9 +136,9 @@ deterministic side never calls it.
 
 | Suite | Command | Baseline |
 |---|---|---|
-| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **493 green** (§12.7ze follow-up: the UI commit carries the ending-balance fields, on top of §12.7zg + §12.7ze–zf/zc/zd + §12.7y/§12.7z/§12.7za/§12.7yb) |
+| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **495 green** (§waterfall-period: the incomes waterfall honors the PeriodPicker range, on top of §12.7ze follow-up + §12.7zg + §12.7ze–zf/zc/zd + §12.7y/§12.7z/§12.7za/§12.7yb) |
 | Backend (venv alt) | `PY=…/ma-venv/bin/python; $PY -m pytest` | same |
-| Frontend | `cd frontend && npm run test` (vitest) | **556 green** |
+| Frontend | `cd frontend && npm run test` (vitest) | **557 green** |
 | Frontend build/typecheck | `cd frontend && npm run build` + `npx tsc --noEmit` | must pass |
 | Golden fixtures | `tests/test_golden_fixtures.py` — pins the full prod-shaped statement commits incl. `account_ids` alignment/dup/short-list degradation |
 
