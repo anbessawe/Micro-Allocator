@@ -10,9 +10,9 @@
 > - `.opencode/rules/` — the same rules in per-topic slices (ai-airgap, financial-ledger)
 > - `architecturalnotes.md` — the rehaul: §0 decision log (D1–D14), §5 target architecture, §8 slice plan, §12 implementation record. **The single source of truth for *why* the code is shaped this way.**
 > - `note.md` — backlog (§11) and slice detail
-> - `specs/*.md` — one spec per shipped feature (imports hub, documents extraction, mortgage planner, …)
+> - `specs/category_policy_spec.md` — the QUEUED rule-engine spec (the only surviving spec; the shipped ones were deleted 2026-12-23)
 
-Last verified: 2026-12-21 (at `main` ≈ `278a5bb`).
+Last verified: 2026-12-23 (at `main` = `1dbbd8c`, docs consolidation round 3).
 
 ---
 
@@ -43,7 +43,7 @@ deterministic side never calls it.
 | `ops/` | `config.py`, `notify.py`, `scorecard.py`, `security.py` — runner-side ops | CLI/ops work. |
 | `alembic/` | DB migrations (`alembic/versions/`) | Schema changes (additive-only policy). |
 | `tests/` | **All** pytest (backend + golden fixtures + AST air-gap test) | Every backend change. See §5. |
-| `specs/` | Per-feature design docs (imports hub, documents extraction, mortgage planner/spec, …) | Before extending a shipped feature. |
+| `specs/` | `category_policy_spec.md` (QUEUED rule engine) — the other shipped specs were deleted 2026-12-23; their contracts live in note.md's slice tables + git history | When the rule engine is designed. |
 | `fixtures/`, `exports/`, `data/` | Test fixtures, export dumps, SQLite/DB files (`data/paper_ledger.db`, `data/live_ledger.db`) | Rarely. |
 | `runner.py` | CLI entry for the core engine | CLI work. |
 | `docker-compose.prod.yml`, `Dockerfile` | Prod stack (postgres + web + scheduler; CI publishes the image to GHCR and deploys over Tailscale SSH). | Deploy. See §6. |

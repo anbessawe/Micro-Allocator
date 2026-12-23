@@ -794,7 +794,8 @@ cd frontend && npm test && npm run build
   arrive as base64, text uploads via `file.text()`), LLM structured extraction
   with deterministic re-validation, reconciliation warnings and duplicate
   flags, then an explicit commit (preview-only until confirmed). The commit
-  also accepts an optional `fields` object (§11.5a): the user-edited fields
+  also accepts an optional `fields` object (§11.5a — implementation record
+  removed 2026-12-23; see the `edited_fields` path in `api/services/documents.py`): the user-edited fields
   from the preview — when provided the LLM extraction is skipped and the
   values go through the same coerce/warnings chain (missing keys or bad
   values → 422). The queue items render the preview fields as an editable
