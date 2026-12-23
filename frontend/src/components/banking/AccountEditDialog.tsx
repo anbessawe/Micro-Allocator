@@ -5,6 +5,8 @@ import { Field } from "@/components/forms/Field";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -14,17 +16,36 @@ import {
 } from "@/components/ui/select";
 import { api } from "@/lib/api";
 import { ACCOUNT_KIND_ORDER, accountDisplayName, accountKindLabel } from "@/lib/accounts";
-import { safeErrorMessage } from "@/lib/format";
+import { isNonNegativeDecimal, safeErrorMessage } from "@/lib/format";
 import type { Account, AccountKind } from "@/types";
+
+/** §12.7v: the full editable identity of one account — the dialog holds
+ *  exactly this and submits every field (``AccountUpdate`` is a partial
+ *  patch, but a partial body would silently drop the untouched fields). */
+interface AccountDraft {
+  institution: string;
+  kind: AccountKind;
+  account_number: string;
+  label: string;
+  display_name: string;
+  is_asset: boolean;
+  /** Decimal string as typed; "" = clear the stored rate. */
+  interest_rate_percent: string;
+  lender: string;
+  loan_number: string;
+  notes: string;
+}
 
 /**
  * The account edit dialog: fix an existing account's institution, type,
- * account number, label and display name (the user's chosen name that
- * transfers and reports show — e.g. "Capital One"). Pre-filled from the
- * account row; submits ``PUT /api/accounts/{id}``. A blank display name
- * clears it (the label shows again). Escape or the backdrop closes the
- * dialog; the backend detail (blank institution/label, 409 re-key)
- * surfaces inside the dialog.
+ * account number, label, display name, asset flag and optional loan/notes
+ * fields (the user's chosen name that transfers and reports show — e.g.
+ * "Capital One"). Pre-filled from the account row; submits the FULL
+ * identity via ``PUT /api/accounts/{id}`` (``AccountUpdate`` is a partial
+ * patch — every field travels so re-types and asset flips stick). A blank
+ * display name clears it (the label shows again). Escape or the backdrop
+ * closes the dialog; the backend detail (blank institution/label, 409
+ * re-key) surfaces inside the dialog.
  */
 export function AccountEditDialog({
   account,
@@ -35,11 +56,23 @@ export function AccountEditDialog({
   onCancel: () => void;
   onSaved: () => void;
 }) {
-  const [institution, setInstitution] = useState(account.institution);
-  const [kind, setKind] = useState<AccountKind>(account.kind);
-  const [accountNumber, setAccountNumber] = useState(account.account_number);
-  const [label, setLabel] = useState(account.label);
-  const [displayName, setDisplayName] = useState(account.display_name ?? "");
+  /** §12.7v: the whole editable identity — one draft object so Save
+   *  submits everything (a partial patch would silently drop the rest). */
+  const [draft, setDraft] = useState<AccountDraft>(() => ({
+    institution: account.institution,
+    kind: account.kind,
+    account_number: account.account_number,
+    label: account.label,
+    display_name: account.display_name ?? "",
+    is_asset: account.is_asset,
+    interest_rate_percent:
+      account.interest_rate_percent === null
+        ? ""
+        : String(account.interest_rate_percent),
+    lender: account.lender,
+    loan_number: account.loan_number,
+    notes: account.notes,
+  }));
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -51,25 +84,39 @@ export function AccountEditDialog({
     return () => window.removeEventListener("keydown", handleKey);
   }, [onCancel]);
 
+  function patch(partial: Partial<AccountDraft>) {
+    setDraft((prev) => ({ ...prev, ...partial }));
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (institution.trim() === "") {
+    if (draft.institution.trim() === "") {
       setFormError("Institution is required.");
       return;
     }
-    if (label.trim() === "") {
+    if (draft.label.trim() === "") {
       setFormError("Label is required.");
+      return;
+    }
+    const rate = draft.interest_rate_percent.trim();
+    if (rate !== "" && !isNonNegativeDecimal(rate)) {
+      setFormError("Interest rate must be a number (e.g. 4.7500).");
       return;
     }
     setBusy(true);
     setFormError(null);
     try {
       await api.put<Account>(`/api/accounts/${account.id}`, {
-        institution: institution.trim(),
-        kind,
-        account_number: accountNumber.trim(),
-        label: label.trim(),
-        display_name: displayName.trim(),
+        institution: draft.institution.trim(),
+        kind: draft.kind,
+        account_number: draft.account_number.trim(),
+        label: draft.label.trim(),
+        display_name: draft.display_name.trim(),
+        is_asset: draft.is_asset,
+        interest_rate_percent: rate === "" ? null : rate,
+        lender: draft.lender.trim(),
+        loan_number: draft.loan_number.trim(),
+        notes: draft.notes.trim(),
       });
       onSaved();
     } catch (err) {
@@ -123,13 +170,16 @@ export function AccountEditDialog({
           <Field label="Institution" htmlFor="account-edit-institution">
             <Input
               id="account-edit-institution"
-              value={institution}
-              onChange={(event) => setInstitution(event.target.value)}
+              value={draft.institution}
+              onChange={(event) => patch({ institution: event.target.value })}
               disabled={busy}
             />
           </Field>
           <Field label="Type" htmlFor="account-edit-kind">
-            <Select value={kind} onValueChange={(value) => setKind(value as AccountKind)}>
+            <Select
+              value={draft.kind}
+              onValueChange={(value) => patch({ kind: value as AccountKind })}
+            >
               <SelectTrigger id="account-edit-kind">
                 <SelectValue placeholder="Account type" />
               </SelectTrigger>
@@ -150,16 +200,18 @@ export function AccountEditDialog({
             <Input
               id="account-edit-number"
               inputMode="numeric"
-              value={accountNumber}
-              onChange={(event) => setAccountNumber(event.target.value)}
+              value={draft.account_number}
+              onChange={(event) =>
+                patch({ account_number: event.target.value })
+              }
               disabled={busy}
             />
           </Field>
           <Field label="Label" htmlFor="account-edit-label">
             <Input
               id="account-edit-label"
-              value={label}
-              onChange={(event) => setLabel(event.target.value)}
+              value={draft.label}
+              onChange={(event) => patch({ label: event.target.value })}
               disabled={busy}
             />
           </Field>
@@ -171,8 +223,73 @@ export function AccountEditDialog({
             <Input
               id="account-edit-display-name"
               placeholder="Capital One"
-              value={displayName}
-              onChange={(event) => setDisplayName(event.target.value)}
+              value={draft.display_name}
+              onChange={(event) =>
+                patch({ display_name: event.target.value })
+              }
+              disabled={busy}
+            />
+          </Field>
+          <Field label="Counts as asset" htmlFor="account-edit-asset">
+            <div className="flex h-9 items-center gap-2">
+              <Switch
+                id="account-edit-asset"
+                checked={draft.is_asset}
+                onCheckedChange={(checked) => patch({ is_asset: checked })}
+                disabled={busy}
+              />
+              <span className="text-sm text-muted-foreground">
+                {draft.is_asset
+                  ? "Asset (counts toward net worth)"
+                  : "Liability (loan side)"}
+              </span>
+            </div>
+          </Field>
+          <Field
+            label="Interest rate %"
+            htmlFor="account-edit-rate"
+            hint="Mortgage/loan accounts only. Blank clears it."
+          >
+            <Input
+              id="account-edit-rate"
+              inputMode="decimal"
+              placeholder="4.7500"
+              value={draft.interest_rate_percent}
+              onChange={(event) =>
+                patch({ interest_rate_percent: event.target.value })
+              }
+              disabled={busy}
+            />
+          </Field>
+          <Field
+            label="Lender"
+            htmlFor="account-edit-lender"
+            hint="Optional — mortgage/loan accounts."
+          >
+            <Input
+              id="account-edit-lender"
+              value={draft.lender}
+              onChange={(event) => patch({ lender: event.target.value })}
+              disabled={busy}
+            />
+          </Field>
+          <Field
+            label="Loan number"
+            htmlFor="account-edit-loan-number"
+            hint="Optional."
+          >
+            <Input
+              id="account-edit-loan-number"
+              value={draft.loan_number}
+              onChange={(event) => patch({ loan_number: event.target.value })}
+              disabled={busy}
+            />
+          </Field>
+          <Field label="Notes" htmlFor="account-edit-notes" className="sm:col-span-2">
+            <Textarea
+              id="account-edit-notes"
+              value={draft.notes}
+              onChange={(event) => patch({ notes: event.target.value })}
               disabled={busy}
             />
           </Field>

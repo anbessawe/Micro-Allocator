@@ -597,6 +597,51 @@ describe("commitFieldsFor", () => {
     });
   });
 
+  it("patches a per-row category override onto the rows (§12.7v)", () => {
+    const previewFields = {
+      account: "BOA Checking",
+      rows: [
+        { date: "2026-01-15", description: "PUBLIX 1234", amount: "-42.10" },
+        { date: "2026-01-16", description: "DILLARDS", amount: "-88.00" },
+      ],
+    };
+    const fields = commitFieldsFor(
+      "bank_statement",
+      { account: "BOA Checking" },
+      previewFields,
+      { "2026-01-15|PUBLIX 1234": "Food & Dining" },
+    );
+    expect(fields).toEqual({
+      account: "BOA Checking",
+      rows: [
+        {
+          date: "2026-01-15",
+          description: "PUBLIX 1234",
+          amount: "-42.10",
+          category: "Food & Dining",
+        },
+        { date: "2026-01-16", description: "DILLARDS", amount: "-88.00" },
+      ],
+    });
+  });
+
+  it("a cleared override sends an empty category (§12.7v)", () => {
+    const previewFields = {
+      account: "BOA Checking",
+      rows: [{ date: "2026-01-15", description: "PUBLIX", amount: "-42.10" }],
+    };
+    const fields = commitFieldsFor(
+      "bank_statement",
+      { account: "BOA Checking" },
+      previewFields,
+      { "2026-01-15|PUBLIX": "" },
+    );
+    expect(fields).toEqual({
+      account: "BOA Checking",
+      rows: [{ date: "2026-01-15", description: "PUBLIX", amount: "-42.10", category: "" }],
+    });
+  });
+
   it("omits rows when the bank preview carries none (legacy payload)", () => {
     const fields = commitFieldsFor("bank_statement", { account: "checking" }, {});
     expect(fields).toEqual({ account: "checking" });

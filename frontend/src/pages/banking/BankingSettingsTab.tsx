@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
+import { MerchantRulesSettingsCard } from "@/pages/imports/ImportsRulesTab";
 import {
   ACCOUNT_KIND_ORDER,
   accountDisplayName,
@@ -395,6 +396,10 @@ export function BankingSettingsTab() {
           ))}
         </CardContent>
       </Card>
+
+      {/* §12.7v follow-up: merchant-rule authoring lives next to the
+          accounts the rules' imports feed. */}
+      <MerchantRulesSettingsCard />
 
       {balanceAccount !== null && (
         <BalanceEditDialog

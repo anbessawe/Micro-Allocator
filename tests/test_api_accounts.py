@@ -565,6 +565,70 @@ def test_bank_commit_creates_account_from_spec(
         assert transactions[0].account_id == account["id"]
 
 
+def test_bank_commit_row_category_overrides_the_suggestion(
+    client: TestClient, monkeypatch
+) -> None:
+    """§12.7v: a per-row category chosen in the review UI rides the bridge
+    into the commit — it outranks the sign fallback ("Other Expenses"), and
+    rows left blank keep the suggested categories."""
+    from ai import extract as ai_extract
+
+    _login(client)
+    bank = BankStatementFields(
+        account="BOA Checking 3340 2895 5110",
+        rows=[
+            BankRow(date="2026-01-15", description="PUBLIX 1234", amount="-42.10"),
+            BankRow(date="2026-01-16", description="DILLARDS", amount="-88.00"),
+            BankRow(date="2026-01-17", description="ACME PAYROLL", amount="2500.00"),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    commit = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "boa.txt",
+            "content_type": "text/plain",
+            "text": "Bank statement",
+            "kind": "bank_statement",
+            "fields": {
+                "account": "BOA Checking 3340 2895 5110",
+                "rows": [
+                    {
+                        "date": "2026-01-15",
+                        "description": "PUBLIX 1234",
+                        "amount": "-42.10",
+                        "category": "Food & Dining",
+                    },
+                    {
+                        "date": "2026-01-16",
+                        "description": "DILLARDS",
+                        "amount": "-88.00",
+                    },
+                    {
+                        "date": "2026-01-17",
+                        "description": "ACME PAYROLL",
+                        "amount": "2500.00",
+                        "category": "Salary",
+                    },
+                ],
+            },
+        },
+    )
+    assert commit.status_code == 201, commit.text
+    assert commit.json()["imported"] == 3
+
+    from api.models import Transaction
+
+    with SessionLocal() as db:
+        by_description = {
+            transaction.description: transaction
+            for transaction in db.query(Transaction).all()
+        }
+        assert by_description["PUBLIX 1234"].category == "Food & Dining"
+        assert by_description["DILLARDS"].category == "Other Expenses"
+        assert by_description["ACME PAYROLL"].category == "Salary"
+
+
 def test_bank_commit_spec_reuses_existing_account(
     client: TestClient, monkeypatch
 ) -> None:

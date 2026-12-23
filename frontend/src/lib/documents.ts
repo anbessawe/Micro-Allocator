@@ -481,12 +481,17 @@ export function editableFieldsFor(
  * (``previewFields`` — read from the item's ``preview.fields``): only
  * ``account`` is editable in the review form, and the backend's edited-
  * fields contract requires the rows inside ``fields`` — omitting them
- * commits an empty row list and imports nothing.
+ * commits an empty row list and imports nothing. ``rowOverrides`` (§12.7v)
+ * patches each row's ``category`` by its ``date|description`` key: a
+ * chosen category rides the rows through the commit's imports bridge
+ * (the backend's bank-category channel outranks merchant rules/fallback);
+ * an absent entry leaves the row's own category untouched.
  */
 export function commitFieldsFor(
   kind: DocumentKind,
   edited: Record<string, string>,
   previewFields: Record<string, unknown> = {},
+  rowOverrides: Record<string, string> = {},
 ): Record<string, unknown> | null {
   const out: Record<string, unknown> = {};
   const integerKeys = new Set(["tax_year", "due_day"]);
@@ -505,7 +510,19 @@ export function commitFieldsFor(
   }
   if (kind === "bank_statement") {
     const rows = previewFields["rows"];
-    if (Array.isArray(rows)) out["rows"] = rows;
+    if (Array.isArray(rows)) {
+      out["rows"] = rows.map((rawRow) => {
+        if (typeof rawRow !== "object" || rawRow === null) return rawRow;
+        const record = rawRow as Record<string, unknown>;
+        const date = textValue(record, "date");
+        const description = textValue(record, "description");
+        const key = `${date}|${description}`;
+        if (Object.prototype.hasOwnProperty.call(rowOverrides, key)) {
+          return { ...record, category: rowOverrides[key] };
+        }
+        return record;
+      });
+    }
   }
   return out;
 }

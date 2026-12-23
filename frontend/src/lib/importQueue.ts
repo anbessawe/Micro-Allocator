@@ -104,6 +104,11 @@ export interface DocumentQueueItem extends QueueItemBase {
    *  form hides behind an Edit button and the draft creates an account at
    *  commit). An absent entry = the label is untouched. */
   accountDrafts: Record<string, { draft: AccountDraft; open: boolean }>;
+  /** §12.7v: per-row category choices for bank statements — row key
+   *  (``date|description``) → category name ("" = clear back to the
+   *  suggested category). Rides the commit's fields.rows through the
+   *  imports bridge. */
+  rowCategoryOverrides: Record<string, string>;
   /** §11.5b: whether this item's TIN/EIN row is revealed. */
   tinRevealed: boolean;
   commitResult: DocumentCommitResult | null;

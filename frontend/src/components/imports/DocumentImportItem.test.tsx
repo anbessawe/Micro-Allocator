@@ -1,9 +1,15 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DocumentImportItem } from "@/components/imports/DocumentImportItem";
 import type { DocumentQueueItem } from "@/lib/importQueue";
-import type { Account, DocumentKind, DocumentPreview, MortgageSuggestion } from "@/types";
+import type {
+  Account,
+  Category,
+  DocumentKind,
+  DocumentPreview,
+  MortgageSuggestion,
+} from "@/types";
 
 vi.mock("@/lib/api", () => ({
   api: {
@@ -63,6 +69,7 @@ function documentItem(
     editedFields: {},
     accountSelections: {},
     accountDrafts: {},
+    rowCategoryOverrides: {},
     tinRevealed: false,
     commitResult: null,
     seedBusy: false,
@@ -561,6 +568,25 @@ describe("DocumentImportItem — lifecycle states", () => {
 });
 
 describe("DocumentImportItem — bank statement account binding (S1)", () => {
+  const CATEGORIES: Category[] = [
+    {
+      id: 1,
+      name: "Food & Dining",
+      description: "Groceries, restaurants",
+      is_income: false,
+      parent_category: null,
+      usage_count: 0,
+    },
+    {
+      id: 2,
+      name: "Entertainment",
+      description: "Movies, hobbies, subscriptions",
+      is_income: false,
+      parent_category: null,
+      usage_count: 0,
+    },
+  ];
+
   const ACCOUNT = accountFixture({
     id: 11,
     institution: "Navy Federal",
@@ -941,5 +967,69 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       { onCommit },
     );
     expect(screen.getByRole("button", { name: "Commit" })).toBeInTheDocument();
+  });
+
+  it("renders a Category override Select in the rows grid (§12.7v)", async () => {
+    renderBankItem({}, { categories: CATEGORIES });
+    await waitFor(
+      () => {
+        expect(
+          screen.getByRole("combobox", { name: "Category override" }),
+        ).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+  });
+
+  it("routes a category choice through onRowCategoryOverride (§12.7v)", async () => {
+    const onRowCategoryOverride = vi.fn();
+    renderBankItem({}, { categories: CATEGORIES, onRowCategoryOverride });
+    await waitFor(
+      () => {
+        expect(
+          screen.getByRole("combobox", { name: "Category override" }),
+        ).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    fireEvent.click(screen.getByRole("combobox", { name: "Category override" }));
+    fireEvent.click(screen.getByRole("option", { name: "Food & Dining" }));
+    expect(onRowCategoryOverride).toHaveBeenCalledWith(
+      "2026-01-05|COFFEE SHOP",
+      "Food & Dining",
+    );
+  });
+
+  it("shows the saved per-row choice (§12.7v)", async () => {
+    renderBankItem(
+      {
+        rowCategoryOverrides: { "2026-01-05|COFFEE SHOP": "Food & Dining" },
+      },
+      { categories: CATEGORIES },
+    );
+    await waitFor(
+      () => {
+        expect(
+          screen.getByRole("combobox", { name: "Category override" }),
+        ).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    const trigger = screen.getByRole("combobox", {
+      name: "Category override",
+    });
+    expect(trigger.textContent).toContain("Food & Dining");
+  });
+
+  it("the rows grid renders without categories (legacy stubs)", async () => {
+    renderBankItem();
+    await waitFor(
+      () => {
+        expect(
+          screen.getByRole("combobox", { name: "Category override" }),
+        ).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
   });
 });

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ImportsRulesTab } from "@/pages/imports/ImportsRulesTab";
+import { ImportsRulesTab, MerchantRulesSettingsCard } from "@/pages/imports/ImportsRulesTab";
 import { api } from "@/lib/api";
 import type {
   Category,
@@ -130,6 +130,32 @@ describe("ImportsRulesTab", () => {
     fireEvent.click(screen.getByRole("button", { name: /Retry/i }));
     await waitFor(() => {
       expect(api.get).toHaveBeenCalledWith("/api/tracker/categories");
+    });
+  });
+});
+
+describe("MerchantRulesSettingsCard", () => {
+  it("renders the merchant-rules card standalone (§12.7v)", async () => {
+    stubApiGet();
+    render(<MerchantRulesSettingsCard />);
+
+    await waitFor(
+      () => {
+        expect(screen.getByText("Merchant rules")).toBeInTheDocument();
+        expect(screen.getAllByText(/uber/i).length).toBeGreaterThan(0);
+      },
+      { timeout: 4000 },
+    );
+    // The categories card (rules-tab-only) must NOT render here.
+    expect(screen.queryByText("Bank-category mappings")).toBeNull();
+  });
+
+  it("shows the error state when the categories fail", async () => {
+    stubApiGet({ "/api/tracker/categories": new Error("Categories blew up") });
+    render(<MerchantRulesSettingsCard />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Categories blew up")).toBeInTheDocument();
     });
   });
 });

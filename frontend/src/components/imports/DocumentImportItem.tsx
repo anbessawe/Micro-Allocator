@@ -9,6 +9,7 @@ import {
   UserPlus,
 } from "lucide-react";
 import type { ColDef, ICellRendererParams } from "ag-grid-community";
+import { useMemo } from "react";
 
 import { EmptyState, LoadingState } from "@/components/common/States";
 import { DataGrid } from "@/components/grid/DataGrid";
@@ -59,6 +60,7 @@ import type { DocumentQueueItem } from "@/lib/importQueue";
 import { queueStatusLabel } from "@/lib/importQueue";
 import type {
   Account,
+  Category,
   DocumentCommitResult,
   DocumentKind,
   MortgageSuggestion,
@@ -256,11 +258,59 @@ function MaskedTin({
   );
 }
 
+/** §12.7v: the bank rows grid's category override Select — a compact
+ *  Radix Select. ``onSelect`` fires with the category name ("" = clear
+ *  back to the suggested category). */
+function RowCategoryCell({
+  value,
+  categories,
+  onSelect,
+}: {
+  value: string;
+  categories: string[];
+  onSelect: (category: string) => void;
+}) {
+  return (
+    <Select value={value} onValueChange={onSelect}>
+      <SelectTrigger
+        className="h-8 w-full min-w-36"
+        aria-label="Category override"
+      >
+        <SelectValue placeholder="Suggested" />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="">Suggested</SelectItem>
+        {categories.map((name) => (
+          <SelectItem key={name} value={name}>
+            {name}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
 /**
- * Bank-statement preview columns: date/description/amount plus a Status
- * column rendering the preview's per-row duplicate/error flags (the same
+ * The bank rows grid's row identity: ``date|description`` — stable across
+ * grid sorts (the raw ``fields.rows`` index drifts when the grid sorts or
+ * re-renders, and duplicate rows keep distinct positions in the raw array).
+ * Two raw rows can share the key (same date + description); both then carry
+ * the same category choice, which the backend applies consistently.
+ */
+function bankRowKey(row: { date: string; description: string }): string {
+  return `${row.date}|${row.description}`;
+}
+
+/**
+ * Bank-statement preview columns: date/description/amount plus a Category
+ * column (§12.7v — the per-row category override Select) and a Status column
+ * rendering the preview's per-row duplicate/error flags (the same
  * imports-bridge status the CSV importer's grid shows). Errors win over
  * duplicates; a clean row renders an outline "Ready" badge.
+ *
+ * The Category override keys on the row's date + description (the raw
+ * ``fields.rows`` alignment), not the AG Grid row index — the grid sorts
+ * and the raw indices would drift out from under it.
  */
 function bankRowStatus(row: BankRow): "ready" | "duplicate" | "error" {
   if (row.errors.length > 0) return "error";
@@ -268,7 +318,11 @@ function bankRowStatus(row: BankRow): "ready" | "duplicate" | "error" {
   return "ready";
 }
 
-function makeBankPreviewColumnDefs(): ColDef<BankRow>[] {
+function makeBankPreviewColumnDefs(options: {
+  overrides: Record<string, string>;
+  categories: string[];
+  onOverride: (rowKey: string, category: string) => void;
+}): ColDef<BankRow>[] {
   return [
     { field: "date", headerName: "Date", maxWidth: 130, valueFormatter: dateFormatter },
     { field: "description", headerName: "Description", minWidth: 180, valueFormatter: textFormatter },
@@ -283,6 +337,24 @@ function makeBankPreviewColumnDefs(): ColDef<BankRow>[] {
       headerName: "Amount",
       maxWidth: 140,
       valueFormatter: signedMoneyFormatter,
+    },
+    {
+      colId: "category",
+      headerName: "Category",
+      minWidth: 170,
+      sortable: false,
+      filter: false,
+      cellRenderer: (params: ICellRendererParams<BankRow>) => {
+        if (!params.data) return null;
+        const rowKey = bankRowKey(params.data);
+        return (
+          <RowCategoryCell
+            value={options.overrides[rowKey] ?? ""}
+            categories={options.categories}
+            onSelect={(category) => options.onOverride(rowKey, category)}
+          />
+        );
+      },
     },
     {
       colId: "status",
@@ -322,6 +394,8 @@ export interface DocumentImportItemProps {
   busy?: boolean;
   /** S1: the accounts available for bank-statement binding (Banking settings). */
   accounts?: Account[];
+  /** §12.7v: the categories for the bank rows grid's Category override Select. */
+  categories?: Category[];
   /** S1: bank-statement account binding update (label → account id or null). */
   onAccountSelectionChange?: (label: string, accountId: number | null) => void;
   /** The create-new flow: per-label draft open/close + edit (the commit
@@ -330,6 +404,9 @@ export interface DocumentImportItemProps {
     label: string,
     entry: { draft: AccountDraft; open: boolean } | undefined,
   ) => void;
+  /** §12.7v: bank-statement per-row category override (row key → category;
+   *  "" clears back to the suggested category). */
+  onRowCategoryOverride?: (rowKey: string, category: string) => void;
   /** True while this item's commit request is in flight (the create form's
    *  buttons disable with it). */
   createBusy?: boolean;
@@ -376,8 +453,10 @@ export function DocumentImportItem({
   item,
   busy = false,
   accounts = [],
+  categories = [],
   onAccountSelectionChange,
   onAccountDraftChange,
+  onRowCategoryOverride,
   createBusy = false,
   onChangeKind,
   onRetry,
@@ -418,6 +497,14 @@ export function DocumentImportItem({
       display_name: "",
     };
   }
+  /** §12.7v: the category names for the rows grid's override Selects. */
+  const categoryNames = useMemo(
+    () => categories.map((category) => category.name),
+    [categories],
+  );
+  /** §12.7v: the per-row category overrides — the rows grid's Category
+   *  column keys them by ``date|description`` (stable across grid sorts). */
+  const rowCategoryOverrides = item.rowCategoryOverrides ?? {};
   /** The saved draft's display name (the precedence rule applied to the
    *  draft's own fields — no account row exists yet). */
   function draftDisplayName(draft: AccountDraft): string {
@@ -790,10 +877,19 @@ export function DocumentImportItem({
               )}
             <DataGrid<BankRow>
               rowData={bankRowsList}
-              columnDefs={makeBankPreviewColumnDefs()}
+              columnDefs={makeBankPreviewColumnDefs({
+                overrides: rowCategoryOverrides,
+                categories: categoryNames,
+                onOverride: (rowKey, category) =>
+                  onRowCategoryOverride?.(rowKey, category),
+              })}
               height={320}
               emptyMessage="No transaction rows were found in this statement."
-              getRowId={({ data: _row }, rowIndex) => String(rowIndex ?? 0)}
+              getRowId={({ data: row }, rowIndex) =>
+                row !== undefined
+                  ? bankRowKey(row)
+                  : String(rowIndex ?? 0)
+              }
             />
           </div>
         ) : (

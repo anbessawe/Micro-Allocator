@@ -462,6 +462,73 @@ describe("ImportsInbox — bank statement commit payload", () => {
     // account made the backend import nothing ("No transaction rows...").
     expect(commitBody["fields"]?.["rows"]).toEqual(rows);
   });
+
+  it("carries a per-row category override inside the commit rows (§12.7v)", async () => {
+    const rows = [
+      {
+        date: "2026-01-15",
+        description: "PUBLIX 1234",
+        amount: "-42.10",
+      },
+      {
+        date: "2026-01-16",
+        description: "DILLARDS",
+        amount: "-88.00",
+      },
+    ];
+    const bankPreview = documentPreview({
+      kind: "bank_statement",
+      filename: "boa.txt",
+      fields: {
+        account: "BOA Checking 3340 2895 5110",
+        rows,
+        rows_status: [
+          { duplicate: false, errors: [] },
+          { duplicate: false, errors: [] },
+        ],
+      },
+    });
+    stubApi({ defaultPreview: bankPreview });
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("boa.txt", "statement text")]);
+    const commit = await screen.findByRole("button", { name: /^Commit$/i });
+    // The rows grid's Category override Select (needs the grid layout pass).
+    // Both rows' Selects share the label — pick the FIRST (PUBLIX row).
+    await waitFor(
+      () => {
+        expect(
+          screen.getAllByRole("combobox", { name: "Category override" }),
+        ).toHaveLength(2);
+      },
+      { timeout: 4000 },
+    );
+    const selects = screen.getAllByRole("combobox", {
+      name: "Category override",
+    });
+    fireEvent.click(selects[0]);
+    fireEvent.click(screen.getByRole("option", { name: "Food & Dining" }));
+    fireEvent.click(commit);
+    await waitFor(() => {
+      const commits = vi
+        .mocked(api.post)
+        .mock.calls.filter(([path]) => path === "/api/documents/commit");
+      expect(commits).toHaveLength(1);
+    });
+    const commitBody = vi
+      .mocked(api.post)
+      .mock.calls.find(([path]) => path === "/api/documents/commit")?.[1] as {
+        fields?: { rows?: Record<string, unknown>[] };
+      };
+    expect(commitBody["fields"]?.["rows"]).toEqual([
+      {
+        date: "2026-01-15",
+        description: "PUBLIX 1234",
+        amount: "-42.10",
+        category: "Food & Dining",
+      },
+      { date: "2026-01-16", description: "DILLARDS", amount: "-88.00" },
+    ]);
+  });
 });
 
 describe("ImportsInbox — commit all clean", () => {

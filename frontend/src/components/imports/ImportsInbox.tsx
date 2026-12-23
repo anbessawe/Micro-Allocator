@@ -288,6 +288,7 @@ export function ImportsInbox() {
           editedFields: {},
           accountSelections: {},
           accountDrafts: {},
+          rowCategoryOverrides: {},
           tinRevealed: false,
           commitResult: null,
           seedBusy: false,
@@ -459,6 +460,8 @@ export function ImportsInbox() {
         // The create-new flow starts empty — a draft exists only once the
         // user opens the per-label create form in the review UI.
         accountDrafts: {},
+        // §12.7v: a re-preview resets the per-row category choices.
+        rowCategoryOverrides: {},
         commitResult: null,
         seedBusy: false,
         error: null,
@@ -620,6 +623,19 @@ export function ImportsInbox() {
     }));
   }
 
+  /** §12.7v: a bank statement's per-row category override ("" clears back
+   *  to the suggested category — the entry stays so a re-override works). */
+  function handleRowCategoryOverride(
+    key: string,
+    rowKey: string,
+    category: string,
+  ): void {
+    patchDocumentItem(key, (item) => ({
+      ...item,
+      rowCategoryOverrides: { ...item.rowCategoryOverrides, [rowKey]: category },
+    }));
+  }
+
   function handleToggleTin(key: string): void {
     patchDocumentItem(key, (item) => ({ ...item, tinRevealed: !item.tinRevealed }));
   }
@@ -727,7 +743,12 @@ export function ImportsInbox() {
     if (kind === null || item.preview === null) return;
     const file = fileRefs.current.get(item.key);
     if (file === undefined) return;
-    const fields = commitFieldsFor(kind, item.editedFields, item.preview.fields);
+    const fields = commitFieldsFor(
+      kind,
+      item.editedFields,
+      item.preview.fields,
+      item.rowCategoryOverrides,
+    );
     if (fields === null) {
       patchDocumentItem(item.key, (entry) => ({
         ...entry,
@@ -853,6 +874,7 @@ export function ImportsInbox() {
         kind,
         editableFieldsFor(kind, item.preview.fields),
         item.preview.fields,
+        item.rowCategoryOverrides,
       );
       if (fields === null) {
         patchDocumentItem(item.key, (entry) => ({
@@ -1101,11 +1123,15 @@ export function ImportsInbox() {
                 item={documentItem}
                 busy={inBulkCommit}
                 accounts={accounts.data?.accounts ?? []}
+                categories={categories.data ?? []}
                 onAccountSelectionChange={(label, accountId) =>
                   handleDocumentAccountSelection(item.key, label, accountId)
                 }
                 onAccountDraftChange={(label, entry) =>
                   handleAccountDraftChange(item.key, label, entry)
+                }
+                onRowCategoryOverride={(rowKey, category) =>
+                  handleRowCategoryOverride(item.key, rowKey, category)
                 }
                 createBusy={documentItem.status === "committing"}
                 onChangeKind={(kind) => handleChangeKind(item.key, kind)}

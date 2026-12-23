@@ -540,8 +540,13 @@ class BankRow(BaseModel):
     running_balance: Optional[str] = None
     #: Row-level account label (combined statements); "" = statement account.
     account: str = ""
+    #: §12.7v: the user's per-row category choice (review UI). "" = let the
+    #: imports suggestions (merchant rules / sign fallback) decide.
+    category: str = ""
 
-    @field_validator("date", "description", "amount", "account", mode="before")
+    @field_validator(
+        "date", "description", "amount", "account", "category", mode="before"
+    )
     @classmethod
     def _none_to_empty(cls, value: object) -> object:
         """Coerce a JSON null (or non-string cell) to the empty string."""
@@ -1388,11 +1393,18 @@ def _bank_bridge_csv(rows: List[BankRow]) -> str:
     :func:`imports_service.preview_import`. The caller passes one effective-
     account group's rows (already capped at ``MAX_BANK_ROWS`` by
     :func:`_bank_account_groups`).
+
+    The optional ``Category`` column (the user's per-row category choice in
+    the review UI) rides the same bridge: a non-empty category arrives at
+    the imports preview as a bank-provided category, which outranks the
+    merchant rules and the sign fallback — so a per-row fix sticks. Empty
+    keeps the old behavior (rules/fallback still suggest).
     """
-    csv_lines = ["Date,Description,Amount"]
+    csv_lines = ["Date,Description,Amount,Category"]
     for row in rows:
         csv_lines.append(
-            f"{_csv_quote(row.date)},{_csv_quote(row.description)},{_csv_quote(row.amount)}"
+            f"{_csv_quote(row.date)},{_csv_quote(row.description)},"
+            f"{_csv_quote(row.amount)},{_csv_quote(row.category or '')}"
         )
     return "\n".join(csv_lines) + "\n"
 

@@ -17,6 +17,10 @@ vi.mock("@/lib/api", () => ({
   logout: vi.fn(),
 }));
 
+// Radix Select calls ``scrollIntoView`` on the hovered item; jsdom does not
+// implement it. Stub it once on Element.prototype for the whole file.
+Element.prototype.scrollIntoView = function scrollIntoView() {};
+
 const ACCOUNT: Account = {
   id: 5,
   institution: "Capital One",
@@ -60,7 +64,33 @@ describe("AccountEditDialog", () => {
         account_number: "6132",
         label: "Capital One Card 6132",
         display_name: "C1 Credit",
+        is_asset: false,
+        interest_rate_percent: null,
+        lender: "",
+        loan_number: "",
+        notes: "",
       });
+    });
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+  });
+
+  it("saves the full identity incl. the kind and asset flag (§12.7v)", async () => {
+    const onSaved = vi.fn();
+    render(
+      <AccountEditDialog account={ACCOUNT} onCancel={vi.fn()} onSaved={onSaved} />,
+    );
+
+    // Re-type the account: Checking instead of Credit card, asset side.
+    fireEvent.click(screen.getByLabelText(/^Type/i));
+    fireEvent.click(await screen.findByRole("option", { name: "Checking" }));
+    fireEvent.click(screen.getByRole("switch", { name: /Counts as asset/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Save changes/i }));
+
+    await waitFor(() => {
+      expect(api.put).toHaveBeenCalledWith(
+        "/api/accounts/5",
+        expect.objectContaining({ kind: "checking", is_asset: true }),
+      );
     });
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
   });

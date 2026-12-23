@@ -37,3 +37,24 @@ export function ImportsRulesTab() {
     </div>
   );
 }
+
+/**
+ * §12.7v follow-up: the merchant-rules management card standalone (its own
+ * category fetch) — the Banking settings tab embeds it so rule authoring
+ * lives next to the accounts the rules' imports feed.
+ */
+export function MerchantRulesSettingsCard() {
+  const categories = useAsyncData(
+    () => api.get<Category[]>("/api/tracker/categories"),
+    [],
+  );
+
+  if (categories.loading && !categories.data) {
+    return <LoadingState label="Loading categories…" />;
+  }
+  if (categories.error && !categories.data) {
+    return <ErrorState message={categories.error} onRetry={categories.reload} />;
+  }
+
+  return <MerchantRulesCard categories={categories.data ?? []} />;
+}
