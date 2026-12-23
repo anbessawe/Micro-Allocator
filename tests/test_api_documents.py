@@ -2186,6 +2186,65 @@ def test_commit_edited_bank_account_only(
         assert batch.account == "savings"
 
 
+def test_commit_edited_bank_carries_ending_balance(
+    client: TestClient, monkeypatch
+) -> None:
+    """§12.7ze: the review UI's edited-fields commit must carry the
+    preview's ending-balance summary fields — the client dropped them
+    (only ``account`` + ``rows``), so a BOA statement (balance printed
+    ONLY in its summary block) stored NO balance on the account."""
+    from api.database import SessionLocal
+    from api.models import Account
+
+    _login(client)
+    bank = BankStatementFields(
+        account="3340 2895 5110",
+        rows=[
+            BankRow(
+                date="2026-01-02",
+                description='Zelle payment from SELAMAWIT G TEKESTE for "rent"',
+                amount="2000.00",
+            ),
+        ],
+        ending_balance="2532.23",
+        ending_balance_date="2026-01-06",
+        account_type="Adv Plus Banking",
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    response, calls = _commit_with_fields(
+        client,
+        monkeypatch,
+        kind="bank_statement",
+        text="Bank statement",
+        filename="boa-edited.txt",
+        fields={
+            "account": "3340 2895 5110",
+            "rows": bank.model_dump(mode="json")["rows"],
+            "ending_balance": "2532.23",
+            "ending_balance_date": "2026-01-06",
+            "account_type": "Adv Plus Banking",
+        },
+    )
+    assert response.status_code == 201, response.text
+    result = response.json()
+    assert result["imported"] == 1
+    assert calls["count"] == 0
+    with SessionLocal() as db:
+        txn = (
+            db.query(models.Transaction)
+            .where(models.Transaction.import_batch_id == result["batch_id"])
+            .first()
+        )
+        assert txn is not None
+        assert txn.account_id is not None
+        account = db.get(Account, txn.account_id)
+        assert account is not None
+        assert account.balance is not None
+        assert str(account.balance) == "2532.23"
+        assert account.balance_as_of is not None
+        assert account.balance_as_of.isoformat() == "2026-01-06"
+
+
 def test_commit_edited_1099_div_still_cross_checks(
     client: TestClient, monkeypatch
 ) -> None:

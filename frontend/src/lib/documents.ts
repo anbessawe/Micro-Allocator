@@ -486,6 +486,12 @@ export function editableFieldsFor(
  * chosen category rides the rows through the commit's imports bridge
  * (the backend's bank-category channel outranks merchant rules/fallback);
  * an absent entry leaves the row's own category untouched.
+ *
+ * The preview's remaining non-row bank fields (``rows_status``, and §12.7ze's
+ * ``ending_balance``/``ending_balance_date``/``account_type``) ride verbatim
+ * too: a UI commit that drops them makes the backend treat the ending-balance
+ * field as absent, so a BOA statement (balance only in its summary block)
+ * stores NO balance on the account.
  */
 export function commitFieldsFor(
   kind: DocumentKind,
@@ -509,6 +515,12 @@ export function commitFieldsFor(
     out[key] = raw;
   }
   if (kind === "bank_statement") {
+    for (const key of ["rows_status", "ending_balance", "ending_balance_date", "account_type"]) {
+      const value = previewFields[key];
+      if (value !== null && value !== undefined) {
+        out[key] = value;
+      }
+    }
     const rows = previewFields["rows"];
     if (Array.isArray(rows)) {
       out["rows"] = rows.map((rawRow) => {

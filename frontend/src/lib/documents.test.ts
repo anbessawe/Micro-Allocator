@@ -593,6 +593,7 @@ describe("commitFieldsFor", () => {
     );
     expect(fields).toEqual({
       account: "Navy Federal Checking + Savings",
+      rows_status: previewFields.rows_status,
       rows: previewFields.rows,
     });
   });
@@ -645,6 +646,49 @@ describe("commitFieldsFor", () => {
   it("omits rows when the bank preview carries none (legacy payload)", () => {
     const fields = commitFieldsFor("bank_statement", { account: "checking" }, {});
     expect(fields).toEqual({ account: "checking" });
+  });
+
+  it("carries the preview's ending-balance summary fields verbatim (§12.7ze)", () => {
+    const previewFields = {
+      account: "3340 2895 5110",
+      account_type: "Adv Plus Banking",
+      ending_balance: "2532.23",
+      ending_balance_date: "2026-01-06",
+      rows: [
+        {
+          date: "2026-01-02",
+          description: 'Zelle payment from SELAMAWIT G TEKESTE for "rent"',
+          amount: "2000.00",
+        },
+      ],
+      rows_status: [{ duplicate: false, errors: [] }],
+    };
+    const fields = commitFieldsFor(
+      "bank_statement",
+      { account: "3340 2895 5110" },
+      previewFields,
+    );
+    expect(fields).toEqual({
+      account: "3340 2895 5110",
+      rows_status: previewFields.rows_status,
+      ending_balance: "2532.23",
+      ending_balance_date: "2026-01-06",
+      account_type: "Adv Plus Banking",
+      rows: previewFields.rows,
+    });
+  });
+
+  it("skips absent summary fields so the legacy payload stays unchanged", () => {
+    const previewFields = {
+      account: "BOA Checking",
+      rows: [{ date: "2026-01-15", description: "PUBLIX", amount: "-42.10" }],
+    };
+    const fields = commitFieldsFor(
+      "bank_statement",
+      { account: "BOA Checking" },
+      previewFields,
+    );
+    expect(fields).toEqual({ account: "BOA Checking", rows: previewFields.rows });
   });
 });
 
