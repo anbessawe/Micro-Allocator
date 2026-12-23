@@ -111,6 +111,23 @@ def list_mortgage_statements(
     ]
 
 
+@router.delete("/mortgage-statements/{statement_id}")
+def delete_mortgage_statement_route(
+    statement_id: int,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> dict:
+    """§12.7zg: delete one mortgage statement row (the table was
+    insert-only — the audit-row delete kept it alive forever). 404 when
+    the statement is missing."""
+    if not documents_service.delete_mortgage_statement(db, statement_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Mortgage statement not found",
+        )
+    return {"deleted": True}
+
+
 @router.get(
     "/mortgage-statements/{statement_id}/schedule-suggestion",
     response_model=MortgageSuggestionResponse,

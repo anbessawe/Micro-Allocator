@@ -21,7 +21,6 @@ import { formatDateTime, safeErrorMessage } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import type {
-  DocumentImport,
   MortgageStatement,
   MortgageSuggestion,
   RecurringEntry,
@@ -47,21 +46,16 @@ export function MortgageSummaryCard({
   const [seedBusy, setSeedBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  async function deleteStatement(target: { id: number; fingerprint: string }) {
+  async function deleteStatement(target: MortgageStatement) {
     setDeleteBusy(true);
     setActionError(null);
     try {
-      // Delete the newest audit row for this statement's fingerprint;
-      // mortgage statements themselves are insert-only and stay.
-      const history = await api.get<DocumentImport[]>("/api/documents");
-      const audit = history.find(
-        (row) =>
-          row.kind === "mortgage" && row.source_sha256 === target.fingerprint,
+      // §12.7zg: delete the statement row itself — the audit-row DELETE
+      // kept the insert-only table alive forever, so a stale statement
+      // could never leave the Payments views.
+      await api.delete<{ deleted: boolean }>(
+        `/api/documents/mortgage-statements/${target.id}`,
       );
-      if (audit === undefined) {
-        throw new Error("The audit row for this statement was already deleted.");
-      }
-      await api.delete<{ deleted: boolean }>(`/api/documents/${audit.id}`);
       toast.success("Mortgage statement deleted");
       statements.reload();
     } catch (err) {
@@ -186,12 +180,7 @@ export function MortgageSummaryCard({
                   variant="ghost"
                   size="sm"
                   className="text-destructive hover:text-destructive"
-                  onClick={() =>
-                    void deleteStatement({
-                      id: latest.id,
-                      fingerprint: latest.source_sha256,
-                    })
-                  }
+                  onClick={() => void deleteStatement(latest)}
                   disabled={deleteBusy}
                 >
                   <Trash2 className="size-3.5" />

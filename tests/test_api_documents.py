@@ -1673,6 +1673,76 @@ def test_mortgage_statements_list_newest_first(
     assert rows[0]["interest_rate_percent"] == "6.5000"
 
 
+def test_mortgage_statement_delete_removes_the_row(
+    client: TestClient, monkeypatch
+) -> None:
+    """§12.7zg: the statements table was insert-only — the audit-row delete
+    kept it alive forever. The new DELETE removes the row itself."""
+    _login(client)
+    statement = MortgageFields(
+        lender="PIEDMONT MORTGAGE",
+        loan_number="PM-99001",
+        statement_date="2026-11-01",
+        due_day=1,
+        total_payment="1850.00",
+        principal="900.00",
+        interest="650.00",
+        escrow="300.00",
+        remaining_balance="240000.00",
+        interest_rate_percent="6.5000",
+    )
+    row = _commit_mortgage_statement(client, monkeypatch, statement, "mortgage.txt")
+    deleted = client.delete(f"/api/documents/mortgage-statements/{row['id']}")
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json() == {"deleted": True}
+    remaining = client.get("/api/documents/mortgage-statements").json()
+    assert remaining == []
+
+
+def test_mortgage_statement_delete_keeps_recurring_schedules(
+    client: TestClient, monkeypatch
+) -> None:
+    """The schedule seeded from a statement lives on its own — deleting the
+    statement never touches the recurring entries."""
+    _login(client)
+    statement = MortgageFields(
+        lender="PIEDMONT MORTGAGE",
+        loan_number="PM-99001",
+        statement_date="2026-11-01",
+        due_day=1,
+        total_payment="1850.00",
+        principal="900.00",
+        interest="650.00",
+        escrow="300.00",
+        remaining_balance="240000.00",
+        interest_rate_percent="6.5000",
+    )
+    row = _commit_mortgage_statement(client, monkeypatch, statement, "mortgage.txt")
+    suggestion = client.get(
+        f"/api/documents/mortgage-statements/{row['id']}/schedule-suggestion"
+    ).json()
+    seeded = client.post("/api/tracker/recurring", json=suggestion)
+    assert seeded.status_code == 201, seeded.text
+
+    deleted = client.delete(f"/api/documents/mortgage-statements/{row['id']}")
+    assert deleted.status_code == 200, deleted.text
+
+    recurring = client.get("/api/tracker/recurring").json()
+    assert len(recurring) == 1
+    assert recurring[0]["description"] == suggestion["description"]
+
+
+def test_mortgage_statement_delete_unknown_404(client: TestClient) -> None:
+    _login(client)
+    response = client.delete("/api/documents/mortgage-statements/9999")
+    assert response.status_code == 404, response.text
+
+
+def test_mortgage_statement_delete_requires_auth(client: TestClient) -> None:
+    response = client.delete("/api/documents/mortgage-statements/1")
+    assert response.status_code == 401
+
+
 def _commit_mortgage_statement(
     client: TestClient, monkeypatch, statement: MortgageFields, filename: str
 ) -> dict:

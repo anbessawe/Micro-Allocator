@@ -2431,3 +2431,21 @@ def delete_document(db: Session, document_id: int) -> bool:
     db.delete(row)
     db.commit()
     return True
+
+
+def delete_mortgage_statement(db: Session, statement_id: int) -> bool:
+    """Delete one mortgage statement row; ``False`` when missing.
+
+    §12.7zg: the statements table was insert-only until now — the audit-row
+    DELETE kept it alive (``delete_document`` only drops the
+    ``document_imports`` row), so a stale statement could never leave the
+    Payments views. This deletes the row itself; the user's recurring
+    schedules and ledger rows survive (the schedule was seeded from the
+    statement and lives on its own).
+    """
+    row = db.get(MortgageStatement, statement_id)
+    if row is None:
+        return False
+    db.delete(row)
+    db.commit()
+    return True
