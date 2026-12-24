@@ -14,13 +14,11 @@ import { EmptyState, ErrorState, LoadingState } from "@/components/common/States
 import { MultiLineChart } from "@/components/charts/MultiLineChart";
 import { IncomeWaterfallCard } from "@/components/incomes/IncomeWaterfallCard";
 import { DataGrid } from "@/components/grid/DataGrid";
+import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import {
   DeleteActionCell,
   EditActionCell,
-  dateFormatter,
   moneyFormatter,
-  textFormatter,
-  type GridActionContext,
 } from "@/components/grid/renderers";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,7 +29,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { api } from "@/lib/api";
-import { formatDate, formatMoney, safeErrorMessage } from "@/lib/format";
+import { formatDate, formatMoney, safeErrorMessage, toIsoDateTime } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import type {
@@ -40,6 +38,7 @@ import type {
   IncomeReport,
   SourceMonthlyResponse,
   Transaction,
+  TransactionUpdate,
 } from "@/types";
 
 const monthColumns: ColDef<IncomeMonthPoint>[] = [
@@ -100,31 +99,187 @@ export function IncomesReportTab() {
   }
 
   const data = report.data;
-  const transactionColumns: ColDef<Transaction>[] = [
-    { field: "date", headerName: "Date", valueFormatter: dateFormatter },
-    { field: "description", headerName: "Description", minWidth: 180 },
-    { field: "category", headerName: "Category" },
-    { field: "subcategory", headerName: "Subcategory", valueFormatter: textFormatter },
-    { field: "amount", headerName: "Amount", valueFormatter: moneyFormatter },
-    { field: "source", headerName: "Source", maxWidth: 130, valueFormatter: textFormatter },
-    { field: "notes", headerName: "Notes", valueFormatter: textFormatter },
+
+  /** The category names present in the loaded data, for the bulk dropdowns. */
+  function categoryOptionsFor(rows: Transaction[]): { value: string; label: string }[] {
+    const names = new Set<string>();
+    for (const row of rows) {
+      if (row.category !== "") names.add(row.category);
+    }
+    for (const category of categories.data ?? []) names.add(category.name);
+    return [...names]
+      .sort((left, right) => left.localeCompare(right))
+      .map((name) => ({ value: name, label: name }));
+  }
+
+  /** One row, one field — the in-cell dropdown commit path. */
+  async function updateTransactionField(
+    row: Transaction,
+    columnId: string,
+    value: string,
+  ): Promise<void> {
+    const payload: TransactionUpdate = {
+      date: toIsoDateTime(row.date),
+      description: row.description,
+      amount: row.amount,
+      category: row.category,
+      subcategory: row.subcategory,
+      is_child_support: row.is_child_support,
+      source: row.source,
+      notes: row.notes,
+      account_id: row.account_id ?? null,
+      source_id: row.source_id ?? null,
+    };
+    switch (columnId) {
+      case "category":
+        payload.category = value;
+        break;
+      case "subcategory":
+        payload.subcategory = value;
+        break;
+      case "source":
+        payload.source = value;
+        break;
+      default:
+        return;
+    }
+    try {
+      await api.put(`/api/tracker/transactions/${row.id}`, payload);
+      toast.success("Transaction updated");
+      report.reload();
+    } catch (err) {
+      toast.error(safeErrorMessage(err));
+    }
+  }
+
+  /** Bulk apply: the selected rows × one committed value (§12.7zn). */
+  async function applyBulk(
+    rows: Transaction[],
+    columnId: string,
+    value: string,
+  ): Promise<void> {
+    const results = await Promise.allSettled(
+      rows.map((row) => updateTransactionField(row, columnId, value)),
+    );
+    const failed = results.filter(
+      (result) => result.status === "rejected",
+    ).length;
+    if (failed > 0) {
+      toast.error(
+        `Applied to ${rows.length - failed} of ${rows.length} rows; ${failed} failed.`,
+      );
+    }
+  }
+
+  /**
+   * §12.7zn: the transaction grid's columns — the same surface as the old
+   * AG Grid defs. Category/Subcategory/Source are in-place dropdown cells;
+   * the Edit/Delete action cells carry the old renderers over verbatim.
+   */
+  const transactionColumns: DataTableColumn<Transaction>[] = [
     {
-      colId: "edit",
-      headerName: "",
-      maxWidth: 160,
-      sortable: false,
-      filter: false,
-      resizable: false,
-      cellRenderer: EditActionCell,
+      id: "date",
+      header: "Date",
+      accessor: (row) => row.date,
+      cell: (row) => formatDate(row.date),
+      width: "sm",
+    },
+    { id: "description", header: "Description", accessor: (row) => row.description },
+    {
+      id: "category",
+      header: "Category",
+      accessor: (row) => row.category,
+      filterable: true,
+      ...(data !== null
+        ? {
+            edit: {
+              kind: "select" as const,
+              options: categoryOptionsFor(data.transactions),
+            },
+          }
+        : {}),
     },
     {
-      colId: "delete",
-      headerName: "",
-      maxWidth: 110,
-      sortable: false,
-      filter: false,
-      resizable: false,
-      cellRenderer: DeleteActionCell,
+      id: "subcategory",
+      header: "Subcategory",
+      accessor: (row) => row.subcategory,
+      cell: (row) => (row.subcategory === "" ? "—" : row.subcategory),
+      filterable: true,
+      ...(data !== null
+        ? {
+            edit: {
+              kind: "select" as const,
+              options: [
+                { value: "", label: "— none —" },
+                ...[...new Set(
+                  data.transactions
+                    .map((row) => row.subcategory)
+                    .filter((value) => value !== ""),
+                )]
+                  .sort((left, right) => left.localeCompare(right))
+                  .map((value) => ({ value, label: value })),
+              ],
+            },
+          }
+        : {}),
+    },
+    {
+      id: "amount",
+      header: "Amount",
+      accessor: (row) => row.amount,
+      cell: (row) => formatMoney(row.amount),
+      width: "sm",
+    },
+    {
+      id: "source",
+      header: "Source",
+      accessor: (row) => row.source,
+      cell: (row) => (row.source === "" ? "—" : row.source),
+      width: "sm",
+      ...(data !== null
+        ? {
+            edit: {
+              kind: "select" as const,
+              options: [
+                { value: "", label: "— none —" },
+                ...[...new Set(
+                  data.transactions
+                    .map((row) => row.source)
+                    .filter((value) => value !== ""),
+                )]
+                  .sort((left, right) => left.localeCompare(right))
+                  .map((value) => ({ value, label: value })),
+              ],
+            },
+          }
+        : {}),
+    },
+    { id: "notes", header: "Notes", accessor: (row) => row.notes, width: "lg" },
+    {
+      id: "edit",
+      header: "",
+      filterable: false,
+      width: "sm",
+      cell: (row) => (
+        <EditActionCell
+          row={row as unknown as Record<string, unknown>}
+          busy={busyIds.includes(row.id)}
+          onEdit={(raw) => setEditRow(raw as unknown as EditableTransactionRow)}
+        />
+      ),
+    },
+    {
+      id: "delete",
+      header: "",
+      filterable: false,
+      width: "sm",
+      cell: (row) => (
+        <DeleteActionCell
+          row={row as unknown as Record<string, unknown>}
+          busy={busyIds.includes(row.id)}
+          onDelete={(id) => void deleteIncome(id)}
+        />
+      ),
     },
   ];
 
@@ -244,20 +399,15 @@ export function IncomesReportTab() {
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <DataGrid<Transaction>
-                rowData={data.transactions}
-                columnDefs={transactionColumns}
+              <DataTable<Transaction>
+                data={data.transactions}
+                columns={transactionColumns}
                 height={380}
                 emptyMessage="No income transactions in this period."
-                context={
-                  {
-                    onDelete: (id: number) => void deleteIncome(id),
-                    onEdit: (row: Record<string, unknown>) =>
-                      setEditRow(row as unknown as EditableTransactionRow),
-                    busyIds,
-                  } satisfies GridActionContext
-                }
-                getRowId={({ data: row }) => String(row.id)}
+                editable
+                onCellEdit={updateTransactionField}
+                onBulkApply={applyBulk}
+                getRowId={(row) => String(row.id)}
               />
             </CardContent>
           </Card>

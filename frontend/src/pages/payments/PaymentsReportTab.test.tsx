@@ -1,10 +1,14 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 
 import { PaymentsReportTab } from "@/pages/payments/PaymentsReportTab";
 import { api } from "@/lib/api";
 import type { PaymentReport } from "@/types";
+
+// Radix Select calls ``scrollIntoView`` on the hovered item; jsdom does not
+// implement it. Stub it once on Element.prototype for the whole file.
+Element.prototype.scrollIntoView = function scrollIntoView() {};
 
 vi.mock("@/lib/api", () => ({
   api: {
@@ -53,7 +57,12 @@ function stubApiGet(report: PaymentReport) {
     if (path.startsWith("/api/payments/budget-status")) {
       return Promise.resolve({ rows: [], months: 3, total_target: "0.00", total_actual: "0.00" });
     }
-    if (path === "/api/tracker/categories") return Promise.resolve([]);
+    if (path === "/api/tracker/categories") {
+      return Promise.resolve([
+        { id: 1, name: "Groceries", description: "", is_income: false },
+        { id: 2, name: "Transfers", description: "", is_income: false },
+      ]);
+    }
     return Promise.resolve([]);
   }) as typeof api.get);
 }
@@ -123,5 +132,74 @@ describe("PaymentsReportTab", () => {
     await waitFor(() => {
       expect(screen.getByText("Payments blew up")).toBeInTheDocument();
     });
+  });
+
+  it("migrated transaction grid: select + bulk-apply PUTs every selected row (§12.7zn)", async () => {
+    const twoRows: PaymentReport = {
+      ...REPORT,
+      transactions: [
+        REPORT.transactions[0],
+        {
+          ...REPORT.transactions[0],
+          id: 2,
+          description: "SHELLPOINT MORTGAGE",
+          category: "Other Expenses",
+          amount: "-2629.90",
+        },
+      ],
+      uncategorized_count: 1,
+    };
+    stubApiGet(twoRows);
+    vi.mocked(api.put).mockResolvedValue({ id: 2 } as never);
+    renderTab();
+
+    await waitFor(() => {
+      expect(screen.getByText("PUBLIX #1777")).toBeInTheDocument();
+    });
+    // The selection column is present on the editable grid.
+    fireEvent.click(screen.getByLabelText("Select all rows"));
+    expect(screen.getByText("2 of 2 selected")).toBeInTheDocument();
+    // Bulk-apply category → Transfers: one PUT per selected row.
+    fireEvent.click(screen.getByLabelText("Apply Category to selected"));
+    fireEvent.click(screen.getAllByText("Transfers").at(-1) as HTMLElement);
+    await waitFor(() => {
+      expect(api.put).toHaveBeenCalledTimes(2);
+    });
+    expect(vi.mocked(api.put).mock.calls[0]?.[0]).toBe(
+      "/api/tracker/transactions/1",
+    );
+    expect(vi.mocked(api.put).mock.calls[1]?.[0]).toBe(
+      "/api/tracker/transactions/2",
+    );
+    // The PUT body carries the full-row TransactionUpdate with the new category.
+    const body = vi.mocked(api.put).mock.calls[0]?.[1] as { category: string };
+    expect(body.category).toBe("Transfers");
+  });
+
+  it("migrated transaction grid: in-cell Category dropdown commits one PUT (§12.7zn)", async () => {
+    stubApiGet(REPORT);
+    vi.mocked(api.put).mockResolvedValue({ id: 1 } as never);
+    renderTab();
+
+    await waitFor(() => {
+      expect(screen.getByText("PUBLIX #1777")).toBeInTheDocument();
+    });
+    // Cell index 3 = Category: index 0 is the selection checkbox cell and
+    // index 1 is Date. (The monthly-series DataGrid above uses role=gridcell,
+    // so scope the query to the rows that carry the selection checkbox.)
+    const dataRow = screen
+      .getAllByRole("row")
+      .find((row) => within(row).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
+    const categoryCell = within(dataRow)
+      .getAllByRole("cell")[3] as HTMLElement;
+    fireEvent.click(categoryCell);
+    fireEvent.click(screen.getByLabelText("Edit Category"));
+    fireEvent.click(screen.getAllByText("Transfers").at(-1) as HTMLElement);
+    await waitFor(() => {
+      expect(api.put).toHaveBeenCalledTimes(1);
+    });
+    expect(vi.mocked(api.put).mock.calls[0]?.[0]).toBe(
+      "/api/tracker/transactions/1",
+    );
   });
 });
