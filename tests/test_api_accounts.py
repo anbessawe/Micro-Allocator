@@ -544,6 +544,48 @@ def test_bank_commit_silently_auto_creates_unmatched_account(
         assert all(row.account_id == account["id"] for row in transactions)
 
 
+def test_bank_commit_auto_creates_a_card_as_non_asset(
+    client: TestClient, monkeypatch
+) -> None:
+    """§12.7zm: the silent auto-create is kind-aware — a credit-card label
+    creates a NON-asset account, so its stored balance reads as owed in
+    the cash view instead of inflating recorded cash with a positive
+    number (the BOA card that shipped as ``is_asset=true``)."""
+    from ai import extract as ai_extract
+
+    _login(client)
+    bank = BankStatementFields(
+        account="BOA Visa Card 4400660027202802",
+        rows=[
+            BankRow(date="2026-01-15", description="CARD PURCHASE", amount="-45.00"),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    commit = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "boa_card.txt",
+            "content_type": "text/plain",
+            "text": "Card statement",
+            "kind": "bank_statement",
+        },
+    )
+    assert commit.status_code == 201, commit.text
+    body = commit.json()
+    bound = body["bound_accounts"]
+    assert len(bound) == 1
+    account = bound[0]["account"]
+    assert account["kind"] == "credit_card"
+    assert account["is_asset"] is False
+
+    # A non-asset account never appears in the cash view, even with a
+    # stored balance.
+    client.put(f"/api/accounts/{account['id']}", json={"balance": "3329.60"})
+    cash = client.get("/api/accounts/cash").json()
+    assert cash["rows"] == []
+    assert cash["total"] == "0.00"
+
+
 def test_bank_commit_creates_account_from_spec(
     client: TestClient, monkeypatch
 ) -> None:

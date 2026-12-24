@@ -14,9 +14,11 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
+import { accountDisplayName } from "@/lib/accounts";
 import { isIsoDateString, safeErrorMessage, toIsoDateTime } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import type {
+  AccountsResponse,
   Category,
   IncomeSourcesResponse,
   Transaction,
@@ -30,6 +32,12 @@ import type {
  * category — the backend validates the sign rule (payment rows stay
  * negative unless the target category is transfer/sign-agnostic) and any
  * 400 detail surfaces inside the dialog.
+ *
+ * §12.7zm: the dialog also carries the account binding — an Account Select
+ * with an "Unbound" item; the backend validates the id and ``null``
+ * unbinds. The accounts list loads INSIDE the dialog (both grid callers
+ * stay prop-free); the binding never blocks a save — a failed fetch just
+ * leaves the row's existing binding untouched.
  *
  * Escape or the backdrop closes the dialog; focus lands on the first
  * field on open.
@@ -75,6 +83,12 @@ export function TransactionEditDialog({
     [],
   );
 
+  /** §12.7zm: accounts for the account-binding select (§3.4 R4). */
+  const accounts = useAsyncData<AccountsResponse>(
+    () => api.get<AccountsResponse>("/api/accounts"),
+    [],
+  );
+
   useEffect(() => {
     function handleKey(event: KeyboardEvent) {
       if (event.key === "Escape") onCancel();
@@ -113,7 +127,7 @@ export function TransactionEditDialog({
         is_child_support: form.is_child_support,
         source: form.source.trim() || "Manual",
         notes: form.notes.trim(),
-        account_id: row.account_id ?? null,
+        account_id: form.account_id,
         source_id: form.source_id,
       };
       await api.put<Transaction>(`/api/tracker/transactions/${row.id}`, payload);
@@ -297,6 +311,41 @@ export function TransactionEditDialog({
               disabled={busy}
             />
           </Field>
+          <Field label="Account" htmlFor="edit-tx-account-id" hint="Which banking account this row belongs to.">
+            {accounts.loading && accounts.data === null ? (
+              <p className="text-sm text-muted-foreground">Loading accounts…</p>
+            ) : accounts.error !== null ? (
+              <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                <span>Accounts failed to load.</span>
+                <Button type="button" variant="outline" size="sm" onClick={accounts.reload}>
+                  Retry
+                </Button>
+              </div>
+            ) : (
+              <Select
+                value={form.account_id === null ? "none" : String(form.account_id)}
+                onValueChange={(value) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    account_id: value === "none" ? null : Number(value),
+                  }))
+                }
+                disabled={busy}
+              >
+                <SelectTrigger id="edit-tx-account-id" aria-label="Account">
+                  <SelectValue placeholder="Unbound" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">Unbound</SelectItem>
+                  {(accounts.data?.accounts ?? []).map((account) => (
+                    <SelectItem key={account.id} value={String(account.id)}>
+                      {accountDisplayName(account)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+          </Field>
           <div className="flex items-center gap-2 sm:col-span-2">
             <input
               id="edit-tx-child-support"
@@ -340,5 +389,6 @@ function draftFromRow(row: EditableTransactionRow) {
     source: row.source,
     notes: row.notes,
     source_id: row.source_id ?? null,
+    account_id: row.account_id ?? null,
   };
 }

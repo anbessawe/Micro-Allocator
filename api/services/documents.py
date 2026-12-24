@@ -1572,6 +1572,11 @@ def _account_create_from_spec(spec: AccountSpec, notes: str) -> AccountCreate:
     The spec's institution/kind/number/label become the account's identity;
     ``display_name`` carries through so the user's chosen name shows on
     transfers; ``notes`` marks how the account came to exist.
+
+    §12.7zm: the asset default is kind-aware — a credit card is a loan
+    (money OWED, not cash on hand), so ``credit_card``/``mortgage`` specs
+    create NON-asset accounts. Their stored balance reads as owed in the
+    cash view instead of inflating recorded cash with a positive number.
     """
     return AccountCreate(
         institution=spec.institution,
@@ -1579,7 +1584,7 @@ def _account_create_from_spec(spec: AccountSpec, notes: str) -> AccountCreate:
         account_number=spec.account_number,
         label=spec.label,
         display_name=spec.display_name,
-        is_asset=True,
+        is_asset=spec.kind not in ("credit_card", "mortgage"),
         notes=notes,
     )
 

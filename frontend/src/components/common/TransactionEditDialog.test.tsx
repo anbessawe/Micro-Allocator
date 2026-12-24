@@ -6,7 +6,11 @@ import {
   type EditableTransactionRow,
 } from "@/components/common/TransactionEditDialog";
 import { api } from "@/lib/api";
-import type { Category, IncomeSourcesResponse } from "@/types";
+import type {
+  AccountsResponse,
+  Category,
+  IncomeSourcesResponse,
+} from "@/types";
 
 vi.mock("@/lib/api", () => ({
   api: {
@@ -65,6 +69,48 @@ const SOURCES: IncomeSourcesResponse = {
   ],
 };
 
+/** §12.7zm: the account-binding select's fixture list. */
+const ACCOUNTS: AccountsResponse = {
+  accounts: [
+    {
+      id: 7,
+      institution: "Bank of America",
+      kind: "checking",
+      account_number: "334028955110",
+      label: "BOA Checking",
+      display_name: "My Checking",
+      is_asset: true,
+      interest_rate_percent: null,
+      lender: "",
+      loan_number: "",
+      notes: "",
+      balance: "1000.00",
+      balance_as_of: "2026-12-01",
+      transaction_count: 3,
+      created_at: "2026-01-01T00:00:00",
+      updated_at: "2026-01-01T00:00:00",
+    },
+    {
+      id: 8,
+      institution: "Capital One",
+      kind: "credit_card",
+      account_number: "4400660027202802",
+      label: "CapOne Card",
+      display_name: "",
+      is_asset: false,
+      interest_rate_percent: null,
+      lender: "",
+      loan_number: "",
+      notes: "",
+      balance: "-900.00",
+      balance_as_of: "2026-12-01",
+      transaction_count: 1,
+      created_at: "2026-01-01T00:00:00",
+      updated_at: "2026-01-01T00:00:00",
+    },
+  ],
+};
+
 const ROW: EditableTransactionRow = {
   id: 42,
   date: "2026-12-15T12:00:00",
@@ -83,6 +129,7 @@ function stubGet(overrides: Record<string, unknown> = {}) {
   const responses: Record<string, unknown> = {
     "/api/tracker/categories": CATEGORIES,
     "/api/incomes/sources": SOURCES,
+    "/api/accounts": ACCOUNTS,
     ...overrides,
   };
   vi.mocked(api.get).mockImplementation(((path: string) =>
@@ -104,6 +151,11 @@ function sourceSelectTrigger(): HTMLElement | null {
   return document.querySelector("[aria-label='Income source']") as
     | HTMLElement
     | null;
+}
+
+/** §12.7zm: the dialog's "Account" SelectTrigger, same aria-label lookup. */
+function accountSelectTrigger(): HTMLElement | null {
+  return document.querySelector("[aria-label='Account']") as HTMLElement | null;
 }
 
 describe("TransactionEditDialog", () => {
@@ -280,6 +332,114 @@ describe("TransactionEditDialog", () => {
       expect(api.put).toHaveBeenCalledWith(
         "/api/tracker/transactions/42",
         expect.objectContaining({ source_id: 11 }),
+      );
+    });
+  });
+
+  it("rebinds the account from the account select", async () => {
+    vi.mocked(api.put).mockResolvedValue({ ...ROW, account_id: 8 } as never);
+    render(
+      <TransactionEditDialog
+        row={ROW}
+        categories={CATEGORIES}
+        categoriesLoading={false}
+        categoriesError={null}
+        onRetryCategories={vi.fn()}
+        onCancel={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    // The account select opens on the row's existing binding ("My
+    // Checking" = account 7). Re-query inside waitFor: the accounts fetch
+    // resolves after the first render.
+    await waitFor(() => {
+      const trigger = accountSelectTrigger();
+      expect(trigger).not.toBeNull();
+      expect(trigger).toHaveTextContent("My Checking");
+    });
+    const accountSelect = accountSelectTrigger() as HTMLElement;
+    fireEvent.click(accountSelect);
+    await waitFor(() => {
+      expect(screen.getAllByText("CapOne Card").length).toBeGreaterThan(0);
+    });
+    fireEvent.click(screen.getAllByText("CapOne Card").at(-1) as HTMLElement);
+    await waitFor(() => {
+      expect(accountSelect).toHaveTextContent("CapOne Card");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => {
+      expect(api.put).toHaveBeenCalledWith(
+        "/api/tracker/transactions/42",
+        expect.objectContaining({ account_id: 8 }),
+      );
+    });
+  });
+
+  it("unbinds the account when 'Unbound' is selected", async () => {
+    vi.mocked(api.put).mockResolvedValue({ ...ROW, account_id: null } as never);
+    render(
+      <TransactionEditDialog
+        row={ROW}
+        categories={CATEGORIES}
+        categoriesLoading={false}
+        categoriesError={null}
+        onRetryCategories={vi.fn()}
+        onCancel={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      const trigger = accountSelectTrigger();
+      expect(trigger).not.toBeNull();
+      expect(trigger).toHaveTextContent("My Checking");
+    });
+    const accountSelect = accountSelectTrigger() as HTMLElement;
+    fireEvent.click(accountSelect);
+    await waitFor(() => {
+      expect(screen.getAllByText("Unbound").length).toBeGreaterThan(0);
+    });
+    fireEvent.click(screen.getAllByText("Unbound").at(-1) as HTMLElement);
+    await waitFor(() => {
+      expect(accountSelect).toHaveTextContent("Unbound");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => {
+      expect(api.put).toHaveBeenCalledWith(
+        "/api/tracker/transactions/42",
+        expect.objectContaining({ account_id: null }),
+      );
+    });
+  });
+
+  it("keeps the row's binding when the accounts fetch fails", async () => {
+    stubGet({ "/api/accounts": new Error("Network error") });
+    vi.mocked(api.put).mockResolvedValue({ ...ROW } as never);
+    render(
+      <TransactionEditDialog
+        row={ROW}
+        categories={CATEGORIES}
+        categoriesLoading={false}
+        categoriesError={null}
+        onRetryCategories={vi.fn()}
+        onCancel={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Accounts failed to load.")).toBeInTheDocument();
+    });
+    // The binding is never lost on a failed fetch — the PUT still carries
+    // the row's account id.
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => {
+      expect(api.put).toHaveBeenCalledWith(
+        "/api/tracker/transactions/42",
+        expect.objectContaining({ account_id: 7 }),
       );
     });
   });

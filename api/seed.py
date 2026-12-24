@@ -135,6 +135,12 @@ DEFAULT_MERCHANT_RULES = (
     # category instead of Transfers.
     ("mobile pmt", "Transfers"),
     ("paid to", "Transfers"),
+    # §12.7zm: the NewRez mortgage ACH rows ("Paid To - NewRez-Shellpoin
+    # ACH Pmt Chk …") claim Mortgage, not Transfers. The pattern MUST be
+    # longer than "paid to" (7 chars) — the rule sort tiebreaks equal
+    # priority by pattern length descending, so "newrez" (6) would lose to
+    # "paid to" on the same rows; "newrez-shellpoin" (16) wins outright.
+    ("newrez-shellpoin", "Mortgage"),
     ("withdrwl", "Withdrawals"),
     ("atm", "Withdrawals"),
     # §12.7x grocery stores (the BofA import's PUBLIX/H MART/Merkato rows).

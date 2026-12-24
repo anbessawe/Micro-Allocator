@@ -464,6 +464,10 @@ def test_merchant_rules_crud_and_precedence(client: TestClient) -> None:
     # §12.7zi: the BOA card-payment family is seeded (Transfers), so a
     # fresh DB never files "PAYMENT FROM CHK …" under a payment category.
     assert {"payment from chk", "recurring from chk"} <= seeded
+    # §12.7zm: the NewRez mortgage ACH family is seeded (Mortgage), so the
+    # real "Paid To - NewRez-Shellpoin ACH Pmt" rows stop filing under
+    # Transfers via the "paid to" rule.
+    assert "newrez-shellpoin" in seeded
     # §12.7zj: the prod vocabulary's manual rules are seeded too — a fresh
     # DB rebuilds the exact vocabulary ("keep" and "rebuild" agree).
     assert {
@@ -1606,6 +1610,11 @@ _SEED_RULE_GOLDEN_ROWS = [
     # "atm"/"withdrwl" patterns above claim).
     ("BKOFAMERICA ATM 12/18 #000007555 WITHDRWL", "Withdrawals"),
     ("BKOFAMERICA ATM 12/24 #000005341 WITHDRWL", "Withdrawals"),
+    # §12.7zm: the real NewRez mortgage ACH rows file under Mortgage, not
+    # Transfers — "paid to" alone would claim them (it's a substring of the
+    # description), so the longer "newrez-shellpoin" pattern must win the
+    # equal-priority length tiebreak.
+    ("Paid To - NewRez-Shellpoin ACH Pmt Chk 2800008", "Mortgage"),
     ("PMNT SENT TO WU VISAAFT LLC", "Debt Payments"),
     ("ONLINE SCHEDULED PAYMENT", "Transfers"),
     ("OVERDRAFT FEE", "Bank Fees"),
