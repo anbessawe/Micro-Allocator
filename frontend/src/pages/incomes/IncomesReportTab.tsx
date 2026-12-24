@@ -1,5 +1,4 @@
 import { useState } from "react";
-import type { ColDef } from "ag-grid-community";
 import { Download, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
@@ -13,12 +12,10 @@ import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { MultiLineChart } from "@/components/charts/MultiLineChart";
 import { IncomeWaterfallCard } from "@/components/incomes/IncomeWaterfallCard";
-import { DataGrid } from "@/components/grid/DataGrid";
 import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import {
   DeleteActionCell,
   EditActionCell,
-  moneyFormatter,
 } from "@/components/grid/renderers";
 import { Button } from "@/components/ui/button";
 import {
@@ -41,9 +38,9 @@ import type {
   TransactionUpdate,
 } from "@/types";
 
-const monthColumns: ColDef<IncomeMonthPoint>[] = [
-  { field: "month", headerName: "Month", maxWidth: 140 },
-  { field: "income", headerName: "Income", valueFormatter: moneyFormatter },
+const monthColumns: DataTableColumn<IncomeMonthPoint>[] = [
+  { id: "month", header: "Month", accessor: (row) => row.month, width: "sm" },
+  { id: "income", header: "Income", accessor: (row) => row.income, cell: (row) => formatMoney(row.income), width: "sm" },
 ];
 
 export function IncomesReportTab() {
@@ -375,11 +372,11 @@ export function IncomesReportTab() {
             </CardHeader>
             <CardContent>
               {data.monthly.length > 0 ? (
-                <DataGrid<IncomeMonthPoint>
-                  rowData={data.monthly}
-                  columnDefs={monthColumns}
+                <DataTable<IncomeMonthPoint>
+                  data={data.monthly}
+                  columns={monthColumns}
                   height={Math.min(320, Math.max(180, 92 + data.monthly.length * 40))}
-                  getRowId={({ data: row }) => row.month}
+                  getRowId={(row) => row.month}
                 />
               ) : (
                 <EmptyState

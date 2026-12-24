@@ -1,21 +1,15 @@
 import { useState } from "react";
-import type { ColDef, ICellRendererParams } from "ag-grid-community";
 import { RefreshCw, Trash2, TriangleAlert, Upload } from "lucide-react";
 import { toast } from "sonner";
 
 import { LoadingState } from "@/components/common/States";
-import { DataGrid } from "@/components/grid/DataGrid";
-import {
-  dateFormatter,
-  signedMoneyFormatter,
-  textFormatter,
-} from "@/components/grid/renderers";
+import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
+import { Badge } from "@/components/ui/badge";
 import { Field } from "@/components/forms/Field";
 import { AccountCreateForm, emptyAccountDraft } from "@/components/forms/AccountCreateForm";
 import type { AccountDraft } from "@/components/forms/AccountCreateForm";
 import { CategoryMappingPanel } from "@/components/imports/CategoryMappingPanel";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -47,6 +41,7 @@ import {
 } from "@/lib/imports";
 import type { CsvQueueItem } from "@/lib/importQueue";
 import { queueStatusLabel } from "@/lib/importQueue";
+import { formatDate, formatSignedMoney } from "@/lib/format";
 import type {
   AiCategorySuggestion,
   AiCategorySuggestionResponse,
@@ -57,48 +52,86 @@ import type {
   Account,
 } from "@/types";
 
-function makePreviewColumnDefs(
+/**
+ * §12.7zn: the preview grid's columns — Line/Date/Description/Amount read
+ * only; Category is an in-cell dropdown AND a bulk-apply target (the
+ * action bar writes the choice straight into the queue's per-line
+ * overrides, so multiple rows get their categories DURING the import
+ * review — the user's 2026-12-24 ask). Source/Status are badge cells.
+ */
+function makePreviewColumns(
   overrides: Record<number, string>,
-): ColDef<ImportPreviewRow>[] {
+  categories: Category[],
+  onOverride: (line: number, category: string) => void,
+): DataTableColumn<ImportPreviewRow>[] {
+  const categoryNames = [...new Set(categories.map((c) => c.name))].sort();
   return [
     {
-      field: "line",
-      headerName: "Line",
-      maxWidth: 90,
-      valueFormatter: (params) =>
-        typeof params.value === "number" ? String(params.value) : "—",
-    },
-    { field: "date", headerName: "Date", maxWidth: 130, valueFormatter: dateFormatter },
-    { field: "description", headerName: "Description", minWidth: 180 },
-    { field: "amount", headerName: "Amount", maxWidth: 140, valueFormatter: signedMoneyFormatter },
-    {
-      field: "category",
-      headerName: "Category",
-      valueFormatter: textFormatter,
+      id: "line",
+      header: "Line",
+      accessor: (row) => row.line,
+      width: "sm",
     },
     {
-      colId: "category_source",
-      headerName: "Source",
-      maxWidth: 120,
-      sortable: false,
-      filter: false,
-      cellRenderer: (params: ICellRendererParams<ImportPreviewRow>) =>
-        params.data ? (
-          <Badge variant={categorySourceBadgeVariant(params.data.category_source)}>
-            {categorySourceLabel(params.data.category_source)}
-          </Badge>
-        ) : null,
+      id: "date",
+      header: "Date",
+      accessor: (row) => row.date,
+      cell: (row) => formatDate(row.date),
+      width: "sm",
     },
     {
-      colId: "status",
-      headerName: "Status",
-      maxWidth: 140,
-      sortable: false,
-      filter: false,
-      cellRenderer: (params: ICellRendererParams<ImportPreviewRow>) => {
-        if (!params.data) return null;
-        const overridden = overrides[params.data.line] !== undefined;
-        const status = rowStatus(params.data, overridden);
+      id: "description",
+      header: "Description",
+      accessor: (row) => row.description,
+    },
+    {
+      id: "amount",
+      header: "Amount",
+      accessor: (row) => row.amount,
+      cell: (row) => formatSignedMoney(row.amount),
+      width: "sm",
+    },
+    {
+      id: "category",
+      header: "Category",
+      accessor: (row) => overrides[row.line] ?? row.category ?? "",
+      cell: (row) => {
+        const overridden = overrides[row.line] !== undefined;
+        const value = overridden ? overrides[row.line] : row.category;
+        return value === null || value === "" ? "—" : value;
+      },
+      filterable: true,
+      edit: {
+        kind: "select",
+        options: [
+          { value: "", label: "— suggested —" },
+          ...categoryNames.map((name) => ({ value: name, label: name })),
+        ],
+        onCommit: (row, value) => {
+          // "" clears the override back to the suggested category.
+          onOverride(row.line, value);
+        },
+      },
+    },
+    {
+      id: "category_source",
+      header: "Source",
+      filterable: false,
+      width: "sm",
+      cell: (row) => (
+        <Badge variant={categorySourceBadgeVariant(row.category_source)}>
+          {categorySourceLabel(row.category_source)}
+        </Badge>
+      ),
+    },
+    {
+      id: "status",
+      header: "Status",
+      filterable: false,
+      width: "sm",
+      cell: (row) => {
+        const overridden = overrides[row.line] !== undefined;
+        const status = rowStatus(row, overridden);
         return <Badge variant={rowStatusBadgeVariant(status)}>{rowStatusLabel(status)}</Badge>;
       },
     },
@@ -507,12 +540,18 @@ export function CsvImportItem({
           </Alert>
         )}
 
-        <DataGrid<ImportPreviewRow>
-          rowData={preview.rows}
-          columnDefs={makePreviewColumnDefs(item.overrides)}
-          height={320}
+        <DataTable<ImportPreviewRow>
+          data={preview.rows}
+          columns={makePreviewColumns(item.overrides, categories, onOverride)}
+          height={420}
           emptyMessage="No rows parsed from this file."
-          getRowId={({ data: row }) => String(row.line)}
+          editable
+          onBulkApply={(rows, columnId, value) => {
+            if (columnId !== "category") return Promise.resolve();
+            for (const row of rows) onOverride(row.line, value);
+            return Promise.resolve();
+          }}
+          getRowId={(row) => String(row.line)}
         />
 
         <CategoryMappingPanel

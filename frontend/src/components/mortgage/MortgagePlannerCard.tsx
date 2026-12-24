@@ -1,11 +1,9 @@
 import { useMemo, useState } from "react";
-import type { ColDef } from "ag-grid-community";
 import { Home, RefreshCw } from "lucide-react";
 
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { StatCard } from "@/components/common/StatCard";
-import { DataGrid } from "@/components/grid/DataGrid";
-import { moneyFormatter } from "@/components/grid/renderers";
+import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -39,18 +37,20 @@ import type {
   MortgageStatement,
 } from "@/types";
 
-const plannerColumns: ColDef<{
+type PlannerRow = {
   month: string;
   interest: string;
   principal: string;
   extra: string;
   balance: string;
-}>[] = [
-  { field: "month", headerName: "Month", maxWidth: 130 },
-  { field: "interest", headerName: "Interest", valueFormatter: moneyFormatter },
-  { field: "principal", headerName: "Principal", valueFormatter: moneyFormatter },
-  { field: "extra", headerName: "Extra", valueFormatter: moneyFormatter },
-  { field: "balance", headerName: "Balance", valueFormatter: moneyFormatter },
+};
+
+const plannerColumns: DataTableColumn<PlannerRow>[] = [
+  { id: "month", header: "Month", accessor: (row) => row.month, width: "sm" },
+  { id: "interest", header: "Interest", accessor: (row) => row.interest, cell: (row) => formatMoney(row.interest), width: "sm" },
+  { id: "principal", header: "Principal", accessor: (row) => row.principal, cell: (row) => formatMoney(row.principal), width: "sm" },
+  { id: "extra", header: "Extra", accessor: (row) => row.extra, cell: (row) => formatMoney(row.extra), width: "sm" },
+  { id: "balance", header: "Balance", accessor: (row) => row.balance, cell: (row) => formatMoney(row.balance), width: "sm" },
 ];
 
 /**
@@ -307,14 +307,14 @@ function PlannerResult({
           hint="Per month from the statement"
         />
       </div>
-      <DataGrid
-        rowData={rows}
-        columnDefs={plannerColumns}
+      <DataTable<PlannerRow>
+        data={rows}
+        columns={plannerColumns}
         height={Math.min(
           420,
           Math.max(160, 80 + rows.length * 40),
         )}
-        getRowId={({ data: row }) => row.month}
+        getRowId={(row) => row.month}
         emptyMessage="No schedule points."
       />
     </div>

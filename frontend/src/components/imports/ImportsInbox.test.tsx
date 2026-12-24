@@ -19,6 +19,10 @@ import type {
   ImportPreviewRow,
 } from "@/types";
 
+// Radix Select calls ``scrollIntoView`` on the hovered item; jsdom does not
+// implement it. Stub it once on Element.prototype for the whole file.
+Element.prototype.scrollIntoView = function scrollIntoView() {};
+
 vi.mock("@/lib/api", () => ({
   api: {
     get: vi.fn(),
@@ -492,21 +496,28 @@ describe("ImportsInbox — bank statement commit payload", () => {
     render(<ImportsInbox />);
     selectFiles([fakeFile("boa.txt", "statement text")]);
     const commit = await screen.findByRole("button", { name: /^Commit$/i });
-    // The rows grid's Category override Select (needs the grid layout pass).
-    // Both rows' Selects share the label — pick the FIRST (PUBLIX row).
+    // §12.7zn: the rows grid's Category column is an in-cell dropdown —
+    // click the PUBLIX row's Category cell to open its editor.
     await waitFor(
       () => {
-        expect(
-          screen.getAllByRole("combobox", { name: "Category override" }),
-        ).toHaveLength(2);
+        expect(screen.getByText("PUBLIX 1234")).toBeInTheDocument();
       },
       { timeout: 4000 },
     );
-    const selects = screen.getAllByRole("combobox", {
-      name: "Category override",
-    });
-    fireEvent.click(selects[0]);
-    fireEvent.click(screen.getByRole("option", { name: "Food & Dining" }));
+    const dataRows = screen
+      .getAllByRole("row")
+      .filter((row) =>
+        within(row).queryAllByLabelText(/Select row/).length === 1,
+      );
+    const publixRow = dataRows.find((row) =>
+      within(row).queryAllByRole("cell").some((cell) => cell.textContent?.includes("PUBLIX")),
+    ) as HTMLElement;
+    const categoryCell = within(publixRow)
+      .getAllByRole("cell")
+      .find((cell) => cell.textContent?.includes("— suggested —")) as HTMLElement;
+    fireEvent.click(categoryCell);
+    fireEvent.click(screen.getByLabelText("Edit Category"));
+    fireEvent.click(screen.getAllByText("Food & Dining").at(-1) as HTMLElement);
     fireEvent.click(commit);
     await waitFor(() => {
       const commits = vi

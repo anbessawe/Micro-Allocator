@@ -1,12 +1,10 @@
-import type { ColDef } from "ag-grid-community";
 import { ArrowRightLeft, BadgeDollarSign, Landmark, PiggyBank } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { StatCard } from "@/components/common/StatCard";
 import { rangeQuery, type PeriodRange } from "@/components/common/PeriodPicker";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
-import { DataGrid } from "@/components/grid/DataGrid";
-import { moneyFormatter } from "@/components/grid/renderers";
+import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -36,9 +34,9 @@ import type {
  * ``days`` preset), never its own fixed window.
  */
 
-const allocationColumns: ColDef<WaterfallAllocationRow>[] = [
-  { field: "allocation", headerName: "Allocation", minWidth: 160 },
-  { field: "amount", headerName: "Allocated", valueFormatter: moneyFormatter },
+const allocationColumns: DataTableColumn<WaterfallAllocationRow>[] = [
+  { id: "allocation", header: "Allocation", accessor: (row) => row.allocation },
+  { id: "amount", header: "Allocated", accessor: (row) => row.amount, cell: (row) => formatMoney(row.amount), width: "sm" },
 ];
 
 export function IncomeWaterfallCard({ period }: { period: PeriodRange }) {
@@ -143,28 +141,29 @@ export function IncomeWaterfallCard({ period }: { period: PeriodRange }) {
               <div className="space-y-2">
                 <h3 className="text-sm font-semibold">By source</h3>
                 {data.by_source.length > 0 ? (
-                  <DataGrid<WaterfallSourceRow>
-                    rowData={data.by_source}
-                    columnDefs={[
-                      { field: "source", headerName: "Source", minWidth: 160 },
+                  <DataTable<WaterfallSourceRow>
+                    data={data.by_source}
+                    columns={[
+                      { id: "source", header: "Source", accessor: (row) => row.source },
                       {
-                        field: "amount",
-                        headerName: "Deposited",
-                        valueFormatter: moneyFormatter,
+                        id: "amount",
+                        header: "Deposited",
+                        accessor: (row) => row.amount,
+                        cell: (row) => formatMoney(row.amount),
+                        width: "sm",
                       },
                       {
-                        colId: "share",
-                        headerName: "Share",
-                        maxWidth: 120,
-                        valueGetter: (params) =>
-                          params.data ? shares[params.data.source] ?? "0.0%" : "",
+                        id: "share",
+                        header: "Share",
+                        accessor: (row) => shares[row.source] ?? "0.0%",
+                        width: "sm",
                       },
                     ]}
                     height={Math.min(
                       280,
                       Math.max(140, 92 + data.by_source.length * 40),
                     )}
-                    getRowId={({ data: row }) => row.source}
+                    getRowId={(row) => row.source}
                   />
                 ) : (
                   <EmptyState
@@ -177,14 +176,14 @@ export function IncomeWaterfallCard({ period }: { period: PeriodRange }) {
               <div className="space-y-2">
                 <h3 className="text-sm font-semibold">By allocation</h3>
                 {data.by_allocation.length > 0 ? (
-                  <DataGrid<WaterfallAllocationRow>
-                    rowData={data.by_allocation}
-                    columnDefs={allocationColumns}
+                  <DataTable<WaterfallAllocationRow>
+                    data={data.by_allocation}
+                    columns={allocationColumns}
                     height={Math.min(
                       280,
                       Math.max(140, 92 + data.by_allocation.length * 40),
                     )}
-                    getRowId={({ data: row }) => row.allocation}
+                    getRowId={(row) => row.allocation}
                   />
                 ) : (
                   <EmptyState

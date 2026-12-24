@@ -8,16 +8,11 @@ import {
   Upload,
   UserPlus,
 } from "lucide-react";
-import type { ColDef, ICellRendererParams } from "ag-grid-community";
 import { useMemo } from "react";
 
 import { EmptyState, LoadingState } from "@/components/common/States";
-import { DataGrid } from "@/components/grid/DataGrid";
-import {
-  dateFormatter,
-  signedMoneyFormatter,
-  textFormatter,
-} from "@/components/grid/renderers";
+import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
+import { formatDate, formatSignedMoney } from "@/lib/format";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -261,38 +256,6 @@ function MaskedTin({
   );
 }
 
-/** §12.7v: the bank rows grid's category override Select — a compact
- *  Radix Select. ``onSelect`` fires with the category name ("" = clear
- *  back to the suggested category). */
-function RowCategoryCell({
-  value,
-  categories,
-  onSelect,
-}: {
-  value: string;
-  categories: string[];
-  onSelect: (category: string) => void;
-}) {
-  return (
-    <Select value={value} onValueChange={onSelect}>
-      <SelectTrigger
-        className="h-8 w-full min-w-36"
-        aria-label="Category override"
-      >
-        <SelectValue placeholder="Suggested" />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem value="">Suggested</SelectItem>
-        {categories.map((name) => (
-          <SelectItem key={name} value={name}>
-            {name}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
-}
-
 /**
  * The bank rows grid's row identity: ``date|description`` — stable across
  * grid sorts (the raw ``fields.rows`` index drifts when the grid sorts or
@@ -321,55 +284,75 @@ function bankRowStatus(row: BankRow): "ready" | "duplicate" | "error" {
   return "ready";
 }
 
-function makeBankPreviewColumnDefs(options: {
+/**
+ * §12.7zn: the statement rows grid's columns — Date/Description/Account
+ * read only; Category is an in-cell dropdown AND a bulk-apply target (the
+ * action bar writes the choice straight into the queue's per-row overrides
+ * keyed ``date|description``, so multiple rows get their categories DURING
+ * the import review — the user's 2026-12-24 ask). The row-key contract is
+ * the same one ``commitFieldsFor`` reads at commit.
+ */
+function makeBankPreviewColumns(options: {
   overrides: Record<string, string>;
   categories: string[];
   onOverride: (rowKey: string, category: string) => void;
-}): ColDef<BankRow>[] {
+}): DataTableColumn<BankRow>[] {
   return [
-    { field: "date", headerName: "Date", maxWidth: 130, valueFormatter: dateFormatter },
-    { field: "description", headerName: "Description", minWidth: 180, valueFormatter: textFormatter },
     {
-      field: "account",
-      headerName: "Account",
-      minWidth: 140,
-      valueFormatter: textFormatter,
+      id: "date",
+      header: "Date",
+      accessor: (row) => row.date,
+      cell: (row) => formatDate(row.date),
+      width: "sm",
     },
     {
-      field: "amount",
-      headerName: "Amount",
-      maxWidth: 140,
-      valueFormatter: signedMoneyFormatter,
+      id: "description",
+      header: "Description",
+      accessor: (row) => row.description,
     },
     {
-      colId: "category",
-      headerName: "Category",
-      minWidth: 170,
-      sortable: false,
-      filter: false,
-      cellRenderer: (params: ICellRendererParams<BankRow>) => {
-        if (!params.data) return null;
-        const rowKey = bankRowKey(params.data);
-        return (
-          <RowCategoryCell
-            value={options.overrides[rowKey] ?? ""}
-            categories={options.categories}
-            onSelect={(category) => options.onOverride(rowKey, category)}
-          />
-        );
+      id: "account",
+      header: "Account",
+      accessor: (row) => row.account,
+      width: "sm",
+    },
+    {
+      id: "amount",
+      header: "Amount",
+      accessor: (row) => row.amount,
+      cell: (row) => formatSignedMoney(row.amount),
+      width: "sm",
+    },
+    {
+      id: "category",
+      header: "Category",
+      accessor: (row) => options.overrides[bankRowKey(row)] ?? "",
+      cell: (row) => {
+        const overridden = options.overrides[bankRowKey(row)] !== undefined;
+        const value = overridden ? options.overrides[bankRowKey(row)] : "";
+        return value === "" ? "— suggested —" : value;
+      },
+      filterable: true,
+      edit: {
+        kind: "select",
+        options: [
+          { value: "", label: "— suggested —" },
+          ...options.categories.map((name) => ({ value: name, label: name })),
+        ],
+        onCommit: (row, value) => {
+          options.onOverride(bankRowKey(row), value);
+        },
       },
     },
     {
-      colId: "status",
-      headerName: "Status",
-      maxWidth: 150,
-      sortable: false,
-      filter: false,
-      cellRenderer: (params: ICellRendererParams<BankRow>) => {
-        if (!params.data) return null;
-        const status = bankRowStatus(params.data);
+      id: "status",
+      header: "Status",
+      filterable: false,
+      width: "sm",
+      cell: (row) => {
+        const status = bankRowStatus(row);
         if (status === "error") {
-          const errors = params.data.errors;
+          const errors = row.errors;
           const truncated =
             errors.length > 1
               ? `${errors[0]} (+${errors.length - 1} more)`
@@ -894,21 +877,24 @@ export function DocumentImportItem({
                   </div>
                 </div>
               )}
-            <DataGrid<BankRow>
-              rowData={bankRowsList}
-              columnDefs={makeBankPreviewColumnDefs({
+            <DataTable<BankRow>
+              data={bankRowsList}
+              columns={makeBankPreviewColumns({
                 overrides: rowCategoryOverrides,
                 categories: categoryNames,
                 onOverride: (rowKey, category) =>
                   onRowCategoryOverride?.(rowKey, category),
               })}
-              height={320}
+              height={420}
               emptyMessage="No transaction rows were found in this statement."
-              getRowId={({ data: row }, rowIndex) =>
-                row !== undefined
-                  ? bankRowKey(row)
-                  : String(rowIndex ?? 0)
-              }
+              editable
+              onBulkApply={(rows, columnId, value) => {
+                if (columnId !== "category") return Promise.resolve();
+                for (const row of rows)
+                  onRowCategoryOverride?.(bankRowKey(row), value);
+                return Promise.resolve();
+              }}
+              getRowId={(row) => bankRowKey(row)}
             />
             {onSuggest !== undefined && (
               <AiCategorySuggestionsCard

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CsvImportItem } from "@/components/imports/CsvImportItem";
@@ -271,6 +271,38 @@ describe("CsvImportItem — preview body", () => {
       screen.getByRole("combobox", { name: "Category for line 1" }),
     );
     fireEvent.click(screen.getByText("Debt Payments"));
+    expect(handlers.onOverride).toHaveBeenCalledWith(1, "Debt Payments");
+  });
+
+  it("selects rows and bulk-applies a category during the import review (§12.7zn)", () => {
+    const handlers = renderItemWithPreview([
+      row(),
+      row({ line: 2, description: "PAYROLL", amount: "3200.00", category_source: "rule" }),
+      row({ line: 3, description: "GAS", amount: "-40.00" }),
+    ]);
+    // Select the first two rows via the grid's checkbox column.
+    const checkboxes = screen.getAllByLabelText(/Select row/);
+    fireEvent.click(checkboxes[0] as HTMLElement);
+    fireEvent.click(checkboxes[1] as HTMLElement);
+    expect(screen.getByText("2 of 3 selected")).toBeInTheDocument();
+    // The bulk Apply dropdown writes each selected row's override.
+    fireEvent.click(screen.getByLabelText("Apply Category to selected"));
+    fireEvent.click(screen.getAllByText("Debt Payments").at(-1) as HTMLElement);
+    expect(handlers.onOverride).toHaveBeenCalledWith(1, "Debt Payments");
+    expect(handlers.onOverride).toHaveBeenCalledWith(2, "Debt Payments");
+  });
+
+  it("the in-cell Category dropdown commits one onOverride (§12.7zn)", () => {
+    const handlers = renderItemWithPreview([row()]);
+    // Cell index 5 = Category: 0 = the selection checkbox, 1 = Line,
+    // 2 = Date, 3 = Description, 4 = Amount.
+    const dataRow = screen
+      .getAllByRole("row")
+      .find((candidate) => within(candidate).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
+    const categoryCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
+    fireEvent.click(categoryCell);
+    fireEvent.click(screen.getByLabelText("Edit Category"));
+    fireEvent.click(screen.getAllByText("Debt Payments").at(-1) as HTMLElement);
     expect(handlers.onOverride).toHaveBeenCalledWith(1, "Debt Payments");
   });
 

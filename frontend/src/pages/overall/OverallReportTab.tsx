@@ -1,5 +1,4 @@
 import { useState } from "react";
-import type { ColDef } from "ag-grid-community";
 import {
   Landmark,
   PiggyBank,
@@ -16,10 +15,7 @@ import { EmptyState, ErrorState, LoadingState } from "@/components/common/States
 import { AlertsFeedCard } from "@/components/alerts/AlertsFeedCard";
 import { MultiLineChart } from "@/components/charts/MultiLineChart";
 import { StackedBarChart } from "@/components/charts/StackedBarChart";
-import { DataGrid } from "@/components/grid/DataGrid";
-import {
-  moneyFormatter,
-} from "@/components/grid/renderers";
+import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -40,11 +36,11 @@ import type {
   OverallReport,
 } from "@/types";
 
-const cashFlowColumns: ColDef<MonthlyCashFlowPoint>[] = [
-  { field: "month", headerName: "Month", maxWidth: 130 },
-  { field: "income", headerName: "Income", valueFormatter: moneyFormatter },
-  { field: "payments", headerName: "Payments", valueFormatter: moneyFormatter },
-  { field: "net", headerName: "Net", valueFormatter: moneyFormatter },
+const cashFlowColumns: DataTableColumn<MonthlyCashFlowPoint>[] = [
+  { id: "month", header: "Month", accessor: (row) => row.month, width: "sm" },
+  { id: "income", header: "Income", accessor: (row) => row.income, cell: (row) => formatMoney(row.income), width: "sm" },
+  { id: "payments", header: "Payments", accessor: (row) => row.payments, cell: (row) => formatMoney(row.payments), width: "sm" },
+  { id: "net", header: "Net", accessor: (row) => row.net, cell: (row) => formatMoney(row.net), width: "sm" },
 ];
 
 export function OverallReportTab() {
@@ -201,11 +197,11 @@ export function OverallReportTab() {
         </CardHeader>
         <CardContent>
           {data.monthly_cash_flow.length > 0 ? (
-            <DataGrid<MonthlyCashFlowPoint>
-              rowData={data.monthly_cash_flow}
-              columnDefs={cashFlowColumns}
+            <DataTable<MonthlyCashFlowPoint>
+              data={data.monthly_cash_flow}
+              columns={cashFlowColumns}
               height={Math.min(360, Math.max(200, 92 + data.monthly_cash_flow.length * 40))}
-              getRowId={({ data: row }) => row.month}
+              getRowId={(row) => row.month}
             />
           ) : (
             <EmptyState

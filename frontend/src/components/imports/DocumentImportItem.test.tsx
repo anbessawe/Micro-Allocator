@@ -1,7 +1,11 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DocumentImportItem } from "@/components/imports/DocumentImportItem";
+
+// Radix Select calls ``scrollIntoView`` on the hovered item; jsdom does not
+// implement it. Stub it once on Element.prototype for the whole file.
+Element.prototype.scrollIntoView = function scrollIntoView() {};
 import type { DocumentQueueItem } from "@/lib/importQueue";
 import type {
   Account,
@@ -1163,31 +1167,42 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     expect(screen.getByRole("button", { name: "Commit" })).toBeInTheDocument();
   });
 
-  it("renders a Category override Select in the rows grid (§12.7v)", async () => {
+  it("renders the Category dropdown cell in the rows grid (§12.7zn)", async () => {
     renderBankItem({}, { categories: CATEGORIES });
     await waitFor(
       () => {
-        expect(
-          screen.getByRole("combobox", { name: "Category override" }),
-        ).toBeInTheDocument();
+        expect(screen.getByText("COFFEE SHOP")).toBeInTheDocument();
       },
       { timeout: 4000 },
     );
+    // The Category column is an in-cell dropdown (cell index 4: 0 = the
+    // selection checkbox, 1 = Date, 2 = Description, 3 = Account,
+    // 4 = Amount → wait, Amount is 4; Category is 5). Clicking it opens
+    // the editor.
+    const dataRow = screen
+      .getAllByRole("row")
+      .find((row) => within(row).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
+    const categoryCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
+    fireEvent.click(categoryCell);
+    expect(screen.getByLabelText("Edit Category")).toBeInTheDocument();
   });
 
-  it("routes a category choice through onRowCategoryOverride (§12.7v)", async () => {
+  it("routes a category choice through onRowCategoryOverride (§12.7zn)", async () => {
     const onRowCategoryOverride = vi.fn();
     renderBankItem({}, { categories: CATEGORIES, onRowCategoryOverride });
     await waitFor(
       () => {
-        expect(
-          screen.getByRole("combobox", { name: "Category override" }),
-        ).toBeInTheDocument();
+        expect(screen.getByText("COFFEE SHOP")).toBeInTheDocument();
       },
       { timeout: 4000 },
     );
-    fireEvent.click(screen.getByRole("combobox", { name: "Category override" }));
-    fireEvent.click(screen.getByRole("option", { name: "Food & Dining" }));
+    const dataRow = screen
+      .getAllByRole("row")
+      .find((row) => within(row).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
+    const categoryCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
+    fireEvent.click(categoryCell);
+    fireEvent.click(screen.getByLabelText("Edit Category"));
+    fireEvent.click(screen.getAllByText("Food & Dining").at(-1) as HTMLElement);
     expect(onRowCategoryOverride).toHaveBeenCalledWith(
       "2026-01-05|COFFEE SHOP",
       "Food & Dining",
@@ -1203,27 +1218,77 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     );
     await waitFor(
       () => {
-        expect(
-          screen.getByRole("combobox", { name: "Category override" }),
-        ).toBeInTheDocument();
+        expect(screen.getByText("COFFEE SHOP")).toBeInTheDocument();
       },
       { timeout: 4000 },
     );
-    const trigger = screen.getByRole("combobox", {
-      name: "Category override",
-    });
-    expect(trigger.textContent).toContain("Food & Dining");
+    // The override renders as the cell's displayed value.
+    const dataRow = screen
+      .getAllByRole("row")
+      .find((row) => within(row).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
+    const categoryCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
+    expect(categoryCell.textContent).toContain("Food & Dining");
   });
 
   it("the rows grid renders without categories (legacy stubs)", async () => {
     renderBankItem();
     await waitFor(
       () => {
-        expect(
-          screen.getByRole("combobox", { name: "Category override" }),
-        ).toBeInTheDocument();
+        expect(screen.getByText("COFFEE SHOP")).toBeInTheDocument();
       },
       { timeout: 4000 },
+    );
+    expect(screen.getByLabelText("Select all rows")).toBeInTheDocument();
+  });
+
+  it("selects rows and bulk-applies a category during the import review (§12.7zn)", async () => {
+    const onRowCategoryOverride = vi.fn();
+    renderBankItem(
+      {
+        preview: preview({
+          kind: "bank_statement",
+          fields: {
+            account: "Navy Federal Checking",
+            rows: [
+              {
+                date: "2026-01-05",
+                description: "COFFEE SHOP",
+                amount: "-4.50",
+                account: "EveryDay Checking - 7077096985",
+              },
+              { date: "2026-01-06", description: "PAYROLL", amount: "3200.00" },
+            ],
+            rows_status: [
+              { duplicate: false, errors: [] },
+              { duplicate: true, errors: [] },
+            ],
+          },
+          account_labels: ["EveryDay Checking - 7077096985"],
+          account_matches: [ACCOUNT],
+        }),
+        editedFields: { account: "Navy Federal Checking" },
+      },
+      { categories: CATEGORIES, onRowCategoryOverride },
+    );
+    await waitFor(
+      () => {
+        expect(screen.getByText("COFFEE SHOP")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    // Select every row via the header checkbox.
+    fireEvent.click(screen.getByLabelText("Select all rows"));
+    expect(screen.getByText("2 of 2 selected")).toBeInTheDocument();
+    // The bulk Apply dropdown writes each selected row's override.
+    fireEvent.click(screen.getByLabelText("Apply Category to selected"));
+    fireEvent.click(screen.getAllByText("Food & Dining").at(-1) as HTMLElement);
+    expect(onRowCategoryOverride).toHaveBeenCalledWith(
+      "2026-01-05|COFFEE SHOP",
+      "Food & Dining",
+    );
+    expect(onRowCategoryOverride).toHaveBeenCalledWith(
+      "2026-01-06|PAYROLL",
+      "Food & Dining",
     );
   });
 });

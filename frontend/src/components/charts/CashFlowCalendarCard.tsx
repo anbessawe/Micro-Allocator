@@ -1,12 +1,10 @@
 import { useMemo, useState } from "react";
-import type { ColDef, ICellRendererParams } from "ag-grid-community";
 import { CalendarClock, RefreshCw } from "lucide-react";
 
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { Field } from "@/components/forms/Field";
-import { DataGrid } from "@/components/grid/DataGrid";
-import { moneyFormatter, signedMoneyFormatter } from "@/components/grid/renderers";
+import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,36 +24,41 @@ import {
 } from "@/lib/cashflow";
 import {
   formatMoney,
+  formatSignedMoney,
   isNegativeMoneyString,
 } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import type { CashFlowCalendarEntry, CashFlowCalendarResponse } from "@/types";
 
-const calendarColumns: ColDef<CashFlowCalendarEntry>[] = [
-  { field: "date", headerName: "Date", maxWidth: 130 },
-  { field: "description", headerName: "Description", flex: 1.4 },
-  { field: "category", headerName: "Category", flex: 1 },
+const calendarColumns: DataTableColumn<CashFlowCalendarEntry>[] = [
+  { id: "date", header: "Date", accessor: (row) => row.date, width: "sm" },
+  { id: "description", header: "Description", accessor: (row) => row.description },
+  { id: "category", header: "Category", accessor: (row) => row.category },
   {
-    field: "kind",
-    headerName: "Kind",
-    maxWidth: 110,
-    cellRenderer: (params: ICellRendererParams<CashFlowCalendarEntry>) =>
-      params.data ? (
-        <Badge variant={params.data.kind === "income" ? "secondary" : "outline"}>
-          {params.data.kind}
-        </Badge>
-      ) : null,
+    id: "kind",
+    header: "Kind",
+    accessor: (row) => row.kind,
+    width: "sm",
+    cell: (row) => (
+      <Badge variant={row.kind === "income" ? "secondary" : "outline"}>
+        {row.kind}
+      </Badge>
+    ),
   },
   {
-    field: "amount",
-    headerName: "Amount (signed)",
-    valueFormatter: signedMoneyFormatter,
+    id: "amount",
+    header: "Amount (signed)",
+    accessor: (row) => row.amount,
+    cell: (row) => formatSignedMoney(row.amount),
+    width: "sm",
   },
   {
-    field: "balance_after",
-    headerName: "Balance after",
-    valueFormatter: moneyFormatter,
+    id: "balance_after",
+    header: "Balance after",
+    accessor: (row) => row.balance_after,
+    cell: (row) => formatMoney(row.balance_after),
+    width: "sm",
   },
 ];
 
@@ -204,12 +207,13 @@ export function CashFlowCalendarCard() {
                 tone={isNegativeMoneyString(data.ending_balance) ? "negative" : "positive"}
               />
             </div>
-            <DataGrid<CashFlowCalendarEntry>
-              rowData={data.entries}
-              columnDefs={calendarColumns}
+            <DataTable<CashFlowCalendarEntry>
+              data={data.entries}
+              columns={calendarColumns}
               height={320}
               loading={calendar.loading}
               emptyMessage="No scheduled entries."
+              getRowId={(row) => `${row.date}-${row.description}-${row.amount}`}
             />
             <p className="text-xs text-muted-foreground">{data.assumptions}</p>
           </>

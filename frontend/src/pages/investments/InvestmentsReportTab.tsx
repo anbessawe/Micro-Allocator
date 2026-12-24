@@ -1,5 +1,4 @@
 import { useState } from "react";
-import type { ColDef } from "ag-grid-community";
 import {
   Lightbulb,
   Pause,
@@ -15,15 +14,8 @@ import { PerformanceChart } from "@/components/charts/PerformanceChart";
 import { MultiLineChart } from "@/components/charts/MultiLineChart";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { StatCard } from "@/components/common/StatCard";
-import { DataGrid } from "@/components/grid/DataGrid";
+import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import { InvestAdviceCard } from "@/components/investments/InvestAdviceCard";
-import {
-  moneyFormatter,
-  quantityFormatter,
-  signedMoneyFormatter,
-  textFormatter,
-  dateTimeFormatter,
-} from "@/components/grid/renderers";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -35,7 +27,15 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { api } from "@/lib/api";
-import { addMoneyStrings, formatMoney, isNegativeMoneyString, safeErrorMessage } from "@/lib/format";
+import {
+  addMoneyStrings,
+  formatDateTime,
+  formatMoney,
+  formatQuantity,
+  formatSignedMoney,
+  isNegativeMoneyString,
+  safeErrorMessage,
+} from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import type {
@@ -49,53 +49,55 @@ import type {
   WatchlistSuggestionApplyResponse,
 } from "@/types";
 
-const scorecardColumns: ColDef<ScorecardPoint>[] = [
-  { field: "month", headerName: "Month", maxWidth: 130 },
-  { field: "principal_floor", headerName: "Principal floor", valueFormatter: moneyFormatter },
-  { field: "expected_target", headerName: "10% target", valueFormatter: moneyFormatter },
-  { field: "blind_voo", headerName: "Blind VOO", valueFormatter: moneyFormatter },
+const scorecardColumns: DataTableColumn<ScorecardPoint>[] = [
+  { id: "month", header: "Month", accessor: (row) => row.month, width: "sm" },
+  { id: "principal_floor", header: "Principal floor", accessor: (row) => row.principal_floor, cell: (row) => formatMoney(row.principal_floor), width: "sm" },
+  { id: "expected_target", header: "10% target", accessor: (row) => row.expected_target, cell: (row) => formatMoney(row.expected_target), width: "sm" },
+  { id: "blind_voo", header: "Blind VOO", accessor: (row) => row.blind_voo, cell: (row) => formatMoney(row.blind_voo), width: "sm" },
   {
-    field: "actual_after_tax_net",
-    headerName: "Actual after-tax net",
-    valueFormatter: moneyFormatter,
+    id: "actual_after_tax_net",
+    header: "Actual after-tax net",
+    accessor: (row) => row.actual_after_tax_net,
+    cell: (row) => formatMoney(row.actual_after_tax_net),
+    width: "sm",
   },
 ];
 
-const positionColumns: ColDef<PositionView>[] = [
-  { field: "ticker", headerName: "Ticker", maxWidth: 110 },
-  { field: "engine", headerName: "Engine", maxWidth: 110 },
-  { field: "shares", headerName: "Shares", valueFormatter: quantityFormatter },
-  { field: "basis", headerName: "Cost basis", valueFormatter: moneyFormatter },
-  { field: "stop_price", headerName: "Stop price", valueFormatter: moneyFormatter },
-  { field: "price", headerName: "Price", valueFormatter: moneyFormatter },
-  { field: "current_value", headerName: "Market value", valueFormatter: moneyFormatter },
-  { field: "unrealized", headerName: "Unrealized", valueFormatter: moneyFormatter },
+const positionColumns: DataTableColumn<PositionView>[] = [
+  { id: "ticker", header: "Ticker", accessor: (row) => row.ticker, width: "sm" },
+  { id: "engine", header: "Engine", accessor: (row) => row.engine, width: "sm" },
+  { id: "shares", header: "Shares", accessor: (row) => row.shares, cell: (row) => formatQuantity(row.shares), width: "sm" },
+  { id: "basis", header: "Cost basis", accessor: (row) => row.basis, cell: (row) => formatMoney(row.basis), width: "sm" },
+  { id: "stop_price", header: "Stop price", accessor: (row) => row.stop_price, cell: (row) => formatMoney(row.stop_price), width: "sm" },
+  { id: "price", header: "Price", accessor: (row) => row.price, cell: (row) => formatMoney(row.price), width: "sm" },
+  { id: "current_value", header: "Market value", accessor: (row) => row.current_value, cell: (row) => formatMoney(row.current_value), width: "sm" },
+  { id: "unrealized", header: "Unrealized", accessor: (row) => row.unrealized, cell: (row) => formatMoney(row.unrealized), width: "sm" },
 ];
 
-const engineColumns: ColDef<EngineBalance>[] = [
-  { field: "engine", headerName: "Engine" },
-  { field: "cash", headerName: "Cash", valueFormatter: moneyFormatter },
+const engineColumns: DataTableColumn<EngineBalance>[] = [
+  { id: "engine", header: "Engine", accessor: (row) => row.engine },
+  { id: "cash", header: "Cash", accessor: (row) => row.cash, cell: (row) => formatMoney(row.cash), width: "sm" },
 ];
 
-const washColumns: ColDef<WashLock>[] = [
-  { field: "ticker", headerName: "Ticker", maxWidth: 130 },
-  { field: "unlock_date", headerName: "Unlock date", maxWidth: 170 },
+const washColumns: DataTableColumn<WashLock>[] = [
+  { id: "ticker", header: "Ticker", accessor: (row) => row.ticker, width: "sm" },
+  { id: "unlock_date", header: "Unlock date", accessor: (row) => row.unlock_date, width: "sm" },
   {
-    field: "active",
-    headerName: "Status",
-    maxWidth: 140,
-    valueFormatter: (params) => (params.value ? "Locked" : "Expired"),
+    id: "active",
+    header: "Status",
+    accessor: (row) => (row.active ? "Locked" : "Expired"),
+    width: "sm",
   },
 ];
 
-const ledgerColumns: ColDef<LedgerEntry>[] = [
-  { field: "ts", headerName: "Timestamp", valueFormatter: dateTimeFormatter },
-  { field: "kind", headerName: "Kind", maxWidth: 140 },
-  { field: "ticker", headerName: "Ticker", maxWidth: 100, valueFormatter: textFormatter },
-  { field: "engine", headerName: "Engine", maxWidth: 100, valueFormatter: textFormatter },
-  { field: "usd", headerName: "USD", valueFormatter: moneyFormatter },
-  { field: "shares", headerName: "Shares", valueFormatter: quantityFormatter },
-  { field: "pnl", headerName: "P&L", valueFormatter: signedMoneyFormatter },
+const ledgerColumns: DataTableColumn<LedgerEntry>[] = [
+  { id: "ts", header: "Timestamp", accessor: (row) => row.ts, cell: (row) => formatDateTime(row.ts), width: "sm" },
+  { id: "kind", header: "Kind", accessor: (row) => row.kind, width: "sm" },
+  { id: "ticker", header: "Ticker", accessor: (row) => row.ticker, width: "sm" },
+  { id: "engine", header: "Engine", accessor: (row) => row.engine, width: "sm" },
+  { id: "usd", header: "USD", accessor: (row) => row.usd, cell: (row) => formatMoney(row.usd), width: "sm" },
+  { id: "shares", header: "Shares", accessor: (row) => row.shares, cell: (row) => formatQuantity(row.shares), width: "sm" },
+  { id: "pnl", header: "P&L", accessor: (row) => row.pnl, cell: (row) => formatSignedMoney(row.pnl), width: "sm" },
 ];
 
 function formatPercentString(value: string): string {
@@ -458,10 +460,11 @@ export function InvestmentsReportTab() {
           {scorecard.monthly.length > 0 ? (
             <>
               <PerformanceChart data={scorecard.monthly} />
-              <DataGrid<ScorecardPoint>
-                rowData={scorecard.monthly}
-                columnDefs={scorecardColumns}
+              <DataTable<ScorecardPoint>
+                data={scorecard.monthly}
+                columns={scorecardColumns}
                 height={340}
+                getRowId={(row) => row.month}
               />
             </>
           ) : (
@@ -483,11 +486,12 @@ export function InvestmentsReportTab() {
           </div>
         </CardHeader>
         <CardContent>
-          <DataGrid<PositionView>
-            rowData={data.positions}
-            columnDefs={positionColumns}
+          <DataTable<PositionView>
+            data={data.positions}
+            columns={positionColumns}
             height={340}
             emptyMessage="No open positions."
+            getRowId={(row) => `${row.engine}-${row.ticker}`}
           />
         </CardContent>
       </Card>
@@ -499,10 +503,11 @@ export function InvestmentsReportTab() {
             <CardDescription>Available cash by engine.</CardDescription>
           </CardHeader>
           <CardContent>
-            <DataGrid<EngineBalance>
-              rowData={data.engine_balances}
-              columnDefs={engineColumns}
+            <DataTable<EngineBalance>
+              data={data.engine_balances}
+              columns={engineColumns}
               height={200}
+              getRowId={(row) => row.engine}
             />
           </CardContent>
         </Card>
@@ -514,11 +519,12 @@ export function InvestmentsReportTab() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <DataGrid<WashLock>
-              rowData={data.wash_locks}
-              columnDefs={washColumns}
+            <DataTable<WashLock>
+              data={data.wash_locks}
+              columns={washColumns}
               height={200}
               emptyMessage="No wash-sale locks."
+              getRowId={(row) => `${row.ticker}-${row.unlock_date}`}
             />
           </CardContent>
         </Card>
@@ -542,11 +548,12 @@ export function InvestmentsReportTab() {
           </div>
         </CardHeader>
         <CardContent>
-          <DataGrid<LedgerEntry>
-            rowData={data.recent_ledger}
-            columnDefs={ledgerColumns}
+          <DataTable<LedgerEntry>
+            data={data.recent_ledger}
+            columns={ledgerColumns}
             height={380}
             emptyMessage="No ledger entries yet."
+            getRowId={(row) => `${row.id ?? row.ts}`}
           />
         </CardContent>
       </Card>

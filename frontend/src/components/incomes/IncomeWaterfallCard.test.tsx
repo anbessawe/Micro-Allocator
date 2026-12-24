@@ -70,7 +70,7 @@ describe("IncomeWaterfallCard", () => {
         screen.getByText("Gross-to-net waterfall"),
       ).toBeInTheDocument();
     });
-    // The ag-grid rows render after the grid's initial layout; under
+    // The rows render after the grid's initial layout; under
     // parallel-suite load that can exceed the default waitFor timeout,
     // so give the row-content assertions their own generous window.
     await waitFor(

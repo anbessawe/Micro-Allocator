@@ -1,9 +1,8 @@
 import { useState } from "react";
-import type { ColDef } from "ag-grid-community";
 import { ChartPie, Table2 } from "lucide-react";
 
-import { DataGrid } from "@/components/grid/DataGrid";
-import { moneyFormatter, percentFormatter } from "@/components/grid/renderers";
+import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
+import { formatMoney, formatPercent } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -39,15 +38,10 @@ const DONUT_SIZE = 180;
 const DONUT_RADIUS = 72;
 const DONUT_HOLE_RATIO = 0.58;
 
-const columns: ColDef<CategoryRow>[] = [
-  { field: "category", headerName: "Category", minWidth: 160 },
-  { field: "amount", headerName: "Amount", valueFormatter: moneyFormatter },
-  {
-    field: "percentage",
-    headerName: "Share",
-    maxWidth: 140,
-    valueFormatter: percentFormatter,
-  },
+const columns: DataTableColumn<CategoryRow>[] = [
+  { id: "category", header: "Category", accessor: (row) => row.category },
+  { id: "amount", header: "Amount", accessor: (row) => row.amount, cell: (row) => formatMoney(row.amount), width: "sm" },
+  { id: "percentage", header: "Share", accessor: (row) => row.percentage, cell: (row) => formatPercent(row.percentage), width: "sm" },
 ];
 
 export function categoryRows(
@@ -234,12 +228,12 @@ export function CategoryBreakdownCard({
       </CardHeader>
       <CardContent>
         {rows.length === 0 ? (
-          <DataGrid<CategoryRow>
-            rowData={rows}
-            columnDefs={columns}
+          <DataTable<CategoryRow>
+            data={rows}
+            columns={columns}
             height={180}
             emptyMessage={emptyMessage}
-            getRowId={({ data }) => data.category}
+            getRowId={(row) => row.category}
           />
         ) : showPie ? (
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
@@ -256,22 +250,22 @@ export function CategoryBreakdownCard({
                   />
                   <span className="min-w-0 flex-1 truncate">{row.category}</span>
                   <span className="tabular-nums font-medium">
-                    {moneyFormatter({ value: row.amount } as never)}
+                    {formatMoney(row.amount)}
                   </span>
                   <span className="tabular-nums text-muted-foreground">
-                    {percentFormatter({ value: row.percentage } as never)}
+                    {formatPercent(row.percentage)}
                   </span>
                 </li>
               ))}
             </ul>
           </div>
         ) : (
-          <DataGrid<CategoryRow>
-            rowData={rows}
-            columnDefs={columns}
+          <DataTable<CategoryRow>
+            data={rows}
+            columns={columns}
             height={Math.min(360, Math.max(180, 92 + rows.length * 40))}
             emptyMessage={emptyMessage}
-            getRowId={({ data }) => data.category}
+            getRowId={(row) => row.category}
           />
         )}
       </CardContent>

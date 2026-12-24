@@ -185,7 +185,7 @@ describe("PaymentsReportTab", () => {
       expect(screen.getByText("PUBLIX #1777")).toBeInTheDocument();
     });
     // Cell index 3 = Category: index 0 is the selection checkbox cell and
-    // index 1 is Date. (The monthly-series DataGrid above uses role=gridcell,
+    // index 1 is Date. (The monthly-series table above uses role=gridcell,
     // so scope the query to the rows that carry the selection checkbox.)
     const dataRow = screen
       .getAllByRole("row")

@@ -1,18 +1,11 @@
 import { useState } from "react";
-import type { ColDef } from "ag-grid-community";
 import { Landmark, RefreshCw } from "lucide-react";
 
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { TransferEditDialog } from "@/components/banking/TransferEditDialog";
-import { DataGrid } from "@/components/grid/DataGrid";
-import {
-  dateFormatter,
-  moneyFormatter,
-  signedMoneyFormatter,
-  EditTransferActionCell,
-  type GridActionContext,
-} from "@/components/grid/renderers";
+import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
+import { EditTransferActionCell } from "@/components/grid/renderers";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -31,7 +24,7 @@ import {
   accountKindLabel,
   groupAccountsByKind,
 } from "@/lib/accounts";
-import { formatMoney } from "@/lib/format";
+import { formatDate, formatMoney, formatSignedMoney } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -49,76 +42,82 @@ import type {
   TransfersResponse,
 } from "@/types";
 
-const activityColumns: ColDef<AccountActivityPoint>[] = [
-  { field: "month", headerName: "Month", maxWidth: 140 },
-  { field: "inflow", headerName: "Money in", valueFormatter: moneyFormatter },
-  { field: "outflow", headerName: "Money out", valueFormatter: moneyFormatter },
-  { field: "net", headerName: "Net", valueFormatter: signedMoneyFormatter },
-  { field: "transaction_count", headerName: "Transactions", maxWidth: 130 },
+const activityColumns: DataTableColumn<AccountActivityPoint>[] = [
+  { id: "month", header: "Month", accessor: (row) => row.month, width: "sm" },
+  { id: "inflow", header: "Money in", accessor: (row) => row.inflow, cell: (row) => formatMoney(row.inflow), width: "sm" },
+  { id: "outflow", header: "Money out", accessor: (row) => row.outflow, cell: (row) => formatMoney(row.outflow), width: "sm" },
+  { id: "net", header: "Net", accessor: (row) => row.net, cell: (row) => formatSignedMoney(row.net), width: "sm" },
+  { id: "transaction_count", header: "Transactions", accessor: (row) => row.transaction_count, width: "sm" },
 ];
 
-const transferColumns: ColDef<TransferRow>[] = [
-  { field: "transfer_date", headerName: "Date", maxWidth: 150, valueFormatter: dateFormatter },
-  { field: "from_label", headerName: "From", minWidth: 170 },
-  { field: "to_label", headerName: "To", minWidth: 170 },
-  { field: "amount", headerName: "Amount", valueFormatter: moneyFormatter },
-  { field: "note", headerName: "Note", minWidth: 200 },
+const transferColumnsFor = (
+  onEditTransfer: (row: TransferRow) => void,
+): DataTableColumn<TransferRow>[] => [
+  { id: "transfer_date", header: "Date", accessor: (row) => row.transfer_date, cell: (row) => formatDate(row.transfer_date), width: "sm" },
+  { id: "from_label", header: "From", accessor: (row) => row.from_label },
+  { id: "to_label", header: "To", accessor: (row) => row.to_label },
+  { id: "amount", header: "Amount", accessor: (row) => row.amount, cell: (row) => formatMoney(row.amount), width: "sm" },
+  { id: "note", header: "Note", accessor: (row) => row.note },
   {
-    colId: "edit",
-    headerName: "",
-    maxWidth: 120,
-    sortable: false,
-    filter: false,
-    resizable: false,
-    cellRenderer: EditTransferActionCell,
+    id: "edit",
+    header: "",
+    filterable: false,
+    width: "sm",
+    cell: (row) => (
+      <EditTransferActionCell
+        row={row as unknown as Record<string, unknown>}
+        onEditTransfer={(raw) => onEditTransfer(raw as unknown as TransferRow)}
+      />
+    ),
   },
 ];
 
-const depositColumns: ColDef<DepositReconciliationRow>[] = [
-  { field: "month", headerName: "Month", maxWidth: 140 },
-  { field: "account_label", headerName: "Account", minWidth: 170 },
-  { field: "expected", headerName: "Expected", valueFormatter: moneyFormatter },
-  { field: "actual", headerName: "Actual", valueFormatter: moneyFormatter },
-  { field: "variance", headerName: "Variance", valueFormatter: signedMoneyFormatter },
+const depositColumns: DataTableColumn<DepositReconciliationRow>[] = [
+  { id: "month", header: "Month", accessor: (row) => row.month, width: "sm" },
+  { id: "account_label", header: "Account", accessor: (row) => row.account_label },
+  { id: "expected", header: "Expected", accessor: (row) => row.expected, cell: (row) => formatMoney(row.expected), width: "sm" },
+  { id: "actual", header: "Actual", accessor: (row) => row.actual, cell: (row) => formatMoney(row.actual), width: "sm" },
+  { id: "variance", header: "Variance", accessor: (row) => row.variance, cell: (row) => formatSignedMoney(row.variance), width: "sm" },
 ];
 
-const loanColumns: ColDef<LoanReconciliationRow>[] = [
-  { field: "description", headerName: "Schedule", minWidth: 170 },
-  { field: "account_label", headerName: "Account", minWidth: 170 },
-  { field: "expected_monthly", headerName: "Expected/mo", valueFormatter: moneyFormatter },
-  { field: "matched", headerName: "Matched", maxWidth: 120 },
-  { field: "mismatched", headerName: "Mismatched", maxWidth: 130 },
-  { field: "unscheduled", headerName: "Unscheduled", maxWidth: 130 },
+const loanColumns: DataTableColumn<LoanReconciliationRow>[] = [
+  { id: "description", header: "Schedule", accessor: (row) => row.description },
+  { id: "account_label", header: "Account", accessor: (row) => row.account_label },
+  { id: "expected_monthly", header: "Expected/mo", accessor: (row) => row.expected_monthly, cell: (row) => formatMoney(row.expected_monthly), width: "sm" },
+  { id: "matched", header: "Matched", accessor: (row) => row.matched, width: "sm" },
+  { id: "mismatched", header: "Mismatched", accessor: (row) => row.mismatched, width: "sm" },
+  { id: "unscheduled", header: "Unscheduled", accessor: (row) => row.unscheduled, width: "sm" },
 ];
 
-const transferReconciliationColumns: ColDef<TransferReconciliationRow>[] = [
+const transferReconciliationColumnsFor = (
+  onEditTransfer: (row: TransferRow) => void,
+): DataTableColumn<TransferReconciliationRow>[] => [
   {
-    field: "transfer",
-    headerName: "Transfer",
-    minWidth: 200,
-    valueGetter: (params) => {
-      const row = params.data;
-      if (!row) return "";
-      return `${row.transfer.from_label} → ${row.transfer.to_label} · ${formatMoney(row.transfer.amount)}`;
-    },
+    id: "transfer",
+    header: "Transfer",
+    accessor: (row) =>
+      `${row.transfer.from_label} → ${row.transfer.to_label} · ${formatMoney(row.transfer.amount)}`,
   },
-  { field: "transfer", headerName: "Date", maxWidth: 150, valueFormatter: dateFormatter },
+  { id: "transfer_date", header: "Date", accessor: (row) => row.transfer.transfer_date, cell: (row) => formatDate(row.transfer.transfer_date), width: "sm" },
   {
-    field: "paired",
-    headerName: "Status",
-    maxWidth: 130,
-    cellRenderer: (params: { value: boolean }) =>
-      params.value ? "Paired" : "Flagged",
+    id: "paired",
+    header: "Status",
+    accessor: (row) => (row.paired ? "Paired" : "Flagged"),
+    cell: (row) => (row.paired ? "Paired" : "Flagged"),
+    width: "sm",
   },
-  { field: "flag", headerName: "Flag", minWidth: 160 },
+  { id: "flag", header: "Flag", accessor: (row) => row.flag },
   {
-    colId: "edit",
-    headerName: "",
-    maxWidth: 120,
-    sortable: false,
-    filter: false,
-    resizable: false,
-    cellRenderer: EditTransferActionCell,
+    id: "edit",
+    header: "",
+    filterable: false,
+    width: "sm",
+    cell: (row) => (
+      <EditTransferActionCell
+        row={row.transfer as unknown as Record<string, unknown>}
+        onEditTransfer={(raw) => onEditTransfer(raw as unknown as TransferRow)}
+      />
+    ),
   },
 ];
 
@@ -189,14 +188,14 @@ function ReconcileCards() {
             <div className="space-y-2">
               <h3 className="text-sm font-semibold">Deposits vs income schedules</h3>
               {data.deposits.length > 0 ? (
-                <DataGrid<DepositReconciliationRow>
-                  rowData={data.deposits}
-                  columnDefs={depositColumns}
+                <DataTable<DepositReconciliationRow>
+                  data={data.deposits}
+                  columns={depositColumns}
                   height={Math.min(
                     280,
                     Math.max(140, 92 + data.deposits.length * 40),
                   )}
-                  getRowId={({ data: row }) => `${row.month}-${row.account_label}`}
+                  getRowId={(row) => `${row.month}-${row.account_label}`}
                 />
               ) : (
                 <EmptyState
@@ -216,22 +215,14 @@ function ReconcileCards() {
                 )}
               </h3>
               {data.transfers.length > 0 ? (
-                <DataGrid<TransferReconciliationRow>
-                  rowData={data.transfers}
-                  columnDefs={transferReconciliationColumns}
+                <DataTable<TransferReconciliationRow>
+                  data={data.transfers}
+                  columns={transferReconciliationColumnsFor((row) => setEditRow(row))}
                   height={Math.min(
                     280,
                     Math.max(140, 92 + data.transfers.length * 40),
                   )}
-                  context={
-                    {
-                      onEditTransfer: (row: Record<string, unknown>) =>
-                        setEditRow(
-                          (row as unknown as TransferReconciliationRow).transfer,
-                        ),
-                    } satisfies GridActionContext
-                  }
-                  getRowId={({ data: row }) => String(row.transfer.id)}
+                  getRowId={(row) => String(row.transfer.id)}
                 />
               ) : (
                 <EmptyState
@@ -244,14 +235,14 @@ function ReconcileCards() {
             <div className="space-y-2">
               <h3 className="text-sm font-semibold">Loans vs bound outflows</h3>
               {data.loans.length > 0 ? (
-                <DataGrid<LoanReconciliationRow>
-                  rowData={data.loans}
-                  columnDefs={loanColumns}
+                <DataTable<LoanReconciliationRow>
+                  data={data.loans}
+                  columns={loanColumns}
                   height={Math.min(
                     280,
                     Math.max(140, 92 + data.loans.length * 40),
                   )}
-                  getRowId={({ data: row }) => `${row.account_label}-${row.description}`}
+                  getRowId={(row) => `${row.account_label}-${row.description}`}
                 />
               ) : (
                 <EmptyState
@@ -289,23 +280,25 @@ function ReconcileCards() {
   );
 }
 
-const accountColumns: ColDef<Account>[] = [
+const accountColumns: DataTableColumn<Account>[] = [
   {
-    field: "label",
-    headerName: "Account",
-    minWidth: 200,
-    valueGetter: (params) =>
-      params.data === undefined ? "" : accountDisplayName(params.data),
+    id: "label",
+    header: "Account",
+    accessor: (row) => accountDisplayName(row),
   },
   {
-    field: "kind",
-    headerName: "Type",
-    maxWidth: 140,
-    valueGetter: (params) =>
-      params.data === undefined ? "" : accountKindLabel(params.data.kind),
+    id: "kind",
+    header: "Type",
+    accessor: (row) => accountKindLabel(row.kind),
+    width: "sm",
   },
-  { field: "account_number", headerName: "Number", maxWidth: 170 },
-  { field: "transaction_count", headerName: "Transactions", maxWidth: 130 },
+  { id: "account_number", header: "Number", accessor: (row) => row.account_number, width: "sm" },
+  {
+    id: "transaction_count",
+    header: "Transactions",
+    accessor: (row) => row.transaction_count,
+    width: "sm",
+  },
 ];
 
 function ActivityCard({ account }: { account: Account }) {
@@ -358,14 +351,14 @@ function ActivityCard({ account }: { account: Account }) {
               />
             </div>
             {data.months.length > 0 ? (
-              <DataGrid<AccountActivityPoint>
-                rowData={data.months}
-                columnDefs={activityColumns}
+              <DataTable<AccountActivityPoint>
+                data={data.months}
+                columns={activityColumns}
                 height={Math.min(
                   320,
                   Math.max(180, 92 + data.months.length * 40),
                 )}
-                getRowId={({ data: row }) => row.month}
+                getRowId={(row) => row.month}
               />
             ) : (
               <EmptyState
@@ -429,20 +422,14 @@ function TransfersCard() {
             </div>
             <TransfersMonthlyChart state={transfersMonthly} />
             {data.transfers.length > 0 ? (
-              <DataGrid<TransferRow>
-                rowData={data.transfers}
-                columnDefs={transferColumns}
+              <DataTable<TransferRow>
+                data={data.transfers}
+                columns={transferColumnsFor((row) => setEditRow(row))}
                 height={Math.min(
                   320,
                   Math.max(140, 92 + data.transfers.length * 40),
                 )}
-                context={
-                  {
-                    onEditTransfer: (row: Record<string, unknown>) =>
-                      setEditRow(row as unknown as TransferRow),
-                  } satisfies GridActionContext
-                }
-                getRowId={({ data: row }) => String(row.id)}
+                getRowId={(row) => String(row.id)}
               />
             ) : (
               <EmptyState
@@ -608,17 +595,17 @@ export function BankingReportTab() {
                     <h3 className="text-sm font-semibold">{group.label}</h3>
                     <Badge variant="secondary">{group.accounts.length}</Badge>
                   </div>
-                  <DataGrid<Account>
-                    rowData={group.accounts}
-                    columnDefs={accountColumns}
+                  <DataTable<Account>
+                    data={group.accounts}
+                    columns={accountColumns}
                     height={Math.min(
                       320,
                       Math.max(140, 92 + group.accounts.length * 40),
                     )}
-                    getRowId={({ data: row }) => String(row.id)}
-                    onRowClicked={(params) =>
+                    getRowId={(row) => String(row.id)}
+                    onRowClicked={(account) =>
                       setExpandedId((current) =>
-                        current === params.data.id ? null : params.data.id,
+                        current === account.id ? null : account.id,
                       )
                     }
                   />

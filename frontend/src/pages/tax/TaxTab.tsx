@@ -1,5 +1,4 @@
 import { useState } from "react";
-import type { ColDef, ICellRendererParams } from "ag-grid-community";
 import {
   CalendarClock,
   Calculator,
@@ -11,13 +10,7 @@ import { toast } from "sonner";
 
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { StatCard } from "@/components/common/StatCard";
-import { DataGrid } from "@/components/grid/DataGrid";
-import {
-  dateFormatter,
-  moneyFormatter,
-  signedMoneyFormatter,
-  textFormatter,
-} from "@/components/grid/renderers";
+import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -152,121 +145,140 @@ export function TaxTab() {
     data.wash_locks.length > 0 ||
     !isZeroMoney(data.escrow_swept);
 
-  const quarterColumns: ColDef<TaxQuarterSummary>[] = [
+  const quarterColumns: DataTableColumn<TaxQuarterSummary>[] = [
     {
-      field: "quarter",
-      headerName: "Quarter",
-      maxWidth: 120,
-      valueFormatter: (params) => `Q${String(params.value)}`,
-    },
-    { field: "due_date", headerName: "Due date", valueFormatter: dateFormatter },
-    {
-      field: "net_taxable",
-      headerName: "Net taxable",
-      valueFormatter: moneyFormatter,
+      id: "quarter",
+      header: "Quarter",
+      accessor: (row) => row.quarter,
+      cell: (row) => `Q${row.quarter}`,
+      width: "sm",
     },
     {
-      field: "estimated_tax",
-      headerName: "Estimated tax",
-      valueFormatter: moneyFormatter,
+      id: "due_date",
+      header: "Due date",
+      accessor: (row) => row.due_date,
+      cell: (row) => formatDate(row.due_date),
+      width: "sm",
     },
     {
-      colId: "next",
-      headerName: "",
-      maxWidth: 110,
-      sortable: false,
-      filter: false,
-      resizable: false,
-      cellRenderer: (params: ICellRendererParams<TaxQuarterSummary>) =>
-        nextDue && params.data?.due_date === nextDue ? (
+      id: "net_taxable",
+      header: "Net taxable",
+      accessor: (row) => row.net_taxable,
+      cell: (row) => formatMoney(row.net_taxable),
+      width: "sm",
+    },
+    {
+      id: "estimated_tax",
+      header: "Estimated tax",
+      accessor: (row) => row.estimated_tax,
+      cell: (row) => formatMoney(row.estimated_tax),
+      width: "sm",
+    },
+    {
+      id: "next",
+      header: "",
+      filterable: false,
+      width: "sm",
+      accessor: (row) => (row.due_date === nextDue ? "Next" : ""),
+      cell: (row) =>
+        nextDue && row.due_date === nextDue ? (
           <Badge variant="outline">Next</Badge>
         ) : null,
     },
   ];
 
-  const yearColumns: ColDef<TaxYearSummary>[] = [
-    { field: "year", headerName: "Year", maxWidth: 110 },
-    { field: "realized_pnl", headerName: "Realized P&L", valueFormatter: signedMoneyFormatter },
-    { field: "dividends", headerName: "Dividends", valueFormatter: moneyFormatter },
-    { field: "net_taxable", headerName: "Net taxable", valueFormatter: moneyFormatter },
-    { field: "estimated_tax", headerName: "Estimated tax", valueFormatter: moneyFormatter },
-    { field: "payouts", headerName: "Payouts", valueFormatter: moneyFormatter },
+  const yearColumns: DataTableColumn<TaxYearSummary>[] = [
+    { id: "year", header: "Year", accessor: (row) => row.year, width: "sm" },
+    { id: "realized_pnl", header: "Realized P&L", accessor: (row) => row.realized_pnl, cell: (row) => formatSignedMoney(row.realized_pnl), width: "sm" },
+    { id: "dividends", header: "Dividends", accessor: (row) => row.dividends, cell: (row) => formatMoney(row.dividends), width: "sm" },
+    { id: "net_taxable", header: "Net taxable", accessor: (row) => row.net_taxable, cell: (row) => formatMoney(row.net_taxable), width: "sm" },
+    { id: "estimated_tax", header: "Estimated tax", accessor: (row) => row.estimated_tax, cell: (row) => formatMoney(row.estimated_tax), width: "sm" },
+    { id: "payouts", header: "Payouts", accessor: (row) => row.payouts, cell: (row) => formatMoney(row.payouts), width: "sm" },
   ];
 
-  const washColumns: ColDef<TaxWashLockView>[] = [
-    { field: "ticker", headerName: "Ticker", maxWidth: 130 },
-    { field: "unlock_date", headerName: "Unlock date", valueFormatter: dateFormatter },
+  const washColumns: DataTableColumn<TaxWashLockView>[] = [
+    { id: "ticker", header: "Ticker", accessor: (row) => row.ticker, width: "sm" },
     {
-      field: "days_remaining",
-      headerName: "Days remaining",
-      maxWidth: 160,
-      valueFormatter: (params) =>
-        typeof params.value === "number" ? `${params.value} day(s)` : "—",
+      id: "unlock_date",
+      header: "Unlock date",
+      accessor: (row) => row.unlock_date,
+      cell: (row) => formatDate(row.unlock_date),
+      width: "sm",
     },
     {
-      field: "active",
-      headerName: "Status",
-      maxWidth: 140,
-      cellRenderer: (params: ICellRendererParams<TaxWashLockView>) =>
-        params.data?.active ? (
+      id: "days_remaining",
+      header: "Days remaining",
+      accessor: (row) => row.days_remaining,
+      cell: (row) => `${row.days_remaining} day(s)`,
+      width: "sm",
+    },
+    {
+      id: "active",
+      header: "Status",
+      accessor: (row) => (row.active ? "Locked" : "Expired"),
+      cell: (row) =>
+        row.active ? (
           <Badge variant="warning">Locked</Badge>
         ) : (
           <Badge variant="secondary">Expired</Badge>
         ),
+      width: "sm",
     },
   ];
 
   /** §11.6b: the wash-calendar grid shares the flat lock columns (same shape). */
-  const washCalendarColumns: ColDef<TaxWashLockCalendarEntry>[] = washColumns;
+  const washCalendarColumns: DataTableColumn<TaxWashLockCalendarEntry>[] = washColumns;
 
-  const taxDocColumns: ColDef<TaxDocument>[] = [
-    {
-      field: "form_type",
-      headerName: "Form",
-      maxWidth: 110,
-      valueFormatter: textFormatter,
-    },
-    { field: "tax_year", headerName: "Tax year", maxWidth: 110 },
-    { field: "issuer", headerName: "Issuer", minWidth: 160 },
-    { field: "ein", headerName: "EIN", maxWidth: 130, valueFormatter: textFormatter },
-    { field: "state", headerName: "State", maxWidth: 90, valueFormatter: textFormatter },
+  const taxDocColumns: DataTableColumn<TaxDocument>[] = [
+    { id: "form_type", header: "Form", accessor: (row) => row.form_type, width: "sm" },
+    { id: "tax_year", header: "Tax year", accessor: (row) => row.tax_year, width: "sm" },
+    { id: "issuer", header: "Issuer", accessor: (row) => row.issuer },
+    { id: "ein", header: "EIN", accessor: (row) => row.ein, width: "sm" },
+    { id: "state", header: "State", accessor: (row) => row.state, width: "sm" },
     {
       // One grid for W-2 and 1099 rows: the 1099 money reuses the W-2 box
       // columns (INT interest / DIV ordinary dividends live in Box 1), so the
       // header becomes generic instead of a second grid.
-      field: "box1_wages",
-      headerName: "Box 1 / interest / ordinary dividends",
-      valueFormatter: moneyFormatter,
+      id: "box1_wages",
+      header: "Box 1 / interest / ordinary dividends",
+      accessor: (row) => row.box1_wages,
+      cell: (row) => formatMoney(row.box1_wages),
+      width: "lg",
     },
     {
-      field: "box2_federal_withheld",
-      headerName: "Box 2 federal withheld / federal withheld",
-      valueFormatter: moneyFormatter,
+      id: "box2_federal_withheld",
+      header: "Box 2 federal withheld / federal withheld",
+      accessor: (row) => row.box2_federal_withheld,
+      cell: (row) => formatMoney(row.box2_federal_withheld),
+      width: "lg",
     },
     {
-      field: "box16_state_wages",
-      headerName: "Box 16 state wages",
-      valueFormatter: moneyFormatter,
+      id: "box16_state_wages",
+      header: "Box 16 state wages",
+      accessor: (row) => row.box16_state_wages,
+      cell: (row) => formatMoney(row.box16_state_wages),
+      width: "lg",
     },
     {
-      field: "box17_state_tax",
-      headerName: "Box 17 state tax",
-      valueFormatter: moneyFormatter,
+      id: "box17_state_tax",
+      header: "Box 17 state tax",
+      accessor: (row) => row.box17_state_tax,
+      cell: (row) => formatMoney(row.box17_state_tax),
+      width: "lg",
     },
     {
-      colId: "total_withholding",
-      headerName: "Total withholding",
-      valueFormatter: (params) =>
-        params.data
-          ? formatMoney(
-              // 1099 rows carry no state boxes: withholding is the federal
-              // box alone; W-2 rows sum Box 2 federal + Box 17 state tax.
-              totalWithholding(
-                params.data.box2_federal_withheld,
-                isTax1099Form(params.data.form_type) ? null : params.data.box17_state_tax,
-              ),
-            )
-          : "—",
+      id: "total_withholding",
+      header: "Total withholding",
+      accessor: (row) =>
+        formatMoney(
+          // 1099 rows carry no state boxes: withholding is the federal box
+          // alone; W-2 rows sum Box 2 federal + Box 17 state tax.
+          totalWithholding(
+            row.box2_federal_withheld,
+            isTax1099Form(row.form_type) ? null : row.box17_state_tax,
+          ),
+        ),
+      width: "sm",
     },
   ];
 
@@ -367,11 +379,11 @@ export function TaxTab() {
         </CardHeader>
         <CardContent>
           {data.quarters.length > 0 ? (
-            <DataGrid<TaxQuarterSummary>
-              rowData={data.quarters}
-              columnDefs={quarterColumns}
+            <DataTable<TaxQuarterSummary>
+              data={data.quarters}
+              columns={quarterColumns}
               height={260}
-              getRowId={({ data: row }) => `${row.year}-Q${row.quarter}`}
+              getRowId={(row) => `${row.year}-Q${row.quarter}`}
               emptyMessage="No quarterly estimates yet."
             />
           ) : (
@@ -391,11 +403,11 @@ export function TaxTab() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <DataGrid<TaxYearSummary>
-            rowData={data.years}
-            columnDefs={yearColumns}
+          <DataTable<TaxYearSummary>
+            data={data.years}
+            columns={yearColumns}
             height={260}
-            getRowId={({ data: row }) => String(row.year)}
+            getRowId={(row) => String(row.year)}
             emptyMessage="No tax years recorded yet."
           />
         </CardContent>
@@ -464,13 +476,11 @@ export function TaxTab() {
                       {copy.activeCount > 0 ? ` · ${copy.activeCount} active` : ""}
                     </Badge>
                   </div>
-                  <DataGrid<TaxWashLockCalendarEntry>
-                    rowData={week.locks}
-                    columnDefs={washCalendarColumns}
+                  <DataTable<TaxWashLockCalendarEntry>
+                    data={week.locks}
+                    columns={washCalendarColumns}
                     height={Math.min(320, Math.max(120, 60 + week.locks.length * 40))}
-                    getRowId={({ data: row }) =>
-                      `${row.ticker}-${row.unlock_date}`
-                    }
+                    getRowId={(row) => `${row.ticker}-${row.unlock_date}`}
                     emptyMessage="No locks this week."
                   />
                 </div>
@@ -519,11 +529,11 @@ export function TaxTab() {
           )}
 
           {w2s.data && w2s.data.length > 0 && (
-            <DataGrid<TaxDocument>
-              rowData={w2s.data}
-              columnDefs={taxDocColumns}
+            <DataTable<TaxDocument>
+              data={w2s.data}
+              columns={taxDocColumns}
               height={260}
-              getRowId={({ data: row }) => String(row.id)}
+              getRowId={(row) => String(row.id)}
               emptyMessage="No tax documents yet."
             />
           )}

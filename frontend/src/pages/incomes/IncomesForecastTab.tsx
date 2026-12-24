@@ -15,10 +15,10 @@ import {
   type ScenarioScheduleDraft,
 } from "@/components/recurring/ScenarioScheduleEditor";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { DataGrid } from "@/components/grid/DataGrid";
-import { moneyFormatter } from "@/components/grid/renderers";
+import { DataTable } from "@/components/grid/DataTable";
 import { api } from "@/lib/api";
 import {
+  formatMoney,
   isDecimalInRange,
   isIntegerInRange,
   isNonNegativeDecimal,
@@ -463,24 +463,29 @@ function IncomesForecastContent({
         scenarios={scenarioControls}
         table={
           forecast ? (
-            <DataGrid<IncomeForecastPoint>
-              rowData={forecast.points}
-              columnDefs={[
-                { field: "month", headerName: "Month", maxWidth: 130 },
+            <DataTable<IncomeForecastPoint>
+              data={forecast.points}
+              columns={[
+                { id: "month", header: "Month", accessor: (row) => row.month, width: "sm" },
                 {
-                  field: "projected_income",
-                  headerName: "Projected income",
-                  valueFormatter: moneyFormatter,
+                  id: "projected_income",
+                  header: "Projected income",
+                  accessor: (row) => row.projected_income,
+                  cell: (row) => formatMoney(row.projected_income),
+                  width: "sm",
                 },
                 {
-                  field: "cumulative_income",
-                  headerName: "Cumulative income",
-                  valueFormatter: moneyFormatter,
+                  id: "cumulative_income",
+                  header: "Cumulative income",
+                  accessor: (row) => row.cumulative_income,
+                  cell: (row) => formatMoney(row.cumulative_income),
+                  width: "sm",
                 },
               ]}
               height={360}
               loading={loading}
               emptyMessage="No projection months."
+              getRowId={(row) => row.month}
             />
           ) : null
         }

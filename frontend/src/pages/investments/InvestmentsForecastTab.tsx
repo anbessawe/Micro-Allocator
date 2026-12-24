@@ -1,13 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import type { ColDef } from "ag-grid-community";
 import { Target, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
 
 import { ForecastPlaygroundCard } from "@/components/charts/ForecastPlaygroundCard";
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { StatCard } from "@/components/common/StatCard";
-import { DataGrid } from "@/components/grid/DataGrid";
-import { moneyFormatter, signedMoneyFormatter } from "@/components/grid/renderers";
+import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -30,6 +28,7 @@ import { api } from "@/lib/api";
 import {
   addMoneyStrings,
   formatMoney,
+  formatSignedMoney,
   isDecimalInRange,
   isIntegerInRange,
   isNegativeMoneyString,
@@ -53,27 +52,33 @@ import type {
   InvestmentsSettings,
 } from "@/types";
 
-const forecastColumns: ColDef<InvestmentForecastPoint>[] = [
-  { field: "month", headerName: "Month", maxWidth: 120 },
-  { field: "contributions", headerName: "Contribution", valueFormatter: moneyFormatter },
+const forecastColumns: DataTableColumn<InvestmentForecastPoint>[] = [
+  { id: "month", header: "Month", accessor: (row) => row.month, width: "sm" },
+  { id: "contributions", header: "Contribution", accessor: (row) => row.contributions, cell: (row) => formatMoney(row.contributions), width: "sm" },
   {
-    field: "swept_surplus",
-    headerName: "Swept surplus",
-    valueFormatter: moneyFormatter,
+    id: "swept_surplus",
+    header: "Swept surplus",
+    accessor: (row) => row.swept_surplus,
+    cell: (row) => formatMoney(row.swept_surplus),
+    width: "sm",
   },
   {
-    field: "projected_dividends",
-    headerName: "Dividends",
-    valueFormatter: moneyFormatter,
+    id: "projected_dividends",
+    header: "Dividends",
+    accessor: (row) => row.projected_dividends,
+    cell: (row) => formatMoney(row.projected_dividends),
+    width: "sm",
   },
-  { field: "projected_value", headerName: "Projected value", valueFormatter: moneyFormatter },
-  { field: "projected_gain", headerName: "Projected gain", valueFormatter: signedMoneyFormatter },
+  { id: "projected_value", header: "Projected value", accessor: (row) => row.projected_value, cell: (row) => formatMoney(row.projected_value), width: "sm" },
+  { id: "projected_gain", header: "Projected gain", accessor: (row) => row.projected_gain, cell: (row) => formatSignedMoney(row.projected_gain), width: "sm" },
   {
-    field: "projected_tax_escrow",
-    headerName: "Projected tax escrow",
-    valueFormatter: moneyFormatter,
+    id: "projected_tax_escrow",
+    header: "Projected tax escrow",
+    accessor: (row) => row.projected_tax_escrow,
+    cell: (row) => formatMoney(row.projected_tax_escrow),
+    width: "sm",
   },
-  { field: "after_tax_value", headerName: "After-tax value", valueFormatter: moneyFormatter },
+  { id: "after_tax_value", header: "After-tax value", accessor: (row) => row.after_tax_value, cell: (row) => formatMoney(row.after_tax_value), width: "sm" },
 ];
 
 interface InvestmentScenario {
@@ -608,12 +613,13 @@ function InvestmentsForecastContent({
         }}
         table={
           forecast ? (
-            <DataGrid<InvestmentForecastPoint>
-              rowData={forecast.points}
-              columnDefs={forecastColumns}
+            <DataTable<InvestmentForecastPoint>
+              data={forecast.points}
+              columns={forecastColumns}
               height={360}
               loading={loading}
               emptyMessage="No projection months."
+              getRowId={(row) => row.month}
             />
           ) : null
         }

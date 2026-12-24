@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import type { ColDef } from "ag-grid-community";
 import { BarChart3, History, RefreshCw, TrendingUp, Waves } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
@@ -13,8 +12,7 @@ import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { Field } from "@/components/forms/Field";
 import { MultiLineChart } from "@/components/charts/MultiLineChart";
-import { DataGrid } from "@/components/grid/DataGrid";
-import { moneyFormatter } from "@/components/grid/renderers";
+import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -62,47 +60,63 @@ import type {
   SensitivityRequest,
 } from "@/types";
 
-const forecastColumns: ColDef<OverallForecastPoint>[] = [
-  { field: "month", headerName: "Month", maxWidth: 120 },
+const forecastColumns: DataTableColumn<OverallForecastPoint>[] = [
+  { id: "month", header: "Month", accessor: (row) => row.month, width: "sm" },
   {
-    field: "projected_income",
-    headerName: "Projected income",
-    valueFormatter: moneyFormatter,
+    id: "projected_income",
+    header: "Projected income",
+    accessor: (row) => row.projected_income,
+    cell: (row) => formatMoney(row.projected_income),
+    width: "sm",
   },
   {
-    field: "projected_payments",
-    headerName: "Projected payments",
-    valueFormatter: moneyFormatter,
+    id: "projected_payments",
+    header: "Projected payments",
+    accessor: (row) => row.projected_payments,
+    cell: (row) => formatMoney(row.projected_payments),
+    width: "sm",
   },
   {
-    field: "projected_net_cash_flow",
-    headerName: "Monthly net cash flow",
-    valueFormatter: moneyFormatter,
+    id: "projected_net_cash_flow",
+    header: "Monthly net cash flow",
+    accessor: (row) => row.projected_net_cash_flow,
+    cell: (row) => formatMoney(row.projected_net_cash_flow),
+    width: "sm",
   },
   {
-    field: "cumulative_net_cash_flow",
-    headerName: "Cumulative net cash flow",
-    valueFormatter: moneyFormatter,
+    id: "cumulative_net_cash_flow",
+    header: "Cumulative net cash flow",
+    accessor: (row) => row.cumulative_net_cash_flow,
+    cell: (row) => formatMoney(row.cumulative_net_cash_flow),
+    width: "sm",
   },
   {
-    field: "projected_cash_balance",
-    headerName: "Projected cash balance",
-    valueFormatter: moneyFormatter,
+    id: "projected_cash_balance",
+    header: "Projected cash balance",
+    accessor: (row) => row.projected_cash_balance,
+    cell: (row) => formatMoney(row.projected_cash_balance),
+    width: "sm",
   },
   {
-    field: "projected_investment_value",
-    headerName: "Investment value",
-    valueFormatter: moneyFormatter,
+    id: "projected_investment_value",
+    header: "Investment value",
+    accessor: (row) => row.projected_investment_value,
+    cell: (row) => formatMoney(row.projected_investment_value),
+    width: "sm",
   },
   {
-    field: "projected_tax_escrow",
-    headerName: "Tax escrow",
-    valueFormatter: moneyFormatter,
+    id: "projected_tax_escrow",
+    header: "Tax escrow",
+    accessor: (row) => row.projected_tax_escrow,
+    cell: (row) => formatMoney(row.projected_tax_escrow),
+    width: "sm",
   },
   {
-    field: "projected_net_worth",
-    headerName: "Projected net position",
-    valueFormatter: moneyFormatter,
+    id: "projected_net_worth",
+    header: "Projected net position",
+    accessor: (row) => row.projected_net_worth,
+    cell: (row) => formatMoney(row.projected_net_worth),
+    width: "sm",
   },
 ];
 
@@ -405,12 +419,13 @@ export function OverallForecastTab() {
               payments.data?.monthly_inflation_percent ?? "0.00"
             }
             table={
-              <DataGrid<OverallForecastPoint>
-                rowData={data.points}
-                columnDefs={forecastColumns}
+              <DataTable<OverallForecastPoint>
+                data={data.points}
+                columns={forecastColumns}
                 height={360}
                 loading={forecast.loading}
                 emptyMessage="No projection months."
+                getRowId={(row) => row.month}
               />
             }
           />

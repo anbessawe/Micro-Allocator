@@ -129,7 +129,9 @@ describe("DataTable", () => {
     fireEvent.click(screen.getByLabelText("Select all rows"));
     expect(screen.getByText("3 of 3 selected")).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText("Select all rows"));
-    expect(screen.getByText("0 of 3 selected")).toBeInTheDocument();
+    // The action bar only renders once a row is selected (§12.7zn density
+    // fix, 2026-12-24): deselecting everything hides the bar entirely.
+    expect(screen.queryByText(/of 3 selected/)).not.toBeInTheDocument();
   });
 
   it("bulk-apply receives the selected rows and the chosen value", async () => {

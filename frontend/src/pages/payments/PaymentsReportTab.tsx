@@ -1,5 +1,4 @@
 import { useState } from "react";
-import type { ColDef } from "ag-grid-community";
 import { CreditCard, Download, RefreshCw, Target } from "lucide-react";
 import { toast } from "sonner";
 
@@ -13,12 +12,10 @@ import { PeriodPicker, rangeQuery, thisMonthRange, type PeriodRange } from "@/co
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { StackedBarChart } from "@/components/charts/StackedBarChart";
-import { DataGrid } from "@/components/grid/DataGrid";
 import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import {
   DeleteActionCell,
   EditActionCell,
-  moneyFormatter,
 } from "@/components/grid/renderers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -52,36 +49,33 @@ import type {
   TransactionUpdate,
 } from "@/types";
 
-const monthColumns: ColDef<PaymentMonthPoint>[] = [
-  { field: "month", headerName: "Month", maxWidth: 140 },
-  { field: "payments", headerName: "Payments", valueFormatter: moneyFormatter },
+const monthColumns: DataTableColumn<PaymentMonthPoint>[] = [
+  { id: "month", header: "Month", accessor: (row) => row.month, width: "sm" },
+  { id: "payments", header: "Payments", accessor: (row) => row.payments, cell: (row) => formatMoney(row.payments), width: "sm" },
 ];
 
-const budgetColumns: ColDef<BudgetStatusRow>[] = [
-  { field: "category", headerName: "Category", minWidth: 160 },
-  { field: "target", headerName: "Target", valueFormatter: moneyFormatter },
-  { field: "actual", headerName: "Actual (3-mo avg)", valueFormatter: moneyFormatter },
+const budgetColumns: DataTableColumn<BudgetStatusRow>[] = [
+  { id: "category", header: "Category", accessor: (row) => row.category },
+  { id: "target", header: "Target", accessor: (row) => row.target, cell: (row) => formatMoney(row.target), width: "sm" },
+  { id: "actual", header: "Actual (3-mo avg)", accessor: (row) => row.actual, cell: (row) => formatMoney(row.actual), width: "sm" },
   {
-    field: "delta",
-    headerName: "Delta",
-    valueFormatter: (params) => {
-      const raw = String(params.value ?? "");
+    id: "delta",
+    header: "Delta",
+    accessor: (row) => row.delta,
+    cell: (row) => {
+      const raw = row.delta;
       const amount = raw.startsWith("-") ? raw.slice(1) : raw;
       const sign = raw.startsWith("-") ? "-" : "+";
       return `${sign}${formatMoney(amount)}`;
     },
+    width: "sm",
   },
   {
-    colId: "status",
-    headerName: "Status",
-    maxWidth: 130,
-    sortable: false,
-    filter: false,
-    cellRenderer: (params: { data?: BudgetStatusRow }) => {
-      const row = params.data;
-      if (!row) return null;
-      return row.over ? "Over budget" : "On track";
-    },
+    id: "status",
+    header: "Status",
+    accessor: (row) => (row.over ? "Over budget" : "On track"),
+    filterable: false,
+    width: "sm",
   },
 ];
 export function PaymentsReportTab() {
@@ -556,11 +550,11 @@ export function PaymentsReportTab() {
             </CardHeader>
             <CardContent>
               {data.monthly.length > 0 ? (
-                <DataGrid<PaymentMonthPoint>
-                  rowData={data.monthly}
-                  columnDefs={monthColumns}
+                <DataTable<PaymentMonthPoint>
+                  data={data.monthly}
+                  columns={monthColumns}
                   height={Math.min(320, Math.max(180, 92 + data.monthly.length * 40))}
-                  getRowId={({ data: row }) => row.month}
+                  getRowId={(row) => row.month}
                 />
               ) : (
                 <EmptyState
@@ -695,12 +689,12 @@ function BudgetStatusCard({
       </CardHeader>
       <CardContent className="space-y-3">
         <BudgetBars rows={data.rows} />
-        <DataGrid<BudgetStatusRow>
-          rowData={data.rows}
-          columnDefs={budgetColumns}
+        <DataTable<BudgetStatusRow>
+          data={data.rows}
+          columns={budgetColumns}
           height={Math.min(320, Math.max(160, 80 + data.rows.length * 40))}
           emptyMessage="No budget targets set."
-          getRowId={({ data: row }) => row.category}
+          getRowId={(row) => row.category}
         />
         <div className="flex flex-wrap gap-4 text-sm">
           <span className="text-muted-foreground">

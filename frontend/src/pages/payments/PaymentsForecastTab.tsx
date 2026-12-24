@@ -7,8 +7,7 @@ import {
   type BaselineBasis,
 } from "@/components/charts/ForecastPlaygroundCard";
 import { ErrorState, LoadingState } from "@/components/common/States";
-import { DataGrid } from "@/components/grid/DataGrid";
-import { moneyFormatter } from "@/components/grid/renderers";
+import { DataTable } from "@/components/grid/DataTable";
 import {
   ScenarioScheduleEditor,
   scenarioFromRecurring,
@@ -19,6 +18,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { api } from "@/lib/api";
 import {
+  formatMoney,
   isDecimalInRange,
   isIntegerInRange,
   isNonNegativeDecimal,
@@ -475,24 +475,29 @@ function PaymentsForecastContent({
         }}
         table={
           forecast ? (
-            <DataGrid<PaymentForecastPoint>
-              rowData={forecast.points}
-              columnDefs={[
-                { field: "month", headerName: "Month", maxWidth: 130 },
+            <DataTable<PaymentForecastPoint>
+              data={forecast.points}
+              columns={[
+                { id: "month", header: "Month", accessor: (row) => row.month, width: "sm" },
                 {
-                  field: "projected_payments",
-                  headerName: "Projected payments",
-                  valueFormatter: moneyFormatter,
+                  id: "projected_payments",
+                  header: "Projected payments",
+                  accessor: (row) => row.projected_payments,
+                  cell: (row) => formatMoney(row.projected_payments),
+                  width: "sm",
                 },
                 {
-                  field: "cumulative_payments",
-                  headerName: "Cumulative payments",
-                  valueFormatter: moneyFormatter,
+                  id: "cumulative_payments",
+                  header: "Cumulative payments",
+                  accessor: (row) => row.cumulative_payments,
+                  cell: (row) => formatMoney(row.cumulative_payments),
+                  width: "sm",
                 },
               ]}
               height={360}
               loading={loading}
               emptyMessage="No projection months."
+              getRowId={(row) => row.month}
             />
           ) : null
         }

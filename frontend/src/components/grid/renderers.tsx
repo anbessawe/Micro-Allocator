@@ -1,48 +1,15 @@
-import type { ICellRendererParams, ValueFormatterParams } from "ag-grid-community";
 import { Pencil, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import {
-  formatDate,
-  formatDateTime,
-  formatMoney,
-  formatPercent,
-  formatQuantity,
-  formatSignedMoney,
-} from "@/lib/format";
 
-export const moneyFormatter = (params: ValueFormatterParams): string =>
-  formatMoney(params.value as string | null);
-
-export const signedMoneyFormatter = (params: ValueFormatterParams): string =>
-  formatSignedMoney(params.value as string | null);
-
-export const quantityFormatter = (params: ValueFormatterParams): string =>
-  formatQuantity(params.value as string | null);
-
-export const percentFormatter = (params: ValueFormatterParams): string =>
-  formatPercent(params.value as string | null);
-
-export const dateFormatter = (params: ValueFormatterParams): string =>
-  formatDate(params.value as string | null);
-
-export const dateTimeFormatter = (params: ValueFormatterParams): string =>
-  formatDateTime(params.value as string | null);
-
-export const textFormatter = (params: ValueFormatterParams): string => {
-  const value = params.value;
-  if (value === null || value === undefined || value === "") return "—";
-  return String(value);
-};
-
-export interface GridActionContext {
-  onDelete?: (id: number) => void;
-  /** Open the inline edit dialog for the row (Payments/Incomes grids). */
-  onEdit?: (row: Record<string, unknown>) => void;
-  /** Open the transfer edit dialog (Banking transfer grids). */
-  onEditTransfer?: (row: Record<string, unknown>) => void;
-  busyIds?: number[];
-}
+/**
+ * §12.7zn stage 2: the grid action cells — the ONLY thing this file keeps
+ * after the sweep. Every call site renders the TanStack ``DataTable`` now,
+ * so the cells take EXPLICIT props (``row``/``busy``/handlers) only; the
+ * AG Grid dual signature (``ICellRendererParams`` + ``GridActionContext``)
+ * and the ``valueFormatter`` library were deleted with the last
+ * ``DataGrid``/``ag-grid-*`` call sites.
+ */
 
 /** One renderable grid row: an ``id`` plus arbitrary fields for editing. */
 type GridRow = Record<string, unknown>;
@@ -51,8 +18,7 @@ type GridRow = Record<string, unknown>;
 type GridRowWithId = GridRow & { id: number };
 
 /**
- * The explicit props the TanStack DataTable passes to the action cells —
- * the same handlers the AG Grid ``context`` carried, one cell at a time.
+ * The explicit props the TanStack DataTable passes to the action cells.
  * ``row`` may be null/undefined for rows without a numeric ``id``.
  */
 export interface ActionCellProps {
@@ -63,7 +29,7 @@ export interface ActionCellProps {
   onEditTransfer?: (row: GridRowWithId) => void;
 }
 
-/** The shared body of the action cells — both call signatures render this. */
+/** The shared body of the action cells — both call sites render this. */
 function ActionCellBody({
   row,
   busy,
@@ -113,14 +79,10 @@ function ActionCellBody({
 }
 
 /**
- * Delete action for transaction rows. Dual signature: the AG Grid call
- * sites pass ``ICellRendererParams`` (context + data); the TanStack
- * DataTable passes explicit ``ActionCellProps`` (row/busy/onDelete).
+ * Delete action for transaction rows.
  */
-export function DeleteActionCell(
-  props: ICellRendererParams | ActionCellProps,
-): React.ReactElement | null {
-  const { row, busy, onDelete } = actionPropsFrom(props);
+export function DeleteActionCell(props: ActionCellProps): React.ReactElement | null {
+  const { row, busy, onDelete } = props;
   return (
     <ActionCellBody
       row={row}
@@ -137,10 +99,8 @@ export function DeleteActionCell(
  * values pre-filled. Renders nothing when no edit handler is wired — the
  * Payments/Incomes grids do, the read-only grids (monthly series etc.) do not.
  */
-export function EditActionCell(
-  props: ICellRendererParams | ActionCellProps,
-): React.ReactElement | null {
-  const { row, busy, onEdit } = actionPropsFrom(props);
+export function EditActionCell(props: ActionCellProps): React.ReactElement | null {
+  const { row, busy, onEdit } = props;
   return (
     <ActionCellBody
       row={row}
@@ -156,10 +116,8 @@ export function EditActionCell(
  * Edit action for transfer-ledger rows: opens the transfer edit dialog
  * (sides, legs, note, amount). Renders nothing when no handler is wired.
  */
-export function EditTransferActionCell(
-  props: ICellRendererParams | ActionCellProps,
-): React.ReactElement | null {
-  const { row, busy, onEditTransfer } = actionPropsFrom(props);
+export function EditTransferActionCell(props: ActionCellProps): React.ReactElement | null {
+  const { row, busy, onEditTransfer } = props;
   return (
     <ActionCellBody
       row={row}
@@ -169,26 +127,4 @@ export function EditTransferActionCell(
       ariaPrefix="Edit transfer"
     />
   );
-}
-
-/** Normalise either call signature into the shared explicit-props shape. */
-function actionPropsFrom(
-  props: ICellRendererParams | ActionCellProps,
-): ActionCellProps {
-  if ("context" in props || "data" in props) {
-    const params = props as ICellRendererParams;
-    const context = ((params.context ?? {}) as GridActionContext) ?? {};
-    return {
-      row: params.data as GridRow | null | undefined,
-      busy:
-        typeof (params.data as { id?: number } | null | undefined)?.id ===
-          "number" && context.busyIds?.includes(params.data.id as number)
-          ? true
-          : false,
-      onDelete: context.onDelete,
-      onEdit: context.onEdit,
-      onEditTransfer: context.onEditTransfer,
-    };
-  }
-  return props as ActionCellProps;
 }

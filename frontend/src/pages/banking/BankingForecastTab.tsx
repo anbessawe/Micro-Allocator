@@ -4,9 +4,7 @@ import { TrendingUp } from "lucide-react";
 import { MultiLineChart } from "@/components/charts/MultiLineChart";
 import { MortgagePlannerCard } from "@/components/mortgage/MortgagePlannerCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
-import { DataGrid } from "@/components/grid/DataGrid";
-import { moneyFormatter } from "@/components/grid/renderers";
-import type { ColDef } from "ag-grid-community";
+import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,6 +17,7 @@ import {
 } from "@/components/ui/card";
 import { api } from "@/lib/api";
 import { accountKindLabel } from "@/lib/accounts";
+import { formatMoney } from "@/lib/format";
 import { DebtSummaryCard } from "@/components/banking/DebtSummaryCard";
 import {
   balanceCurveSeries,
@@ -27,7 +26,6 @@ import {
 } from "@/lib/banking";
 import { useAsyncData } from "@/lib/hooks";
 import type {
-  Account,
   BankingForecastResponse,
   BankingForecastCurve,
 } from "@/types";
@@ -84,34 +82,31 @@ export function BankingForecastTab() {
   );
 }
 
-const curveRowColumns: ColDef<BankingForecastCurve>[] = [
+const curveRowColumns: DataTableColumn<BankingForecastCurve>[] = [
   {
-    field: "account",
-    headerName: "Account",
-    minWidth: 200,
-    valueGetter: (params) => {
-      const account = params.data?.account as Account | undefined;
-      return account ? account.label : "";
-    },
+    id: "account",
+    header: "Account",
+    accessor: (row) => row.account.label,
   },
   {
-    colId: "kind",
-    headerName: "Kind",
-    maxWidth: 140,
-    valueGetter: (params) => {
-      const account = params.data?.account as Account | undefined;
-      return account ? accountKindLabel(account.kind) : "";
-    },
+    id: "kind",
+    header: "Kind",
+    accessor: (row) => accountKindLabel(row.account.kind),
+    width: "sm",
   },
   {
-    field: "latest_balance",
-    headerName: "Latest balance",
-    valueFormatter: moneyFormatter,
+    id: "latest_balance",
+    header: "Latest balance",
+    accessor: (row) => row.latest_balance,
+    cell: (row) => formatMoney(row.latest_balance),
+    width: "sm",
   },
   {
-    field: "average_monthly_net",
-    headerName: "Avg monthly net",
-    valueFormatter: moneyFormatter,
+    id: "average_monthly_net",
+    header: "Avg monthly net",
+    accessor: (row) => row.average_monthly_net,
+    cell: (row) => formatMoney(row.average_monthly_net),
+    width: "sm",
   },
 ];
 
@@ -166,11 +161,11 @@ function BalanceCurvesCard({
           horizonMonths={axis.months.length}
           ariaLabel="Per-account balance history and projection chart"
         />
-        <DataGrid<BankingForecastCurve>
-          rowData={data.curves}
-          columnDefs={curveRowColumns}
+        <DataTable<BankingForecastCurve>
+          data={data.curves}
+          columns={curveRowColumns}
           height={Math.min(320, Math.max(140, 92 + data.curves.length * 40))}
-          getRowId={({ data: row }) => `curve-${row.account.id}`}
+          getRowId={(row) => `curve-${row.account.id}`}
         />
       </CardContent>
     </Card>

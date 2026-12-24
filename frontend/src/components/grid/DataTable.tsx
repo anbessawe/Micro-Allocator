@@ -9,10 +9,12 @@
  * of the column's options) plus a bulk-apply action bar ("{n} selected ·
  * [Apply …] · Clear").
  *
- * The contract mirrors the old AG Grid `DataGrid` (data/columns/getRowId/
- * height/loading/emptyMessage) so call sites migrate 1:1; money stays a
+ * The contract mirrors the retired AG Grid `DataGrid` (data/columns/getRowId/
+ * height/loading/emptyMessage) so call sites migrated 1:1; money stays a
  * Decimal string end to end — this component never parses it, it only renders
- * what the columns' `cell` renderers produce.
+ * what the columns' `cell` renderers produce. §12.7zn stage 2: the LAST
+ * table in the app — every former `DataGrid`/`ag-grid-*` call site renders
+ * this now, and the dependency + `DataGrid.tsx` are deleted.
  */
 
 import { useMemo, useState } from "react";
@@ -205,7 +207,7 @@ function SortableHeader<T extends RowData>({
   return (
     <th
       scope="col"
-      className="px-3 py-2 text-left text-xs font-semibold text-muted-foreground"
+      className="px-2 py-1.5 text-left text-xs font-semibold text-muted-foreground"
       aria-sort={
         sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : "none"
       }
@@ -242,7 +244,7 @@ function SelectionCell({
 }) {
   void table;
   return (
-    <th scope="col" className="w-10 px-3 py-2">
+    <th scope="col" className="w-8 px-2 py-1.5">
       <input
         type="checkbox"
         aria-label="Select all rows"
@@ -279,7 +281,7 @@ function CellEditor<T extends RowData>({
         }}
         open
       >
-        <SelectTrigger className="h-8 w-full" aria-label={`Edit ${column.header}`}>
+        <SelectTrigger className="h-7 w-full" aria-label={`Edit ${column.header}`}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -294,7 +296,7 @@ function CellEditor<T extends RowData>({
   }
   return (
     <Input
-      className="h-8"
+      className="h-7"
       aria-label={`Edit ${column.header}`}
       defaultValue={value}
       autoFocus
@@ -315,7 +317,7 @@ export function DataTable<T extends RowData>({
   data,
   columns,
   getRowId,
-  height = 380,
+  height = 460,
   loading = false,
   emptyMessage = "No records found.",
   editable = false,
@@ -408,7 +410,7 @@ export function DataTable<T extends RowData>({
   );
 
   return (
-    <div className={cn("w-full space-y-2", className)}>
+    <div className={cn("w-full space-y-1.5", className)}>
       {loading && (
         <p className="px-1 text-sm text-muted-foreground" role="status">
           Loading…
@@ -421,15 +423,16 @@ export function DataTable<T extends RowData>({
       )}
       {!loading && rows.length > 0 && (
         <>
-          {/* Filter row: global search + per-column inputs / enum selects. */}
-          <div className="flex flex-wrap items-end gap-2">
-            <div className="min-w-40 flex-1">
+          {/* Filter row: global search + per-column inputs / enum selects —
+              ONE compact line (h-7 inputs) so the rows keep the box. */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="min-w-36 flex-1">
               <Input
                 aria-label="Search all columns"
                 placeholder="Search…"
                 value={globalFilter}
                 onChange={(event) => setGlobalFilter(event.target.value)}
-                className="h-8"
+                className="h-7"
               />
             </div>
             {filterableColumns.map((column) => {
@@ -437,7 +440,7 @@ export function DataTable<T extends RowData>({
               const current =
                 columnFilters.find((filter) => filter.id === column.id)?.value ?? "";
               return (
-                <div key={column.id} className="w-36">
+                <div key={column.id} className="w-32">
                   <Input
                     aria-label={`Filter ${column.header}`}
                     placeholder={column.header}
@@ -454,7 +457,7 @@ export function DataTable<T extends RowData>({
                           : [...rest, { id: column.id, value: next }];
                       });
                     }}
-                    className="h-8"
+                    className="h-7"
                   />
                   {values.length > 0 && (
                     <datalist id={`dtl-${column.id}`}>
@@ -468,46 +471,44 @@ export function DataTable<T extends RowData>({
             })}
           </div>
 
-          {/* Bulk action bar (editable grids only) — the count always shows;
-              the Apply dropdowns appear once a selection exists. */}
-          {editable && (
-            <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-2">
-              <span className="text-sm text-muted-foreground">
+          {/* Bulk action bar (editable grids only) — appears ONLY once a
+              row is selected, so an untouched grid spends zero vertical
+              space on it (user, 2026-12-24: the always-on bar ate the box). */}
+          {editable && selectedRows.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-md border bg-muted/40 px-2 py-1">
+              <span className="text-xs text-muted-foreground">
                 {selectedRows.length} of {rows.length} selected
               </span>
-              {selectedRows.length > 0 &&
-                bulkColumns.map((column) => (
-                  <Select
-                    key={column.id}
-                    value=""
-                    onValueChange={(value) => void applyBulk(column.id, value)}
-                  >
-                    <SelectTrigger
-                      className="h-8 w-44"
-                      aria-label={`Apply ${column.header} to selected`}
-                    >
-                      <SelectValue placeholder={`Apply ${column.header}…`} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(column.edit?.options ?? []).map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                ))}
-              {selectedRows.length > 0 && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-8"
-                  onClick={() => setRowSelection({})}
+              {bulkColumns.map((column) => (
+                <Select
+                  key={column.id}
+                  value=""
+                  onValueChange={(value) => void applyBulk(column.id, value)}
                 >
-                  Clear
-                </Button>
-              )}
+                  <SelectTrigger
+                    className="h-7 w-40"
+                    aria-label={`Apply ${column.header} to selected`}
+                  >
+                    <SelectValue placeholder={`Apply ${column.header}…`} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(column.edit?.options ?? []).map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ))}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7"
+                onClick={() => setRowSelection({})}
+              >
+                Clear
+              </Button>
             </div>
           )}
 
@@ -516,7 +517,7 @@ export function DataTable<T extends RowData>({
             className="overflow-auto rounded-md border"
             style={{ maxHeight: height }}
           >
-            <table className="w-full table-auto border-collapse text-sm">
+            <table className="w-full table-auto border-collapse text-xs">
               <thead className="sticky top-0 bg-muted/60">
                 <tr>
                   {editable && (
@@ -541,14 +542,19 @@ export function DataTable<T extends RowData>({
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row) => {
+                {rows.map((row, rowIndex) => {
                   const original = row.original as T;
                   return (
                     <tr
                       key={row.id}
                       className={cn(
                         "border-t",
-                        row.getIsSelected() && "bg-muted/50",
+                        // Zebra striping + hover — the AG Grid theme's
+                        // reading aid (user, 2026-12-24: the table's
+                        // background should match the grid's).
+                        rowIndex % 2 === 1 && "bg-muted/30",
+                        "hover:bg-muted/50",
+                        row.getIsSelected() && "bg-muted/60",
                         onRowClicked !== undefined && "cursor-pointer",
                       )}
                       onClick={
@@ -558,13 +564,13 @@ export function DataTable<T extends RowData>({
                       }
                     >
                       {editable && (
-                        <td className="w-10 px-3 py-2">
+                        <td className="w-8 px-2 py-1">
                           <input
                             type="checkbox"
                             aria-label={`Select row ${row.id}`}
                             checked={row.getIsSelected()}
                             onChange={() => row.toggleSelected()}
-                            className="size-4"
+                            className="size-3.5"
                           />
                         </td>
                       )}
@@ -583,7 +589,7 @@ export function DataTable<T extends RowData>({
                           <td
                             key={column.id}
                             className={cn(
-                              "px-3 py-2 align-middle",
+                              "px-2 py-1 align-middle",
                               column.width === "sm" && "max-w-28",
                               column.width === "lg" && "min-w-48",
                             )}
@@ -618,7 +624,7 @@ export function DataTable<T extends RowData>({
           </div>
 
           {/* Pagination footer. */}
-          <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
+          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
             <span>
               {rows.length} of {data.length} rows · page {pageIndex + 1} of{" "}
               {pageCount}
@@ -631,7 +637,7 @@ export function DataTable<T extends RowData>({
                   setPageIndex(0);
                 }}
               >
-                <SelectTrigger className="h-8 w-24" aria-label="Rows per page">
+                <SelectTrigger className="h-7 w-24" aria-label="Rows per page">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -646,7 +652,7 @@ export function DataTable<T extends RowData>({
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-8"
+                className="h-7"
                 disabled={pageIndex === 0}
                 onClick={() => setPageIndex((prev) => Math.max(0, prev - 1))}
               >
@@ -656,7 +662,7 @@ export function DataTable<T extends RowData>({
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-8"
+                className="h-7"
                 disabled={pageIndex >= pageCount - 1}
                 onClick={() =>
                   setPageIndex((prev) => Math.min(pageCount - 1, prev + 1))
