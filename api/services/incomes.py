@@ -76,8 +76,17 @@ class IncomeSourceConflictError(ValueError):
 
 
 def _period(days: int) -> Tuple[datetime, datetime]:
-    """The trailing ``days``-day window ending now (UTC), like sections."""
-    end = datetime.now(timezone.utc)
+    """The trailing ``days``-day window ending now, in the storage shape.
+
+    Transaction dates are stored NAIVE local wall-clock (manual rows go
+    through ``tracker._normalize_dt`` which strips the offset; imports use
+    ``datetime.combine(row.date, time.min)``), so the window bounds must be
+    naive-local too — the same anchor sections' ``_period`` uses. An aware
+    (UTC) bound silently drops same-day rows from the trailing window: the
+    ``days=1`` fallback missed a deposit dated ``date.today()`` whenever the
+    UTC-anchored window start passed midnight (the §12.7zj fix).
+    """
+    end = datetime.now()
     start = end - timedelta(days=days)
     return start, end
 

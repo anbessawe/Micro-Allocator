@@ -585,9 +585,11 @@ def test_create_category_normalized_duplicate_conflicts(client: TestClient) -> N
 
 def test_create_category_accepts_a_payment_and_an_income(client: TestClient) -> None:
     _login(client)
+    # §12.7zj: Merchandise is a seeded category now — the create test uses
+    # an unseeded name (the duplicate 409 is covered by its own test below).
     payment = client.post(
         "/api/tracker/categories",
-        json={"name": "Merchandise", "is_income": False},
+        json={"name": "Hobby Supplies", "is_income": False},
     )
     assert payment.status_code == 201, payment.text
     assert payment.json()["is_income"] is False
@@ -669,13 +671,14 @@ def test_usage_count_sums_transactions_rules_and_recurring(
     )
     row = _category_row(client, "Food & Dining")
     assert row is not None
-    # The 4 user-created rows + the 14 seeded Food & Dining rules (§12.7x
-    # + the §12.7y restaurant/grocery families).
-    assert row["usage_count"] == 18
+    # The 4 user-created rows + the 61 seeded Food & Dining rules (§12.7x
+    # + the §12.7y restaurant/grocery families + the §12.7zj promoted
+    # restaurant families).
+    assert row["usage_count"] == 65
     # Untouched seeded categories report zero.
     housing = _category_row(client, "Housing")
     assert housing is not None
-    assert housing["usage_count"] == 0
+    assert housing["usage_count"] == 3  # the §12.7zj seeded housing rules
 
 
 def test_delete_category_unknown_id_is_not_found(client: TestClient) -> None:
@@ -735,18 +738,21 @@ def test_delete_category_with_explicit_replacement_moves_rows(
     # category delete; the user's "discover" rule AND the seeded Debt
     # Payments rule ("visaaft", §12.7y) move to the replacement.
     categories = Counter(row["category"] for row in rules)
-    assert categories["Housing"] == 2  # the moved "discover" + "visaaft" rules
+    # §12.7zj: the seeded Housing rules (chestnut place / home depot /
+    # manor at thorn) now exist, so Housing carries 3 + the 2 moved rules.
+    assert categories["Housing"] == 5  # 3 seeded + the moved "discover" + "visaaft"
     # §12.7zd: the seeded Transfers rules dropped from 6 to 4 — "withdrwl"
     # and "atm" now belong to the Withdrawals category instead. §12.7zi
     # adds the two BOA card-payment rules ("payment from chk" / "recurring
-    # from chk" → Transfers), so the count is 6 again.
-    assert categories["Transfers"] == 6
+    # from chk" → Transfers) and §12.7zj adds "ach" + "cash app", so the
+    # count is 8.
+    assert categories["Transfers"] == 8
     assert categories["Withdrawals"] == 2  # the "withdrwl" + "atm" rules
-    assert categories["Groceries"] == 14
-    assert categories["Transportation"] == 8
+    assert categories["Groceries"] == 15
+    assert categories["Transportation"] == 9
     assert categories["Clothing"] == 11
-    assert categories["Food & Dining"] == 14
-    assert categories["Utilities"] == 9
+    assert categories["Food & Dining"] == 61
+    assert categories["Utilities"] == 10
     assert categories["Debt Payments"] == 0  # the "visaaft" rule moved too
     recurring = client.get("/api/tracker/recurring").json()
     assert [row["category"] for row in recurring] == ["Housing"]
@@ -756,9 +762,9 @@ def test_delete_category_with_explicit_replacement_moves_rows(
     assert again.status_code == 404
     row = _category_row(client, "Housing")
     assert row is not None
-    # 2 transactions + the moved "discover" rule + the moved "visaaft"
-    # seeded rule + the recurring schedule.
-    assert row["usage_count"] == 5
+    # 2 transactions + the 3 seeded Housing rules + the moved "discover"
+    # rule + the moved "visaaft" seeded rule + the recurring schedule.
+    assert row["usage_count"] == 8
 
 
 def test_delete_category_without_replacement_moves_to_uncategorized(
@@ -785,14 +791,14 @@ def test_delete_category_without_replacement_moves_to_uncategorized(
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["deleted"] is True
-    # The 2 user-created rows + the 14 seeded Food & Dining rules.
-    assert body["moved"] == 16
+    # The 2 user-created rows + the 61 seeded Food & Dining rules (§12.7zj).
+    assert body["moved"] == 63
     assert body["replacement"] == "Uncategorized"
 
     assert _category_row(client, "Food & Dining") is None
     uncategorized = _category_row(client, "Uncategorized")
     assert uncategorized is not None
-    assert uncategorized["usage_count"] == 16
+    assert uncategorized["usage_count"] == 63
     transactions = client.get("/api/tracker/transactions").json()
     assert [row["category"] for row in transactions] == ["Uncategorized"]
     recurring = client.get("/api/tracker/recurring").json()
@@ -836,14 +842,14 @@ def test_delete_category_recreates_uncategorized_when_deleted_first(
     response = client.request("DELETE", f"{CATEGORIES_URL}/{category_id}")
     assert response.status_code == 200, response.text
     body = response.json()
-    # The 1 transaction + the 14 seeded Food & Dining rules.
-    assert body["moved"] == 15
+    # The 1 transaction + the 61 seeded Food & Dining rules (§12.7zj).
+    assert body["moved"] == 62
     assert body["replacement"] == "Uncategorized"
 
     recreated = _category_row(client, "Uncategorized")
     assert recreated is not None
     assert recreated["is_income"] is False
-    assert recreated["usage_count"] == 15
+    assert recreated["usage_count"] == 62
 
 
 def test_delete_income_category_creates_sign_compatible_uncategorized(
@@ -869,13 +875,15 @@ def test_delete_income_category_creates_sign_compatible_uncategorized(
     response = client.request("DELETE", f"{CATEGORIES_URL}/{salary_id}")
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["moved"] == 1
+    # The 1 transaction + the 2 seeded Salary rules (assurecare / infosys,
+    # §12.7zj).
+    assert body["moved"] == 3
     assert body["replacement"] == "Uncategorized"
 
     recreated = _category_row(client, "Uncategorized")
     assert recreated is not None
     assert recreated["is_income"] is True
-    assert recreated["usage_count"] == 1
+    assert recreated["usage_count"] == 3
     transactions = client.get("/api/tracker/transactions").json()
     assert [row["amount"] for row in transactions] == ["4500.00"]
     assert [row["category"] for row in transactions] == ["Uncategorized"]
@@ -973,6 +981,6 @@ def test_delete_category_blank_replacement_is_treated_as_absent(
     )
     assert response.status_code == 200, response.text
     body = response.json()
-    # The 1 transaction + the 14 seeded Food & Dining rules.
-    assert body["moved"] == 15
+    # The 1 transaction + the 61 seeded Food & Dining rules (§12.7zj).
+    assert body["moved"] == 62
     assert body["replacement"] == "Uncategorized"

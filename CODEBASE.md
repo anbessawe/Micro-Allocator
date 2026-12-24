@@ -62,7 +62,7 @@ deterministic side never calls it.
 | `database.py` | Engine/session, `money()`, `parse_decimal()` helpers |
 | `auth.py` | `require_user` dependency (session/password) |
 | `config.py` | Settings (env; `LLM_API_KEY`, `LLM_HOST`, `ALPACA_PAPER`…) |
-| `migrations.py`, `seed.py` | Startup migration runner + seed data (merchant rules + categories; `DEFAULT_CATEGORIES`/`DEFAULT_MERCHANT_RULES` — §12.7zi adds the BOA card-payment family `payment from chk`/`recurring from chk` → Transfers and re-points the legacy `mobil` rule Transportation → Shopping via `_LEGACY_RULE_REPOINT`) |
+| `migrations.py`, `seed.py` | Startup migration runner + seed data (merchant rules + categories; `DEFAULT_CATEGORIES`/`DEFAULT_MERCHANT_RULES` — §12.7zi adds the BOA card-payment family `payment from chk`/`recurring from chk` → Transfers and re-points the legacy `mobil` rule Transportation → Shopping via `_LEGACY_RULE_REPOINT`; §12.7zj promotes the prod vocabulary's 92 manual rules + 6 categories (`Merchandise`/`Gas/Automotive`/`Fee/Interest Charge`/`Other Services`/`Phone/Cable`/`Internet`) into the seed so "keep" and "rebuild" agree — the seed is the vocabulary's single source of truth — plus the spaced-variant `kinder care` → Kids pattern) |
 
 ### 3.2 Routers (`api/routers/`)
 
@@ -82,7 +82,7 @@ deterministic side never calls it.
 | `accounts.py` | Account CRUD + binding | `create_account` (409 on normalized dup), `normalize_account_number` (digits-only, D11), `find_account`, `bind_transactions`, `account_activity`, `transfers_ledger`, `delete_account` (unbinds, keeps Transfer rows) |
 | `banking.py` | Balance forecasts (S5) + debt summary (D6/D13, slice C) | `banking_balance_forecast`, `debt_summary` (paid-to-date reconstruction: observed balance-delta primary, payment-decomposition fallback, planner fail-safe) |
 | `reconciliation.py` | Deposits/transfers/loans reconciliation (S3) | `reconciliation_report` |
-| `incomes.py` | Sources, allocations, waterfall (S4) | |
+| `incomes.py` | Sources, allocations, waterfall (S4); §12.7zj: the trailing-window `_period` anchors naive-local wall-clock (matching the stored dates — the aware-UTC bound used to drop same-day rows from `days=1` fallbacks) | |
 | `ledger.py`, `tax.py`, `tracker.py`, `sections.py`, `scenarios.py`, `alerts.py` | Ledger/tax/recurring/sections/scenarios/alerts | `alerts.py`: `_collect_alert_items` (unfiltered feed), `acknowledge_alerts` (§12.7zc: kv_state `alerts_acknowledged` key→due-date; idempotent; the feed suppresses while the due-date matches) |
 | `invest_advisor.py` | Investable-cash advisor (slice B, §12.7n) | `invest_advice` (projected month-end cash − emergency-reserve floor + omlx-gated AI verdict), `invest` (one-click bank→brokerage transfer pair + ledger deposit), `_scheduled_net` (recurring-occurrence net flow for the projection month) |
 
@@ -136,7 +136,7 @@ deterministic side never calls it.
 
 | Suite | Command | Baseline |
 |---|---|---|
-| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **515 green** (§12.7zi sign-aware rule chain + the built-in-pattern sign guard (ATM deposits sink to Refund) + the BOA card-payment seed family + the folder-import acceptance driver — on top of §12.7zh-next statements AI-suggest rows variant: `StatementSuggestionRow` + exactly-one-source validator + the shared `_unruled_families_for_rows` core — on top of §12.7zh dashboard optimization: `cash_balance`/`net_worth_incl_cash`, unassigned-income + uncategorized-row report fields, the `document_import_id` batch→audit link + migration 0016 — on top of §source-kinds + §waterfall-period + §12.7ze follow-up + §12.7zg + §12.7ze–zf/zc/zd + §12.7y/§12.7z/§12.7za/§12.7yb) |
+| Backend pytest | `/private/var/folders/rb/phywhcrx2f3bgyzjpvf2p7h00000gn/T/opencode/ma-venv/bin/python -m pytest tests/ -q` | **526 green** (§12.7zj the seed becomes the vocabulary's single source of truth — 92 promoted manual rules + 6 categories + the spaced-`kinder care` pattern + the trailing-window naive-local anchor fix — on top of §12.7zi sign-aware rule chain + the built-in-pattern sign guard (ATM deposits sink to Refund) + the BOA card-payment seed family + the folder-import acceptance driver — on top of §12.7zh-next statements AI-suggest rows variant: `StatementSuggestionRow` + exactly-one-source validator + the shared `_unruled_families_for_rows` core — on top of §12.7zh dashboard optimization: `cash_balance`/`net_worth_incl_cash`, unassigned-income + uncategorized-row report fields, the `document_import_id` batch→audit link + migration 0016 — on top of §source-kinds + §waterfall-period + §12.7ze follow-up + §12.7zg + §12.7ze–zf/zc/zd + §12.7y/§12.7z/§12.7za/§12.7yb) |
 | Backend (venv alt) | `PY=…/ma-venv/bin/python; $PY -m pytest` | same |
 | Frontend | `cd frontend && npm run test` (vitest) | **581 green** |
 | Frontend build/typecheck | `cd frontend && npm run build` + `npx tsc --noEmit` | must pass |

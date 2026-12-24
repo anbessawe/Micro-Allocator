@@ -464,6 +464,12 @@ def test_merchant_rules_crud_and_precedence(client: TestClient) -> None:
     # §12.7zi: the BOA card-payment family is seeded (Transfers), so a
     # fresh DB never files "PAYMENT FROM CHK …" under a payment category.
     assert {"payment from chk", "recurring from chk"} <= seeded
+    # §12.7zj: the prod vocabulary's manual rules are seeded too — a fresh
+    # DB rebuilds the exact vocabulary ("keep" and "rebuild" agree).
+    assert {
+        "chestnut place", "7-eleven", "cash app", "homegoods", "kinder care",
+        "american airlines", "late fee", "globalblue",
+    } <= seeded
 
     invalid = client.post(
         "/api/imports/rules",
@@ -913,10 +919,12 @@ def test_bank_category_resolution_matches_and_new_proposals(client: TestClient) 
     # The §12.7y seeded rules resolve AMAZON → Shopping, so the new-category
     # proposals need a merchant WITHOUT a seeded rule: COFFEE SHOP (no
     # coffee rule — it collided with the precedence test in §12.7x) keeps
-    # the "Merchandise" label a genuine proposal.
+    # the label a genuine proposal. §12.7zj: Merchandise is now a seeded
+    # category, so the proposal uses "Hobby Supplies" (also label-less —
+    # no token-subset match among the seeded categories).
     csv_text = (
         "Date,Description,Amount,Category\n"
-        "2026-03-29,COFFEE SHOP,-105.82,Merchandise\n"
+        "2026-03-29,COFFEE SHOP,-105.82,Hobby Supplies\n"
         "2026-12-11,Payment received. Thank y,3500.00,Payment/Credit\n"
         "2026-03-01,DINER,-18.00,Dining\n"
         "2026-03-02,CLINIC,-40.00,Health Care\n"
@@ -928,8 +936,8 @@ def test_bank_category_resolution_matches_and_new_proposals(client: TestClient) 
 
     amazon = by_description["COFFEE SHOP"]
     assert amazon["category_source"] == "new"
-    assert amazon["category"] == "Merchandise"
-    assert amazon["bank_category"] == "Merchandise"
+    assert amazon["category"] == "Hobby Supplies"
+    assert amazon["bank_category"] == "Hobby Supplies"
 
     credit = by_description["Payment received. Thank y"]
     # The seeded Payment/Credit → Transfers alias maps it (transfer
@@ -954,13 +962,13 @@ def test_bank_category_resolution_matches_and_new_proposals(client: TestClient) 
     assert by_description["INSURANCE"]["category_source"] == "bank"
     assert by_description["INSURANCE"]["category"] == "Insurance"
 
-    # One new row: "Merchandise" (payment) needs a decision before
+    # One new row: "Hobby Supplies" (payment) needs a decision before
     # importing; the seeded Payment/Credit alias already resolves.
     assert preview["new_category_rows"] == 1
     warnings = [w for w in preview["warnings"] if "new bank category" in w]
     assert len(warnings) == 1
     assert warnings[0] == (
-        "1 row(s) use a new bank category (Merchandise) — "
+        "1 row(s) use a new bank category (Hobby Supplies) — "
         "create the category or map it to an existing one before importing."
     )
 
@@ -1047,39 +1055,41 @@ def test_merchant_rule_beats_a_new_category_proposal(client: TestClient) -> None
     preview = _preview(
         client,
         "Date,Description,Amount,Category\n"
-        "2026-03-29,COFFEE SHOP,-105.82,Merchandise\n",
+        "2026-03-29,COFFEE SHOP,-105.82,Hobby Supplies\n",
     )
     row = preview["rows"][0]
     assert row["category_source"] == "rule"
     assert row["category"] == "Entertainment"
-    assert row["bank_category"] == "Merchandise"
+    assert row["bank_category"] == "Hobby Supplies"
     assert preview["new_category_rows"] == 0
 
 
 def test_alias_round_trip_maps_then_unmaps(client: TestClient) -> None:
     _login(client)
-    # A Merchandise-labeled row for a merchant with NO seeded rule (the
-    # §12.7y "amazon" rule resolves AMAZON to Shopping, so this uses
-    # COFFEE SHOP to keep the label a genuine "new" proposal).
+    # A labeled row for a merchant with NO seeded rule (the §12.7y "amazon"
+    # rule resolves AMAZON to Shopping, so this uses COFFEE SHOP to keep the
+    # label a genuine "new" proposal). §12.7zj: Merchandise is now a seeded
+    # category, so the test uses "Hobby Supplies" (label-less, no token-subset
+    # match) — the alias round-trip semantics are unchanged.
     csv_text = (
         "Date,Description,Amount,Category\n"
-        "2026-03-29,COFFEE SHOP,-105.82,Merchandise\n"
+        "2026-03-29,COFFEE SHOP,-105.82,Hobby Supplies\n"
     )
     before = _preview(client, csv_text)
     assert before["rows"][0]["category_source"] == "new"
 
     mapped = client.post(
         "/api/imports/aliases",
-        json={"bank_category": "  Merchandise  ", "category": "Debt Payments"},
+        json={"bank_category": "  Hobby Supplies  ", "category": "Debt Payments"},
     )
     assert mapped.status_code == 200, mapped.text
     aliases = mapped.json()["aliases"]
     # The list includes the seeded Payment/Credit → Transfers alias
-    # (sorted by bank category: "Merchandise" < "Payment/Credit").
+    # (sorted by bank category: "Hobby Supplies" < "Payment/Credit").
     assert aliases == [
         {
-            "key": "merchandise",
-            "bank_category": "Merchandise",
+            "key": "hobby-supplies",
+            "bank_category": "Hobby Supplies",
             "category": "Debt Payments",
         },
         {
@@ -1094,7 +1104,7 @@ def test_alias_round_trip_maps_then_unmaps(client: TestClient) -> None:
     assert after["rows"][0]["category"] == "Debt Payments"
     assert after["new_category_rows"] == 0
 
-    deleted = client.delete("/api/imports/aliases/merchandise")
+    deleted = client.delete("/api/imports/aliases/hobby-supplies")
     assert deleted.status_code == 200, deleted.text
     assert deleted.json() == {"deleted": True}
     remaining = client.get("/api/imports/aliases").json()
@@ -1204,12 +1214,14 @@ def test_refund_missing_falls_back_to_new_proposal(client: TestClient) -> None:
 
 def test_new_category_rows_commits_only_after_creation(client: TestClient) -> None:
     _login(client)
-    # A Merchandise-labeled row for a merchant with NO seeded rule (the
-    # §12.7y "amazon" rule resolves AMAZON to Shopping, so this uses
-    # COFFEE SHOP to keep the label a genuine "new" proposal).
+    # A labeled row for a merchant with NO seeded rule (the §12.7y "amazon"
+    # rule resolves AMAZON to Shopping, so this uses COFFEE SHOP to keep the
+    # label a genuine "new" proposal). §12.7zj: Merchandise is now a seeded
+    # category, so the test creates "Hobby Supplies" instead — the
+    # create-then-commit semantics are unchanged.
     csv_text = (
         "Date,Description,Amount,Category\n"
-        "2026-03-29,COFFEE SHOP,-105.82,Merchandise\n"
+        "2026-03-29,COFFEE SHOP,-105.82,Hobby Supplies\n"
     )
     preview = _preview(client, csv_text, account="checking")
     row = preview["rows"][0]
@@ -1236,14 +1248,14 @@ def test_new_category_rows_commits_only_after_creation(client: TestClient) -> No
 
     created = client.post(
         "/api/tracker/categories",
-        json={"name": "Merchandise", "is_income": False},
+        json={"name": "Hobby Supplies", "is_income": False},
     )
     assert created.status_code == 201, created.text
 
     repreviewed = _preview(client, csv_text, account="checking")
     resolved = repreviewed["rows"][0]
     assert resolved["category_source"] == "bank"
-    assert resolved["category"] == "Merchandise"
+    assert resolved["category"] == "Hobby Supplies"
     assert repreviewed["new_category_rows"] == 0
 
     committed = client.post(
@@ -1599,6 +1611,19 @@ _SEED_RULE_GOLDEN_ROWS = [
     ("OVERDRAFT FEE", "Bank Fees"),
     ("MONTHLY MAINTENANCE FEE", "Bank Fees"),
     ("BANA CLASS ACTION SETTLEMENT", "Other Income"),
+    # §12.7zj: the promoted prod-vocabulary families — one row per family,
+    # the real descriptions from the user's statements.
+    ("CHESTNUT PLACE DES:CHESTNUT P ID:ST-U5X5G9F7L8E0", "Housing"),
+    ("7-ELEVEN #24416 ATLANTA GA", "Food & Dining"),
+    ("CASH APP TRANSFER FROM DAMTE HAILE", "Transfers"),
+    ("HOMEGOODS #1031 CHAMBLEE GA", "Shopping"),
+    ("KINDER CARE ATLANTA GA", "Kids"),
+    ("AMERICAN AIRLINES 0283476543210", "Travel"),
+    ("LATE FEE", "Fee/Interest Charge"),
+    ("INTEREST CHARGED ON PURCHASES", "Fee/Interest Charge"),
+    ("GLOBALBLUE CHARGES", "Refund"),
+    ("SUNOCO STATION 10001", "Gas/Automotive"),
+    ("CNFC MEMBERSHIP", "Other Services"),
 ]
 
 
@@ -1616,8 +1641,16 @@ def test_seeded_merchant_rules_cover_real_import_descriptions(
     carries its real positive shape.
     """
     _login(client)
+    #: §12.7zj: Refund is sign-agnostic — its golden row keeps the sign the
+    #: family actually carries (a refund credit on the card statement).
     income_families = {"Other Income"}
-    amount = "12.34" if expected in income_families else "-12.34"
+    sign_agnostic = {"Refund"}
+    if expected in income_families:
+        amount = "12.34"
+    elif expected in sign_agnostic:
+        amount = "-12.34"
+    else:
+        amount = "-12.34"
     preview = _preview(
         client,
         f"Date,Description,Amount\n2026-01-05,{description},{amount}\n",
@@ -2026,6 +2059,8 @@ def test_accept_seeds_the_category_and_rule(client: TestClient) -> None:
     """Accept: creates the new category, seeds the rule, re-runs the engine."""
     _login(client)
     # A committed row sitting in the catchall the new rule will claim.
+    # §12.7zj: Merchandise is now a seeded category, so the accept test uses
+    # "Hobby Supplies" (unseeded) — create_category must still be True.
     _commit_csv(
         client,
         "Date,Description,Amount,Category\n"
@@ -2036,7 +2071,7 @@ def test_accept_seeds_the_category_and_rule(client: TestClient) -> None:
         "/api/imports/rules/suggestions/accept",
         json={
             "patterns": ["SOME UNRULLED MERCHANT"],
-            "category": "Merchandise",
+            "category": "Hobby Supplies",
             "create_category": True,
             "is_income": False,
         },
@@ -2044,17 +2079,17 @@ def test_accept_seeds_the_category_and_rule(client: TestClient) -> None:
     assert response.status_code == 201, response.text
     body = response.json()
     assert body["category_created"] is True
-    assert body["category"] == "Merchandise"
+    assert body["category"] == "Hobby Supplies"
     assert body["rule"] is not None
     assert body["rule"]["pattern"] == "some unrulled merchant"
-    assert body["rule"]["category"] == "Merchandise"
+    assert body["rule"]["category"] == "Hobby Supplies"
     # The engine re-categorized the catchall row with the new rule.
     assert body["rerun_updated"] == 1
 
     categories = {row["name"] for row in client.get("/api/tracker/categories").json()}
-    assert "Merchandise" in categories
+    assert "Hobby Supplies" in categories
     transactions = client.get("/api/tracker/transactions").json()
-    assert transactions[0]["category"] == "Merchandise"
+    assert transactions[0]["category"] == "Hobby Supplies"
 
 
 def test_accept_is_idempotent(client: TestClient) -> None:
@@ -2070,7 +2105,7 @@ def test_accept_is_idempotent(client: TestClient) -> None:
         "/api/imports/rules/suggestions/accept",
         json={
             "patterns": ["SOME UNRULLED MERCHANT"],
-            "category": "Merchandise",
+            "category": "Hobby Supplies",
             "create_category": True,
             "is_income": False,
         },
@@ -2080,7 +2115,7 @@ def test_accept_is_idempotent(client: TestClient) -> None:
         "/api/imports/rules/suggestions/accept",
         json={
             "patterns": ["SOME UNRULLED MERCHANT"],
-            "category": "Merchandise",
+            "category": "Hobby Supplies",
             "create_category": True,
             "is_income": False,
         },
@@ -2094,7 +2129,7 @@ def test_accept_is_idempotent(client: TestClient) -> None:
     categories = [
         row["name"] for row in client.get("/api/tracker/categories").json()
     ]
-    assert categories.count("Merchandise") == 1
+    assert categories.count("Hobby Supplies") == 1
 
 
 def test_accept_seeds_multiple_patterns(client: TestClient) -> None:
@@ -2114,7 +2149,7 @@ def test_accept_seeds_multiple_patterns(client: TestClient) -> None:
                 "SOME UNRULLED MERCHANT",
                 "SOME UNRULLED MERCHANT LLC",
             ],
-            "category": "Merchandise",
+            "category": "Hobby Supplies",
             "create_category": True,
             "is_income": False,
         },
@@ -2126,7 +2161,7 @@ def test_accept_seeds_multiple_patterns(client: TestClient) -> None:
     # Both rows were in the catchall; the engine re-tagged both.
     assert body["rerun_updated"] == 2
     transactions = client.get("/api/tracker/transactions").json()
-    assert {row["category"] for row in transactions} == {"Merchandise"}
+    assert {row["category"] for row in transactions} == {"Hobby Supplies"}
 
 
 def test_accept_rejects_an_unknown_category(client: TestClient) -> None:

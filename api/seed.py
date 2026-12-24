@@ -58,6 +58,20 @@ DEFAULT_CATEGORIES = [
     ("Debt Payments", "Credit cards, loans", False),
     ("Taxes", "Federal, state, local taxes", False),
     ("Other Expenses", "Other expenses not categorized", False),
+    # §12.7zj: the six categories the prod vocabulary carried that the seed
+    # did not — promoted so a fresh DB rebuilds the exact vocabulary (the
+    # "keep vs. rebuild" agreement). All payment-side, all real statement
+    # families (Capital One's Merchandise label, the gas-station rows, the
+    # card's interest-charge family, the service/shipping rows, the phone
+    # and internet bills). The manual Airfare/Lodging/Other Travel/
+    # Professional Services categories were folded away instead: Travel
+    # already covers the trip families.
+    ("Merchandise", "General merchandise purchases", False),
+    ("Gas/Automotive", "Gas stations and auto expenses", False),
+    ("Fee/Interest Charge", "Card interest charges and late fees", False),
+    ("Other Services", "Shipping, offices, memberships and other services", False),
+    ("Phone/Cable", "Phone and cable bills", False),
+    ("Internet", "Internet service bills", False),
     # Permanently seeded catch-all: the delete-with-replacement flow moves
     # rows here when no explicit replacement is chosen (idempotent).
     ("Uncategorized", "Rows that haven't been categorized yet", False),
@@ -262,6 +276,109 @@ DEFAULT_MERCHANT_RULES = (
     ("minimarket", "Groceries"),
     # §12.7y one-off income (the BANA class settlement credit).
     ("settlement", "Other Income"),
+    # §12.7zj: the prod vocabulary's manual rules, promoted so a fresh DB
+    # rebuilds the exact vocabulary ("keep" and "rebuild" agree). Every
+    # family below came from the user's real statements across the earlier
+    # sessions. Excluded deliberately: the retired "mobil" pattern (it
+    # hijacks "MOBILE RECURRING FROM CHK" rows — §12.7zi) and the
+    # Airfare/Lodging/Other Travel/Professional Services families (folded
+    # into the seeded Travel / sign fallback — see the category notes).
+    # "american airlines" targets the manual Airfare category in prod, so
+    # the promoted row re-points it at Travel.
+    ("7-eleven", "Food & Dining"),
+    ("ach", "Transfers"),
+    ("afrique", "Food & Dining"),
+    ("american airlines", "Travel"),
+    ("assurecare", "Salary"),
+    ("bamas", "Food & Dining"),
+    ("bank of america plaza", "Other Expenses"),
+    ("blend co", "Food & Dining"),
+    ("block&drum", "Food & Dining"),
+    ("bmw", "Gas/Automotive"),
+    ("bold mindz", "Merchandise"),
+    ("burger", "Food & Dining"),
+    ("cake culture", "Food & Dining"),
+    ("car wash", "Gas/Automotive"),
+    ("cash app", "Transfers"),
+    ("cashreward", "Other Income"),
+    ("chestnut place", "Housing"),
+    ("cnfc", "Other Services"),
+    ("colombian cravings", "Food & Dining"),
+    ("commission coffee", "Food & Dining"),
+    ("corner cup", "Food & Dining"),
+    ("dairy queen", "Food & Dining"),
+    ("des:p2p", "Other Income"),
+    ("dividend", "Dividends & Interest"),
+    ("dulce y salado", "Food & Dining"),
+    ("dwr", "Utilities"),
+    ("edelweiss", "Food & Dining"),
+    ("el autentico", "Food & Dining"),
+    ("fedex office", "Other Services"),
+    ("first watch", "Food & Dining"),
+    ("five below", "Shopping"),
+    ("food terminal", "Food & Dining"),
+    ("fooda", "Food & Dining"),
+    ("foreign transaction fee", "Bank Fees"),
+    ("glaze tea", "Food & Dining"),
+    ("globalblue", "Refund"),
+    ("goldbergs", "Food & Dining"),
+    ("google one", "Subscriptions"),
+    ("got cigars", "Merchandise"),
+    ("gula", "Food & Dining"),
+    ("hillbilly willie", "Merchandise"),
+    ("home depot", "Housing"),
+    ("homegoods", "Shopping"),
+    ("hyderabad house", "Food & Dining"),
+    ("iceny", "Food & Dining"),
+    ("in-n-out", "Food & Dining"),
+    ("inflight", "Food & Dining"),
+    ("infosys", "Salary"),
+    ("interest charged on balance transfers", "Fee/Interest Charge"),
+    ("interest charged on bank cash", "Fee/Interest Charge"),
+    ("interest charged on dir dep", "Fee/Interest Charge"),
+    ("interest charged on purchases", "Fee/Interest Charge"),
+    ("intl transaction fee", "Bank Fees"),
+    ("kin coffee", "Food & Dining"),
+    ("late fee", "Fee/Interest Charge"),
+    ("lideta", "Other Services"),
+    ("lunatic designs", "Merchandise"),
+    ("manor at thorn", "Housing"),
+    ("matcha", "Food & Dining"),
+    ("mellow mushroom", "Food & Dining"),
+    ("metro cafe", "Food & Dining"),
+    ("molly tea", "Food & Dining"),
+    ("nathans", "Food & Dining"),
+    ("northside tavern", "Food & Dining"),
+    ("panera bread", "Food & Dining"),
+    ("perc", "Food & Dining"),
+    ("planet smoothie", "Food & Dining"),
+    ("playa bowls", "Food & Dining"),
+    ("popeyes", "Food & Dining"),
+    ("racetrac", "Gas/Automotive"),
+    ("raceway", "Gas/Automotive"),
+    ("restaurant & bar", "Food & Dining"),
+    ("sabaraba", "Food & Dining"),
+    ("salim emmanuel garcia", "Other Services"),
+    ("shake shack", "Food & Dining"),
+    ("speedway", "Groceries"),
+    ("spondivits", "Other Expenses"),
+    ("st germain", "Food & Dining"),
+    ("stone mtn", "Entertainment"),
+    ("sulit", "Food & Dining"),
+    ("sunoco", "Gas/Automotive"),
+    ("take 5", "Gas/Automotive"),
+    ("tap on ponce", "Food & Dining"),
+    ("thecarpark", "Transportation"),
+    ("time cafe", "Food & Dining"),
+    ("tjmaxx", "Shopping"),
+    ("trailer1", "Food & Dining"),
+    ("ups store", "Other Services"),
+    ("willys", "Food & Dining"),
+    ("zaxby", "Food & Dining"),
+    ("zentea", "Food & Dining"),
+    # §12.7zi follow-up: the spaced spelling — "kindercare" does not match
+    # "KINDER CARE" (the space breaks the substring), so both shapes ship.
+    ("kinder care", "Kids"),
 )
 
 
