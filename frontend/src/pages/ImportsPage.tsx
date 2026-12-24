@@ -5,6 +5,7 @@ import { SectionTabs } from "@/components/section/SectionTabs";
 import { ImportsHistoryTab } from "./imports/ImportsHistoryTab";
 import { ImportsInboxTab } from "./imports/ImportsInboxTab";
 import { ImportsRulesTab } from "./imports/ImportsRulesTab";
+import { useImportsRevision } from "./imports/importsRevision";
 
 const TABS = ["inbox", "history", "rules"];
 
@@ -26,6 +27,10 @@ const TABS_UI = [
 export function ImportsPage() {
   const { tab = "inbox" } = useParams<{ tab: string }>();
   const active = TABS.includes(tab) ? tab : "inbox";
+  // §12.7zk: the shared revision — switching tabs remounts the History tab
+  // which refetches when the revision changed (a commit happened on the
+  // Inbox tab while it was unmounted).
+  const revision = useImportsRevision();
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
@@ -39,7 +44,7 @@ export function ImportsPage() {
         <SectionTabs section="imports" tab={active} tabs={TABS_UI} />
       </div>
       {active === "inbox" && <ImportsInboxTab />}
-      {active === "history" && <ImportsHistoryTab />}
+      {active === "history" && <ImportsHistoryTab key={revision} />}
       {active === "rules" && <ImportsRulesTab />}
     </div>
   );

@@ -31,6 +31,7 @@ import {
 import { api } from "@/lib/api";
 import { bankCommitAccountIds, defaultBankSelections } from "@/lib/accounts";
 import type { AccountDraft } from "@/components/forms/AccountCreateForm";
+import { bumpImportsRevision } from "@/pages/imports/importsRevision";
 import {
   bankRows,
   commitFieldsFor,
@@ -96,6 +97,11 @@ interface FilePayload {
   text: string | null;
   raw_base64: string | null;
 }
+
+/** §12.7zk: how long a committed item's Committed card lingers in the
+ *  queue before the item leaves (the confirmation panel + the mortgage
+ *  schedule-seed button stay reachable during that window). */
+const COMMITTED_LINGER_MS = 1500;
 
 /**
  * Read one queued file into its pipeline payload. Mirrors the caps the old
@@ -181,6 +187,11 @@ export function ImportsInbox() {
   const [running, setRunning] = useState(false);
   const [processedCount, setProcessedCount] = useState(0);
   const [scanNote, setScanNote] = useState<string | null>(null);
+  /** The committed-item linger timers, keyed by item: a committed item
+   *  shows its confirmation panel briefly, then leaves the queue. */
+  const clearTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map(),
+  );
   const [commitAllBusy, setCommitAllBusy] = useState(false);
   const [commitAllProgress, setCommitAllProgress] = useState<{
     done: number;
@@ -195,6 +206,37 @@ export function ImportsInbox() {
     input.setAttribute("webkitdirectory", "");
     input.setAttribute("directory", "");
   }, []);
+
+  // The committed-item linger timers must not fire after unmount.
+  useEffect(() => {
+    const timers = clearTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
+
+  /**
+   * §12.7zk: a committed item leaves the queue — the user's ask ("the
+   * committed ones should clear from the queue once committed"). The item
+   * keeps its Committed card for {@link COMMITTED_LINGER_MS} first so the
+   * confirmation panel and the mortgage schedule-seed button stay reachable,
+   * then it exits. The History tab refetches via the imports revision store
+   * (``bumpImportsRevision``).
+   */
+  function markCommitted(key: string): void {
+    // §12.7zk: the History tab refetches when the revision changes (it is
+    // unmounted while the Inbox is active, so a store is the only channel).
+    bumpImportsRevision();
+    const existing = clearTimersRef.current.get(key);
+    if (existing !== undefined) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      clearTimersRef.current.delete(key);
+      setQueue((prev) => prev.filter((item) => item.key !== key));
+      queueRef.current = queueRef.current.filter((item) => item.key !== key);
+    }, COMMITTED_LINGER_MS);
+    clearTimersRef.current.set(key, timer);
+  }
 
   const categories = useAsyncData(
     () => api.get<Category[]>("/api/tracker/categories"),
@@ -855,6 +897,8 @@ export function ImportsInbox() {
       // The commit may have auto-created accounts — refresh the account
       // lists so every select and the confirmation panel see them.
       accounts.reload();
+      // §12.7zk: the item leaves the queue once committed.
+      markCommitted(item.key);
     } catch (err) {
       patchDocumentItem(item.key, (entry) => ({
         ...entry,
@@ -886,6 +930,8 @@ export function ImportsInbox() {
         commitResult: result,
         error: null,
       }));
+      // §12.7zk: the item leaves the queue once committed.
+      markCommitted(item.key);
     } catch (err) {
       patchCsvItem(item.key, (entry) => ({
         ...entry,
@@ -980,6 +1026,8 @@ export function ImportsInbox() {
       // The commit may have auto-created accounts — refresh the account
       // lists so every select and the confirmation panel see them.
       accounts.reload();
+      // §12.7zk: the item leaves the queue once committed.
+      markCommitted(item.key);
     } catch (err) {
       patchDocumentItem(item.key, (entry) => ({
         ...entry,
@@ -1011,6 +1059,8 @@ export function ImportsInbox() {
         commitResult: result,
         error: null,
       }));
+      // §12.7zk: the item leaves the queue once committed.
+      markCommitted(item.key);
     } catch (err) {
       patchCsvItem(item.key, (entry) => ({
         ...entry,

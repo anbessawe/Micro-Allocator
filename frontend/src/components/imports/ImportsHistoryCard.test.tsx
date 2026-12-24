@@ -288,4 +288,76 @@ describe("ImportsHistoryCard (consolidated)", () => {
     // The document (newer) renders before the CSV batch.
     expect(cells[1].textContent).toContain("eStmt");
   });
+
+  it("labels the filled rows (Filled / Filled · reverted / Saved) (§12.7zk)", async () => {
+    stubApiGet(
+      [
+        batch({ id: 7, filename: "filled.csv" }),
+        batch({
+          id: 9,
+          filename: "reverted.csv",
+          reverted_at: "2026-02-11T12:00:00Z",
+        }),
+      ],
+      [auditRow({ id: 5, filename: "saved-doc.pdf" })],
+    );
+    render(<ImportsHistoryCard />);
+
+    await waitFor(() => {
+      expect(screen.getByText("filled.csv")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Filled")).toBeInTheDocument();
+    expect(screen.getByText("Filled · reverted")).toBeInTheDocument();
+    expect(screen.getByText("Saved")).toBeInTheDocument();
+    // The old labels are gone.
+    expect(screen.queryByText("Active")).toBeNull();
+    expect(screen.queryByText("committed")).toBeNull();
+  });
+
+  it("sorts by the Rows column when the header is clicked (§12.7zk)", async () => {
+    stubApiGet(
+      [
+        batch({ id: 7, filename: "big.csv", transaction_count: 10 }),
+        batch({ id: 8, filename: "small.csv", transaction_count: 1 }),
+      ],
+      [],
+    );
+    render(<ImportsHistoryCard />);
+
+    await waitFor(() => {
+      expect(screen.getByText("big.csv")).toBeInTheDocument();
+    });
+    // Default: newest-first (id 7 before id 8 — same feed, stable order).
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(rows[0].textContent).toContain("big.csv");
+
+    fireEvent.click(screen.getByRole("button", { name: /sort by rows/i }));
+    await waitFor(() => {
+      const ordered = screen.getAllByRole("row").slice(1);
+      expect(ordered[0].textContent).toContain("small.csv");
+      expect(ordered[1].textContent).toContain("big.csv");
+    });
+  });
+
+  it("flips the sort direction on a second click (§12.7zk)", async () => {
+    stubApiGet(
+      [
+        batch({ id: 7, filename: "big.csv", transaction_count: 10 }),
+        batch({ id: 8, filename: "small.csv", transaction_count: 1 }),
+      ],
+      [],
+    );
+    render(<ImportsHistoryCard />);
+
+    await waitFor(() => {
+      expect(screen.getByText("big.csv")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /sort by rows/i }));
+    fireEvent.click(screen.getByRole("button", { name: /sort by rows/i }));
+    await waitFor(() => {
+      const ordered = screen.getAllByRole("row").slice(1);
+      expect(ordered[0].textContent).toContain("big.csv");
+      expect(ordered[1].textContent).toContain("small.csv");
+    });
+  });
 });

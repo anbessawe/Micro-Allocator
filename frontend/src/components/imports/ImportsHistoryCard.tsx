@@ -1,5 +1,13 @@
-import { useState } from "react";
-import { FileText, History, Trash2, Undo2 } from "lucide-react";
+import { useMemo, useState } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  FileText,
+  History,
+  Trash2,
+  Undo2,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
@@ -61,6 +69,65 @@ function rowFilename(row: HistoryRow): string {
 }
 
 /**
+ * The row's fill status (§12.7zk): a batch-backed row is FILLED while its
+ * transactions live (a reverted batch is "Filled · reverted"); an audit-only
+ * row (its batches were deleted or the doc never made a batch — tax docs,
+ * mortgage statements) is SAVED. The user asked for the filled files to be
+ * visible as filled in the history.
+ */
+export function rowStatusLabel(row: HistoryRow): string {
+  if (row.batch !== null) {
+    return row.batch.reverted_at !== null ? "Filled · reverted" : "Filled";
+  }
+  return row.document !== null ? "Saved" : "";
+}
+
+/**
+ * The row's sort keys — one comparator per column. Every column returns a
+ * plain string/number so the shared comparator below can order them; the
+ * Status column sorts by its label. Rows without a value sort last ("" is
+ * the empty string).
+ */
+export type SortColumn =
+  | "date"
+  | "file"
+  | "source"
+  | "account"
+  | "rows"
+  | "status";
+
+export function rowSortKey(row: HistoryRow, column: SortColumn): string | number {
+  switch (column) {
+    case "date":
+      return rowTimestamp(row);
+    case "file":
+      return rowFilename(row);
+    case "source":
+      return row.batch !== null
+        ? row.batch.source_label
+        : row.document !== null
+          ? row.document.kind
+          : "";
+    case "account":
+      return row.batch !== null ? row.batch.account : "";
+    case "rows":
+      return row.batch !== null ? row.batch.transaction_count : -1;
+    case "status":
+      return rowStatusLabel(row);
+  }
+}
+
+/** Ascending comparator on a column's sort key (numbers first-class). */
+function compareRows(left: HistoryRow, right: HistoryRow, column: SortColumn): number {
+  const leftKey = rowSortKey(left, column);
+  const rightKey = rowSortKey(right, column);
+  if (typeof leftKey === "number" && typeof rightKey === "number") {
+    return leftKey - rightKey;
+  }
+  return String(leftKey).localeCompare(String(rightKey));
+}
+
+/**
  * §12.7zh: join the two feeds into ONE table's rows — one row per
  * document-linked batch, then any audit row whose batch is gone (deleted
  * doc / reverted batch), then the CSV-only batches — newest-first.
@@ -108,6 +175,10 @@ export function joinHistoryRows(
 export function ImportsHistoryCard() {
   const batches = useAsyncData(() => api.get<ImportBatch[]>("/api/imports/batches"), []);
   const documents = useAsyncData(() => api.get<DocumentImport[]>("/api/documents"), []);
+  /** §12.7zk: column sorting — default newest-first (the date column,
+   *  descending); clicking a header toggles that column's direction. */
+  const [sortColumn, setSortColumn] = useState<SortColumn>("date");
+  const [sortAsc, setSortAsc] = useState(false);
   const [revertingId, setRevertingId] = useState<number | null>(null);
   const [confirmingId, setConfirmingId] = useState<number | null>(null);
   const [revertError, setRevertError] = useState<string | null>(null);
@@ -117,7 +188,37 @@ export function ImportsHistoryCard() {
   const [deleteBusyId, setDeleteBusyId] = useState<number | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  const rows = joinHistoryRows(batches.data ?? [], documents.data ?? []);
+  /** The joined newest-first rows — memoized so the sort below only
+   *  recomputes when a feed changes (the array is a fresh reference every
+   *  render otherwise). */
+  const baseRows = useMemo(
+    () => joinHistoryRows(batches.data ?? [], documents.data ?? []),
+    [batches.data, documents.data],
+  );
+
+  /** §12.7zk: the ordered rows — the joined table, re-sorted by the active
+   *  column. The default (date, newest-first) skips the sort entirely. */
+  const rows = useMemo(() => {
+    if (sortColumn === "date" && !sortAsc) return baseRows;
+    const ordered = [...baseRows].sort((left, right) =>
+      compareRows(left, right, sortColumn),
+    );
+    if (sortAsc) return ordered;
+    // Descending on a non-date column: the plain reverse of the ascending
+    // order — ties then keep their newest-first relative order inverted.
+    return ordered.reverse();
+  }, [baseRows, sortColumn, sortAsc]);
+
+  function toggleSort(column: SortColumn): void {
+    if (column === sortColumn) {
+      setSortAsc((asc) => !asc);
+    } else {
+      // First click: the Date column sorts newest-first (descending);
+      // every other column sorts ascending (A→Z / fewest→most rows).
+      setSortColumn(column);
+      setSortAsc(column !== "date");
+    }
+  }
 
   const loading =
     (batches.loading && !batches.data) ||
@@ -298,12 +399,48 @@ export function ImportsHistoryCard() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
-                    <th className="px-3 py-2 font-medium">Date</th>
-                    <th className="px-3 py-2 font-medium">File</th>
-                    <th className="px-3 py-2 font-medium">Source</th>
-                    <th className="px-3 py-2 font-medium">Account</th>
-                    <th className="px-3 py-2 font-medium">Rows</th>
-                    <th className="px-3 py-2 font-medium">Status</th>
+                    <SortableHeader
+                      label="Date"
+                      column="date"
+                      sortColumn={sortColumn}
+                      sortAsc={sortAsc}
+                      onToggle={toggleSort}
+                    />
+                    <SortableHeader
+                      label="File"
+                      column="file"
+                      sortColumn={sortColumn}
+                      sortAsc={sortAsc}
+                      onToggle={toggleSort}
+                    />
+                    <SortableHeader
+                      label="Source"
+                      column="source"
+                      sortColumn={sortColumn}
+                      sortAsc={sortAsc}
+                      onToggle={toggleSort}
+                    />
+                    <SortableHeader
+                      label="Account"
+                      column="account"
+                      sortColumn={sortColumn}
+                      sortAsc={sortAsc}
+                      onToggle={toggleSort}
+                    />
+                    <SortableHeader
+                      label="Rows"
+                      column="rows"
+                      sortColumn={sortColumn}
+                      sortAsc={sortAsc}
+                      onToggle={toggleSort}
+                    />
+                    <SortableHeader
+                      label="Status"
+                      column="status"
+                      sortColumn={sortColumn}
+                      sortAsc={sortAsc}
+                      onToggle={toggleSort}
+                    />
                     <th className="px-3 py-2 font-medium">Actions</th>
                   </tr>
                 </thead>
@@ -360,13 +497,15 @@ export function ImportsHistoryCard() {
                       </td>
                       <td className="px-3 py-2">
                         {row.batch !== null && row.batch.reverted_at !== null ? (
-                          <Badge variant="secondary">Reverted</Badge>
+                          <Badge variant="secondary">Filled · reverted</Badge>
+                        ) : row.batch !== null ? (
+                          <Badge>Filled</Badge>
                         ) : row.document !== null ? (
                           <span className="text-muted-foreground">
-                            {row.document.status}
+                            {rowStatusLabel(row)}
                           </span>
                         ) : (
-                          <span className="text-muted-foreground">Active</span>
+                          <span className="text-muted-foreground">—</span>
                         )}
                       </td>
                       <td className="px-3 py-2">
@@ -457,5 +596,53 @@ export function ImportsHistoryCard() {
         )}
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * One sortable column header (§12.7zk): a button with the column label,
+ * an aria-sort state, and the direction icon (↑/↓ when active, ⇅ when
+ * not). Clicking toggles the direction; the first click on a new column
+ * sorts it ascending (the caller decides the default via ``toggleSort``).
+ */
+function SortableHeader({
+  label,
+  column,
+  sortColumn,
+  sortAsc,
+  onToggle,
+}: {
+  label: string;
+  column: SortColumn;
+  sortColumn: SortColumn;
+  sortAsc: boolean;
+  onToggle: (column: SortColumn) => void;
+}) {
+  const active = column === sortColumn;
+  const ariaSort = active ? (sortAsc ? "ascending" : "descending") : "none";
+  return (
+    <th className="px-3 py-2 font-medium" aria-sort={ariaSort}>
+      <button
+        type="button"
+        className="group inline-flex items-center gap-1 rounded-sm uppercase tracking-wide transition-colors hover:text-foreground"
+        aria-label={
+          active
+            ? `Sort by ${label} (${sortAsc ? "ascending" : "descending"}) — click to flip`
+            : `Sort by ${label}`
+        }
+        onClick={() => onToggle(column)}
+      >
+        {label}
+        {active ? (
+          sortAsc ? (
+            <ArrowUp className="size-3.5" aria-hidden="true" />
+          ) : (
+            <ArrowDown className="size-3.5" aria-hidden="true" />
+          )
+        ) : (
+          <ArrowUpDown className="size-3.5 opacity-40 group-hover:opacity-70" aria-hidden="true" />
+        )}
+      </button>
+    </th>
   );
 }

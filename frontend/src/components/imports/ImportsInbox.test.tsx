@@ -646,6 +646,58 @@ describe("ImportsInbox — remove + clear", () => {
     expect(screen.getByText("No files queued")).toBeInTheDocument();
     expect(screen.queryByText("w2.txt")).not.toBeInTheDocument();
   });
+
+  it("a committed item leaves the queue after the linger (§12.7zk)", async () => {
+    stubApi({
+      defaultPreview: documentPreview({
+        kind: "w2",
+        fields: { employer: "ACME", tax_year: 2025 },
+        warnings: [],
+      }),
+    });
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("w2.txt")]);
+    const commitButton = await screen.findByRole("button", { name: /^Commit$/i });
+    fireEvent.click(commitButton);
+    // The Committed card appears (the confirmation panel stays reachable).
+    await waitFor(() => {
+      expect(
+        screen.getByText((content) =>
+          content.startsWith("Saved to tax documents."),
+        ),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText("w2.txt")).toBeInTheDocument();
+    // After the linger the item exits the queue.
+    await waitFor(
+      () => {
+        expect(screen.queryByText("w2.txt")).not.toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+  });
+
+  it("a committed CSV item leaves the queue after the linger (§12.7zk)", async () => {
+    stubApi({});
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("jan.csv")]);
+    await waitFor(() => {
+      expect(screen.getByText("jan.csv")).toBeInTheDocument();
+    });
+    // The CSV item waits for the explicit Preview button.
+    fireEvent.click(screen.getByRole("button", { name: /Preview/i }));
+    const importButton = await screen.findByRole("button", { name: /Import/i });
+    fireEvent.click(importButton);
+    await waitFor(() => {
+      expect(screen.getByText("jan.csv")).toBeInTheDocument();
+    });
+    await waitFor(
+      () => {
+        expect(screen.queryByText("jan.csv")).not.toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+  });
 });
 
 describe("ImportsInbox — file picker input", () => {
