@@ -39,6 +39,7 @@ from api.schemas import (
     CalibrationSnapshotResponse,
     CalibrationSummary,
     CaptureSnapshotsResponse,
+    CategoryMonthlyRow,
     ConfidenceBandsRequest,
     DeflateRequest,
     ForecastScenarioPoint,
@@ -60,6 +61,7 @@ from api.schemas import (
     ScenarioOverlaySeries,
     SensitivityEntry,
     SensitivityRequest,
+    SourceMonthlyRow,
 )
 from api.schemas import deflate_values as _deflate_values
 from api.services import ledger as ledger_service
@@ -2148,6 +2150,124 @@ def income_report(
     }
 
 
+#: §12.7zl: how many source rows the monthly series keeps (the rest fold
+#: into "Other sources" — the chart stays readable).
+SOURCE_MONTHLY_TOP = 8
+
+#: §12.7zl: the label for the no-source bucket (matches the waterfall's
+#: "Unassigned" row so the two surfaces agree).
+UNASSIGNED_SOURCE_LABEL = "Unassigned"
+
+#: §12.7zl: the label the per-category monthly series folds the tail into.
+OTHER_CATEGORY_LABEL = "Other"
+
+
+def _source_labels(db: Session) -> Dict[int, str]:
+    """The income-source id → name map (the monthly series' row labels)."""
+    from api.models import IncomeSource
+
+    return {
+        source.id: source.name
+        for source in db.scalars(select(IncomeSource)).all()
+    }
+
+
+def income_source_monthly(
+    db: Session,
+    days: int = 90,
+    *,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """§12.7zl: the per-source monthly income series — the "did a payment
+    stop or dip" graph's data.
+
+    Positive non-transfer income rows grouped by their BOUND source
+    (``Unassigned`` for the rows with no source), one curve per source
+    over the window's calendar months. Every month appears on every row
+    (zeros included) so the chart's x-axis is shared and a stopped payment
+    reads as a drop to zero. The top ``SOURCE_MONTHLY_TOP`` sources by
+    window total stay individual; the rest fold into ``Other sources``.
+    """
+    start, end = (
+        (start, end)
+        if start is not None and end is not None
+        else _period(days)
+    )
+    transfers = _transfer_category_names(db)
+    transactions = [
+        tx
+        for tx in _transactions(db, start, end)
+        if tx.category not in transfers
+        and parse_decimal(tx.amount, field="transactions.amount") > ZERO
+    ]
+    labels = _source_labels(db)
+    months = sorted({_month_key(tx.date) for tx in transactions})
+    if not months:
+        # An empty window still needs a shared axis: the current month.
+        months = [_month_key(end)]
+
+    per_source: Dict[str, Dict[str, Decimal]] = defaultdict(
+        lambda: defaultdict(lambda: ZERO)
+    )
+    for transaction in transactions:
+        source_id = transaction.source_id
+        if source_id is not None and source_id in labels:
+            label = labels[source_id]
+        else:
+            label = UNASSIGNED_SOURCE_LABEL
+        amount = parse_decimal(transaction.amount, field="transactions.amount")
+        per_source[label][_month_key(transaction.date)] += amount
+
+    rows: List[Dict[str, Any]] = []
+    for label, monthly in per_source.items():
+        total = money(sum(monthly.values(), ZERO), field="source.total")
+        rows.append(
+            {
+                "source": label,
+                "months": [
+                    {"month": month, "amount": money(monthly.get(month, ZERO), field="source.amount")}
+                    for month in months
+                ],
+                "total": total,
+            }
+        )
+    rows.sort(key=lambda row: (-row["total"], row["source"]))
+    if len(rows) > SOURCE_MONTHLY_TOP:
+        kept = rows[:SOURCE_MONTHLY_TOP]
+        folded = rows[SOURCE_MONTHLY_TOP:]
+        folded_total = money(
+            sum((row["total"] for row in folded), ZERO),
+            field="source.folded_total",
+        )
+        folded_months: Dict[str, Decimal] = defaultdict(lambda: ZERO)
+        for row in folded:
+            for point in row["months"]:
+                folded_months[point["month"]] += parse_decimal(
+                    point["amount"], field="source.amount"
+                )
+        kept.append(
+            {
+                "source": "Other sources",
+                "months": [
+                    {
+                        "month": month,
+                        "amount": money(folded_months.get(month, ZERO), field="source.amount"),
+                    }
+                    for month in months
+                ],
+                "total": folded_total,
+            }
+        )
+        rows = kept
+    return {
+        "period_start": start,
+        "period_end": end,
+        "months": months,
+        "sources": rows,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Payments section
 # ---------------------------------------------------------------------------
@@ -2223,6 +2343,102 @@ def payment_report(
         "transactions": transactions,
         "uncategorized_count": len(uncategorized),
         "uncategorized_amount": uncategorized_amount,
+    }
+
+
+#: §12.7zl: how many category rows the monthly spend series keeps (the rest
+#: fold into ``Other`` — the stacked chart stays readable).
+CATEGORY_MONTHLY_TOP = 6
+
+
+def category_monthly(
+    db: Session,
+    days: int = 90,
+    *,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """§12.7zl: the per-category monthly spend series — the stacked
+    composition chart's data.
+
+    Negative non-transfer transactions grouped by category, one row per
+    category over the window's calendar months. The top ``CATEGORY_MONTHLY_TOP``
+    categories by window total stay individual; the rest fold into
+    ``Other``. Every month appears on every row (zeros included) so the
+    stacked chart's x-axis is shared.
+    """
+    start, end = (
+        (start, end)
+        if start is not None and end is not None
+        else _period(days)
+    )
+    transfers = _transfer_category_names(db)
+    transactions = [
+        tx
+        for tx in _transactions(db, start, end)
+        if tx.category not in transfers
+        and parse_decimal(tx.amount, field="transactions.amount") < ZERO
+    ]
+    months = sorted({_month_key(tx.date) for tx in transactions})
+    if not months:
+        months = [_month_key(end)]
+
+    per_category: Dict[str, Dict[str, Decimal]] = defaultdict(
+        lambda: defaultdict(lambda: ZERO)
+    )
+    for transaction in transactions:
+        amount = -parse_decimal(transaction.amount, field="transactions.amount")
+        per_category[transaction.category][_month_key(transaction.date)] += amount
+
+    rows: List[Dict[str, Any]] = []
+    for category, monthly in per_category.items():
+        total = money(sum(monthly.values(), ZERO), field="category.total")
+        rows.append(
+            {
+                "category": category,
+                "months": [
+                    {
+                        "month": month,
+                        "amount": money(monthly.get(month, ZERO), field="category.amount"),
+                    }
+                    for month in months
+                ],
+                "total": total,
+            }
+        )
+    rows.sort(key=lambda row: (-row["total"], row["category"]))
+    if len(rows) > CATEGORY_MONTHLY_TOP:
+        kept = rows[:CATEGORY_MONTHLY_TOP]
+        folded = rows[CATEGORY_MONTHLY_TOP:]
+        folded_total = money(
+            sum((row["total"] for row in folded), ZERO),
+            field="category.folded_total",
+        )
+        folded_months: Dict[str, Decimal] = defaultdict(lambda: ZERO)
+        for row in folded:
+            for point in row["months"]:
+                folded_months[point["month"]] += parse_decimal(
+                    point["amount"], field="category.amount"
+                )
+        kept.append(
+            {
+                "category": OTHER_CATEGORY_LABEL,
+                "months": [
+                    {
+                        "month": month,
+                        "amount": money(folded_months.get(month, ZERO), field="category.amount"),
+                    }
+                    for month in months
+                ],
+                "total": folded_total,
+            }
+        )
+        rows = kept
+    return {
+        "period_start": start,
+        "period_end": end,
+        "months": months,
+        "categories": rows,
     }
 
 

@@ -25,6 +25,7 @@ from api.schemas import (
     ReconciliationResponse,
     TransferRow,
     TransferUpdate,
+    TransfersMonthlyResponse,
     TransfersResponse,
 )
 from api.services import accounts as accounts_service
@@ -100,6 +101,18 @@ def list_transfers(
 ) -> TransfersResponse:
     """The transfer ledger: one row per inter-account move (S2 / D2)."""
     return accounts_service.transfers_ledger(db)
+
+
+@router.get("/transfers/monthly", response_model=TransfersMonthlyResponse)
+def transfers_monthly_route(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> TransfersMonthlyResponse:
+    """§12.7zl: the monthly transfer totals — the internal-flow chart.
+
+    Full history (no window params): one point per calendar month from the
+    first to the last transfer, zeros included so the x-axis is continuous.
+    """
+    return accounts_service.transfers_monthly(db)
 
 
 @router.delete("/transfers/orphans")

@@ -2961,3 +2961,90 @@ def test_ghost_transfers_do_not_stick_the_reconciliation_on_review(
     assert body["status"] == "ok"
     assert body["flagged_transfer_count"] == 0
     assert body["transfers"] == []
+
+
+# ---------------------------------------------------------------------------
+# §12.7zl — the monthly transfer totals (the internal-flow chart)
+# ---------------------------------------------------------------------------
+
+
+def _seed_transfer(
+    client: TestClient,
+    *,
+    transfer_date: datetime,
+    amount: str,
+) -> None:
+    """One Transfer row (the chart's input; a pair counts once — D2)."""
+    from api.models import Transfer
+
+    with SessionLocal() as db:
+        db.add(
+            Transfer(
+                from_account_id=None,
+                to_account_id=None,
+                amount=amount,
+                transfer_date=transfer_date,
+                note="Transfer To Savings",
+            )
+        )
+        db.commit()
+
+
+def test_transfers_monthly_requires_auth_and_empty_on_fresh_db(
+    client: TestClient,
+) -> None:
+    """Auth-gated; a fresh database reports the empty series."""
+    assert client.get("/api/accounts/transfers/monthly").status_code == 401
+    _login(client)
+    body = client.get("/api/accounts/transfers/monthly").json()
+    assert body == {"months": [], "total_transfers": "0.00"}
+
+
+def test_transfers_monthly_fills_every_month_between_first_and_last(
+    client: TestClient,
+) -> None:
+    """§12.7zl: one point per calendar month from the first to the last
+    transfer — the quiet month in between reads as a zero, so the chart's
+    x-axis stays continuous."""
+    _login(client)
+    _seed_transfer(
+        client,
+        transfer_date=datetime(2026, 1, 15, tzinfo=timezone.utc),
+        amount="250.00",
+    )
+    _seed_transfer(
+        client,
+        transfer_date=datetime(2026, 3, 15, tzinfo=timezone.utc),
+        amount="300.00",
+    )
+
+    body = client.get("/api/accounts/transfers/monthly").json()
+    months = [point["month"] for point in body["months"]]
+    # January, February (the zero month), March — in that order.
+    assert months == ["2026-01", "2026-02", "2026-03"]
+    amounts = {point["month"]: point["amount"] for point in body["months"]}
+    assert amounts["2026-01"] == "250.00"
+    assert amounts["2026-02"] == "0.00"
+    assert amounts["2026-03"] == "300.00"
+    assert body["total_transfers"] == "550.00"
+
+
+def test_transfers_monthly_sums_multiple_transfers_in_one_month(
+    client: TestClient,
+) -> None:
+    """Two transfers in the same month sum into that month's point."""
+    _login(client)
+    _seed_transfer(
+        client,
+        transfer_date=datetime(2026, 2, 5, tzinfo=timezone.utc),
+        amount="100.00",
+    )
+    _seed_transfer(
+        client,
+        transfer_date=datetime(2026, 2, 20, tzinfo=timezone.utc),
+        amount="50.25",
+    )
+
+    body = client.get("/api/accounts/transfers/monthly").json()
+    assert body["months"] == [{"month": "2026-02", "amount": "150.25"}]
+    assert body["total_transfers"] == "150.25"

@@ -2067,6 +2067,37 @@ class IncomeMonthPoint(BaseModel):
     income: Decimal
 
 
+#: §12.7zl: the per-source monthly income series (the "did a payment stop
+#: or dip" graph's data). One row per source (or "Unassigned") with its
+#: per-month amount.
+class SourceMonthPoint(BaseModel):
+    month: str
+    amount: Decimal
+
+
+class SourceMonthlyRow(BaseModel):
+    """One income source's monthly series over the window."""
+
+    #: The source's name, or "Unassigned" for the rows with no bound source.
+    source: str
+    months: List[SourceMonthPoint]
+    #: The source's total over the window (the sum of ``months``).
+    total: Decimal
+
+
+class SourceMonthlyResponse(BaseModel):
+    """The per-source monthly income series (§12.7zl).
+
+    Every month in the window appears on every row (zeros included) so the
+    chart's x-axis is shared and a stopped payment reads as a drop to zero.
+    """
+
+    period_start: datetime
+    period_end: datetime
+    months: List[str]
+    sources: List[SourceMonthlyRow]
+
+
 class IncomeReportResponse(BaseModel):
     period_start: datetime
     period_end: datetime
@@ -2132,6 +2163,39 @@ class PaymentForecastPoint(BaseModel):
     month: str
     projected_payments: Decimal
     cumulative_payments: Decimal
+
+
+class CategoryMonthPoint(BaseModel):
+    """One category's spend in one month (§12.7zl — the stacked chart).
+
+    The category lives on the enclosing row, so a point carries only the
+    month + amount — the service emits exactly this shape.
+    """
+
+    month: str
+    amount: Decimal
+
+
+class CategoryMonthlyRow(BaseModel):
+    """One category's monthly spend series over the window."""
+
+    category: str
+    months: List[CategoryMonthPoint]
+    total: Decimal
+
+
+class CategoryMonthlyResponse(BaseModel):
+    """The per-category monthly spend series (§12.7zl).
+
+    The top ``top`` categories by window total (the rest collapse into the
+    "Other" row), every month present on every row (zeros included) so the
+    stacked chart's x-axis is shared.
+    """
+
+    period_start: datetime
+    period_end: datetime
+    months: List[str]
+    categories: List[CategoryMonthlyRow]
 
 
 class PaymentForecastResponse(BaseModel):
@@ -3010,6 +3074,24 @@ class TransfersResponse(BaseModel):
     total_transfers: Decimal
     #: Number of transfer rows (one per pair, counted once — D2).
     transfer_count: int
+
+
+class TransferMonthPoint(BaseModel):
+    """One month's internal transfer total (§12.7zl)."""
+
+    month: str
+    amount: Decimal
+
+
+class TransfersMonthlyResponse(BaseModel):
+    """The monthly transfer totals (§12.7zl — the internal-flow chart).
+
+    Every month from the first to the last transfer appears (zeros
+    included) so the chart's x-axis is continuous.
+    """
+
+    months: List[TransferMonthPoint]
+    total_transfers: Decimal
 
 
 # ---------------------------------------------------------------------------

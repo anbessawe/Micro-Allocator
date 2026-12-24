@@ -2884,3 +2884,219 @@ def test_payment_report_surfaces_uncategorized_rows(client: TestClient) -> None:
     assert data["total_payments"] == "175.00"
     assert data["uncategorized_count"] == 2
     assert data["uncategorized_amount"] == "75.00"
+
+
+# ---------------------------------------------------------------------------
+# §12.7zl — the monthly series endpoints (source / category / transfers)
+# ---------------------------------------------------------------------------
+
+
+def _month_key(moment: date) -> str:
+    return f"{moment.year:04d}-{moment.month:02d}"
+
+
+def _create_category(client: TestClient, name: str) -> None:
+    """Seed one category into the vocabulary (the tracker requires it)."""
+    response = client.post(
+        "/api/tracker/categories",
+        json={"name": name, "description": "", "is_income": False},
+    )
+    assert response.status_code == 201, response.text
+
+
+def _create_income_source(client: TestClient, name: str) -> dict:
+    response = client.post(
+        "/api/incomes/sources", json={"name": name, "kind": "w2_employer"}
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _income_row(client: TestClient, moment: date, source_id: int | None) -> dict:
+    return _create_row(
+        client,
+        date=f"{moment.isoformat()}T12:00:00",
+        amount="1000.00",
+        category="Salary",
+        description="PAYROLL",
+        source_id=source_id,
+    )
+
+
+def _spend_row(client: TestClient, moment: date, category: str, amount: str) -> dict:
+    return _create_row(
+        client,
+        date=f"{moment.isoformat()}T12:00:00",
+        amount=amount,
+        category=category,
+        description="STORE",
+    )
+
+
+def test_source_monthly_requires_auth_and_groups_per_month(client: TestClient) -> None:
+    """§12.7zl: the per-source monthly series — auth-gated, one row per
+    bound source (plus "Unassigned"), every month on every row."""
+    assert client.get("/api/incomes/sources/monthly").status_code == 401
+
+    _login(client)
+    acme = _create_income_source(client, "ACME Corp")
+    # FIXED anchors (not ``date.today()`` at noon): the legacy ``days``
+    # window ends at ``datetime.now()``, so a today-noon row can fall past
+    # the window end near a month boundary — the same CI-flaky anchor the
+    # report tests avoid. Both anchors sit inside a 90-day window.
+    anchor = date.today() - timedelta(days=45)
+    recent = anchor
+    older = anchor - timedelta(days=35)
+
+    # ACME pays both anchors; the unbound row only lands in the older one.
+    _income_row(client, recent, acme["id"])
+    _income_row(client, older, acme["id"])
+    _income_row(client, older, None)
+
+    response = client.get("/api/incomes/sources/monthly?days=90")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert _month_key(older) in body["months"]
+    assert _month_key(recent) in body["months"]
+
+    rows = {row["source"]: row for row in body["sources"]}
+    assert set(rows) == {"ACME Corp", "Unassigned"}
+
+    acme_row = rows["ACME Corp"]
+    assert acme_row["total"] == "2000.00"
+    # EVERY month appears on every row (zeros included) — the chart shares
+    # one x-axis and a stopped payment reads as a drop to zero.
+    by_month = {point["month"]: point["amount"] for point in acme_row["months"]}
+    assert by_month[_month_key(older)] == "1000.00"
+    assert by_month[_month_key(recent)] == "1000.00"
+    for month in body["months"]:
+        assert month in by_month
+
+    unassigned_row = rows["Unassigned"]
+    assert unassigned_row["total"] == "1000.00"
+    unassigned_by_month = {
+        point["month"]: point["amount"] for point in unassigned_row["months"]
+    }
+    assert unassigned_by_month[_month_key(older)] == "1000.00"
+    assert unassigned_by_month[_month_key(recent)] == "0.00"
+
+
+def test_source_monthly_folds_the_tail_into_other_sources(
+    client: TestClient,
+) -> None:
+    """§12.7zl: only the top ``SOURCE_MONTHLY_TOP`` sources stay
+    individual; the rest fold into one "Other sources" row whose months
+    are the per-month sums of the folded rows."""
+    from api.services.sections import SOURCE_MONTHLY_TOP
+
+    _login(client)
+    anchor = date.today() - timedelta(days=45)
+    # SOURCE_MONTHLY_TOP + 2 sources, each with one row at the anchor.
+    for index in range(SOURCE_MONTHLY_TOP + 2):
+        source = _create_income_source(client, f"Source {index}")
+        _income_row(client, anchor, source["id"])
+
+    body = client.get("/api/incomes/sources/monthly?days=90").json()
+    names = [row["source"] for row in body["sources"]]
+    assert "Other sources" in names
+    assert len(names) == SOURCE_MONTHLY_TOP + 1
+    folded = next(row for row in body["sources"] if row["source"] == "Other sources")
+    # The two folded rows' per-month sums land in the folded row.
+    assert folded["total"] == "2000.00"
+    assert folded["months"][0]["amount"] == "2000.00"
+
+
+def test_source_monthly_empty_window_still_returns_a_shared_axis(
+    client: TestClient,
+) -> None:
+    """An empty window still returns the shared x-axis (the current
+    month) with no source rows — the chart never loses its axis."""
+    _login(client)
+    body = client.get("/api/incomes/sources/monthly?days=30").json()
+    assert body["sources"] == []
+    assert len(body["months"]) == 1
+    assert body["months"][0] == _month_key(date.today())
+
+
+def test_source_monthly_accepts_an_explicit_start_end_range(
+    client: TestClient,
+) -> None:
+    """§12.7zl window semantics: the PeriodPicker's explicit range wins
+    over ``days``; an inverted range is a 400."""
+    _login(client)
+    acme = _create_income_source(client, "ACME Corp")
+    anchor = date.today() - timedelta(days=45)
+    _income_row(client, anchor, acme["id"])
+
+    body = client.get(
+        f"/api/incomes/sources/monthly?start={anchor.isoformat()}&end={anchor.isoformat()}"
+    ).json()
+    rows = {row["source"]: row for row in body["sources"]}
+    assert rows["ACME Corp"]["total"] == "1000.00"
+
+    inverted = client.get(
+        "/api/incomes/sources/monthly?start=2026-03-01&end=2026-01-01"
+    )
+    assert inverted.status_code == 400
+
+
+def test_category_monthly_groups_spend_per_month(client: TestClient) -> None:
+    """§12.7zl: the stacked spend composition — negative non-transfer rows
+    grouped by category, one row per category, every month on every row."""
+    assert client.get("/api/overall/category-monthly").status_code == 401
+
+    _login(client)
+    anchor = date.today() - timedelta(days=45)
+    recent = anchor
+    older = anchor - timedelta(days=35)
+    _spend_row(client, recent, "Groceries", "-100.00")
+    _spend_row(client, older, "Groceries", "-50.00")
+    _spend_row(client, older, "Utilities", "-25.00")
+
+    body = client.get("/api/overall/category-monthly?days=90").json()
+    rows = {row["category"]: row for row in body["categories"]}
+    assert set(rows) == {"Groceries", "Utilities"}
+
+    groceries = rows["Groceries"]
+    assert groceries["total"] == "150.00"
+    by_month = {point["month"]: point["amount"] for point in groceries["months"]}
+    assert by_month[_month_key(older)] == "50.00"
+    assert by_month[_month_key(recent)] == "100.00"
+    for month in body["months"]:
+        assert month in by_month
+
+    utilities = rows["Utilities"]
+    assert utilities["total"] == "25.00"
+    utilities_by_month = {
+        point["month"]: point["amount"] for point in utilities["months"]
+    }
+    assert utilities_by_month[_month_key(recent)] == "0.00"
+
+
+def test_category_monthly_folds_the_tail_into_other(client: TestClient) -> None:
+    """§12.7zl: only the top ``CATEGORY_MONTHLY_TOP`` categories stay
+    individual; the rest fold into one "Other" row."""
+    from api.services.sections import CATEGORY_MONTHLY_TOP
+
+    _login(client)
+    anchor = date.today() - timedelta(days=45)
+    for index in range(CATEGORY_MONTHLY_TOP + 2):
+        _create_category(client, f"Category {index}")
+        _spend_row(client, anchor, f"Category {index}", "-10.00")
+
+    body = client.get("/api/overall/category-monthly?days=90").json()
+    names = [row["category"] for row in body["categories"]]
+    assert "Other" in names
+    assert len(names) == CATEGORY_MONTHLY_TOP + 1
+    folded = next(row for row in body["categories"] if row["category"] == "Other")
+    assert folded["total"] == "20.00"
+
+
+def test_category_monthly_empty_window_still_returns_a_shared_axis(
+    client: TestClient,
+) -> None:
+    _login(client)
+    body = client.get("/api/overall/category-monthly?days=30").json()
+    assert body["categories"] == []
+    assert len(body["months"]) == 1
+    assert body["months"][0] == _month_key(date.today())

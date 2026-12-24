@@ -30,6 +30,7 @@ from api.schemas import (
     CashPositionRow,
     TransferRow,
     TransferUpdate,
+    TransfersMonthlyResponse,
     TransfersResponse,
 )
 
@@ -793,4 +794,45 @@ def transfers_ledger(db: Session) -> TransfersResponse:
         transfers=rows,
         total_transfers=money(total, field="transfers.total"),
         transfer_count=len(rows),
+    )
+
+
+def transfers_monthly(db: Session) -> TransfersMonthlyResponse:
+    """§12.7zl: the monthly transfer totals — the internal-flow chart.
+
+    One point per calendar month from the first to the last transfer
+    (zeros included, so the x-axis is continuous). A pair counts once
+    (the Transfer row is one row — D2).
+    """
+    transfers = list(db.scalars(select(Transfer)).all())
+    if not transfers:
+        return TransfersMonthlyResponse(
+            months=[], total_transfers=money(ZERO, field="transfers.total")
+        )
+    monthly: Dict[str, Decimal] = {}
+    for transfer in transfers:
+        key = f"{transfer.transfer_date.year:04d}-{transfer.transfer_date.month:02d}"
+        monthly[key] = monthly.get(key, ZERO) + money(
+            parse_decimal(transfer.amount, field="transfers.amount"),
+            field="transfers.amount",
+        )
+    ordered = sorted(monthly)
+    # Fill every month between the first and the last (zeros included):
+    # the chart's x-axis stays continuous across a quiet month.
+    first_year, first_month = (int(part) for part in ordered[0].split("-"))
+    last_year, last_month = (int(part) for part in ordered[-1].split("-"))
+    points: List[Dict[str, Any]] = []
+    year, month = first_year, first_month
+    while (year, month) <= (last_year, last_month):
+        key = f"{year:04d}-{month:02d}"
+        points.append(
+            {"month": key, "amount": money(monthly.get(key, ZERO), field="transfers.amount")}
+        )
+        month += 1
+        if month > 12:
+            month = 1
+            year += 1
+    total = money(sum(monthly.values(), ZERO), field="transfers.total")
+    return TransfersMonthlyResponse(
+        months=points, total_transfers=total
     )

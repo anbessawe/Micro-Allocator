@@ -61,6 +61,21 @@ const REPORT: OverallReport = {
 function stubRangeAware(report: OverallReport) {
   vi.mocked(api.get).mockImplementation(((path: string) => {
     if (path.startsWith("/api/overall/report")) return Promise.resolve(report);
+    // §12.7zl: the stacked category-spend chart's fetch.
+    if (path.startsWith("/api/overall/category-monthly")) {
+      return Promise.resolve({
+        period_start: "2026-01-01T00:00:00",
+        period_end: "2026-01-31T23:59:59",
+        months: ["2026-01"],
+        categories: [
+          {
+            category: "Groceries",
+            months: [{ month: "2026-01", amount: "361.13" }],
+            total: "361.13",
+          },
+        ],
+      });
+    }
     // The alerts feed is the only other fetch the tab makes.
     if (path.startsWith("/api/alerts")) {
       return Promise.resolve({ as_of: "2026-12-23", alerts: [] });
@@ -98,6 +113,14 @@ describe("OverallReportTab", () => {
     // The headline carries the cash-inclusive number.
     expect(screen.getByText("$5,062.27")).toBeInTheDocument();
     expect(screen.getAllByText("$2,597.22").length).toBeGreaterThan(0);
+    // §12.7zl: the trend charts render — the income-vs-payments curves and
+    // the stacked category-spend composition.
+    expect(
+      screen.getByRole("img", { name: "Income versus payments by month" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("img", { name: "Spending by category over time" }),
+    ).toBeInTheDocument();
   });
 
   it("drops the duplicated income cards the waterfall already shows", async () => {

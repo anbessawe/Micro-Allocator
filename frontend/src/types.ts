@@ -761,6 +761,72 @@ export interface IncomeReport {
   bound_source_count: number;
 }
 
+/* ------------------------- §12.7zl monthly series ------------------------- */
+
+/**
+ * One source's income in one calendar month (§12.7zl). The backend emits
+ * EVERY month of the window on every row (zeros included) so the chart's
+ * x-axis is shared and a stopped payment reads as a drop to zero.
+ */
+export interface SourceMonthPoint {
+  month: string;
+  amount: string;
+}
+
+/** One income source's monthly series (``Unassigned`` = no bound source). */
+export interface SourceMonthlyRow {
+  source: string;
+  months: SourceMonthPoint[];
+  /** The source's total over the window (decimal string). */
+  total: string;
+}
+
+/** ``GET /api/incomes/sources/monthly`` — the per-source income curves. */
+export interface SourceMonthlyResponse {
+  period_start: string;
+  period_end: string;
+  /** The window's calendar months, ascending ("YYYY-MM"). */
+  months: string[];
+  sources: SourceMonthlyRow[];
+}
+
+/** One category's spend in one month (§12.7zl — the stacked chart). */
+export interface CategoryMonthPoint {
+  category: string;
+  amount: string;
+}
+
+/** One category's monthly spend series. */
+export interface CategoryMonthlyRow {
+  category: string;
+  months: CategoryMonthPoint[];
+  /** The category's total over the window (decimal string). */
+  total: string;
+}
+
+/** ``GET /api/overall/category-monthly`` — the stacked spend composition. */
+export interface CategoryMonthlyResponse {
+  period_start: string;
+  period_end: string;
+  /** The window's calendar months, ascending ("YYYY-MM"). */
+  months: string[];
+  categories: CategoryMonthlyRow[];
+}
+
+/** One month's internal transfer total (§12.7zl). */
+export interface TransferMonthPoint {
+  month: string;
+  amount: string;
+}
+
+/** ``GET /api/accounts/transfers/monthly`` — the internal-flow bars. */
+export interface TransfersMonthlyResponse {
+  /** One point per month from the first to the last transfer (zeros
+   *  included — the x-axis is continuous). */
+  months: TransferMonthPoint[];
+  total_transfers: string;
+}
+
 /* ------------------------------- Incomes S4 ------------------------------- */
 
 /** One gross-to-net allocation slice on a transaction (§5.1/R1). */

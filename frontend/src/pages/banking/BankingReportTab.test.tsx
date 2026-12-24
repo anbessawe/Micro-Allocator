@@ -94,6 +94,33 @@ function stubApiGet(overrides: Record<string, unknown> = {}) {
   const responses: Record<string, unknown> = {
     "/api/accounts": ACCOUNTS,
     "/api/accounts/reconciliation": RECONCILIATION,
+    // §12.7zl: the transfer-flow chart's fetch — two months of totals.
+    "/api/accounts/transfers/monthly": {
+      months: [
+        { month: "2026-11", amount: "250.00" },
+        { month: "2026-12", amount: "300.00" },
+      ],
+      total_transfers: "550.00",
+    },
+    // The transfers ledger needs a row for the transfers card (and its
+    // chart) to mount at all.
+    "/api/accounts/transfers": {
+      transfers: [
+        {
+          id: 7,
+          transfer_date: "2026-12-15T00:00:00",
+          amount: "300.00",
+          from_account_id: 1,
+          to_account_id: 1,
+          from_label: "BOA Checking",
+          to_label: "BOA Checking",
+          note: "Transfer to savings",
+          partially_bound: false,
+        },
+      ],
+      total_transfers: "300.00",
+      transfer_count: 1,
+    },
     ...overrides,
   };
   vi.mocked(api.get).mockImplementation(((path: string) =>
@@ -117,7 +144,11 @@ describe("BankingReportTab", () => {
     await waitFor(
       () => {
         expect(screen.getByText("Accounts by type")).toBeInTheDocument();
-        expect(screen.getByText("Transfers")).toBeInTheDocument();
+        // The transfers card title — the new "Transfer flow over time"
+        // heading also contains "Transfers", so scope to the card title.
+        expect(
+          screen.getByText("Transfers", { selector: "[data-slot=card-title]" }),
+        ).toBeInTheDocument();
         expect(screen.getByText("Reconciliation")).toBeInTheDocument();
         // The reconciliation summary renders the ok badge and the section
         // titles once the reconciliation fetch resolves.
@@ -134,6 +165,11 @@ describe("BankingReportTab", () => {
     // The transfers card fetched the ledger.
     expect(api.get).toHaveBeenCalledWith("/api/accounts/transfers");
     expect(api.get).toHaveBeenCalledWith("/api/accounts/reconciliation");
+    // §12.7zl: the transfer-flow chart renders the monthly totals.
+    expect(
+      screen.getByRole("img", { name: "Monthly transfer totals" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Transfer flow over time")).toBeInTheDocument();
   });
 
   it("flags the reconciliation summary when a transfer is flagged", async () => {

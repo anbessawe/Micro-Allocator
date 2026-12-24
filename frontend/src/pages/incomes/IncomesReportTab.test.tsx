@@ -64,6 +64,26 @@ const REPORT: IncomeReport = {
 function stubApiGet(report: IncomeReport) {
   vi.mocked(api.get).mockImplementation(((path: string) => {
     if (path.startsWith("/api/incomes/report")) return Promise.resolve(report);
+    // §12.7zl: the per-source monthly trend chart's fetch.
+    if (path.startsWith("/api/incomes/sources/monthly")) {
+      return Promise.resolve({
+        period_start: "2026-01-01T00:00:00",
+        period_end: "2026-01-31T00:00:00",
+        months: ["2026-01"],
+        sources: [
+          {
+            source: "House Rental",
+            months: [{ month: "2026-01", amount: "2000.00" }],
+            total: "2000.00",
+          },
+          {
+            source: "Unassigned",
+            months: [{ month: "2026-01", amount: "1444.49" }],
+            total: "1444.49",
+          },
+        ],
+      });
+    }
     if (path.startsWith("/api/incomes/waterfall")) {
       return Promise.resolve({
         period_start: "2026-01-01T00:00:00",
@@ -120,6 +140,14 @@ describe("IncomesReportTab", () => {
     // The stat trio carries the source-coverage picture instead.
     expect(screen.getByText("Bound sources")).toBeInTheDocument();
     expect(screen.getByText("Unassigned income")).toBeInTheDocument();
+    // §12.7zl: the per-source trend chart renders the source curves.
+    expect(
+      screen.getByRole("img", { name: "Income per source by month" }),
+    ).toBeInTheDocument();
+    // The source name appears in the waterfall grid AND the chart legend.
+    expect(
+      screen.getAllByText("House Rental").length,
+    ).toBeGreaterThan(0);
   });
 
   it("hides the callout when every row has a source", async () => {
@@ -145,7 +173,14 @@ describe("IncomesReportTab", () => {
     vi.mocked(api.get).mockImplementation(((path: string) =>
       path.startsWith("/api/incomes/report")
         ? Promise.reject(new Error("Income blew up"))
-        : path.startsWith("/api/incomes/waterfall")
+        : path.startsWith("/api/incomes/sources/monthly")
+          ? Promise.resolve({
+              period_start: "2026-01-01T00:00:00",
+              period_end: "2026-01-31T00:00:00",
+              months: ["2026-01"],
+              sources: [],
+            })
+          : path.startsWith("/api/incomes/waterfall")
           ? Promise.resolve({
               period_start: "2026-01-01T00:00:00",
               period_end: "2026-01-31T00:00:00",

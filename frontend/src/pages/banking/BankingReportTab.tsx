@@ -24,6 +24,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { DebtSummaryCard } from "@/components/banking/DebtSummaryCard";
 import { CashPositionCard } from "@/components/banking/CashPositionCard";
+import { StackedBarChart } from "@/components/charts/StackedBarChart";
 import { api } from "@/lib/api";
 import {
   accountDisplayName,
@@ -44,6 +45,7 @@ import type {
   ReconciliationResponse,
   TransferRow,
   TransferReconciliationRow,
+  TransfersMonthlyResponse,
   TransfersResponse,
 } from "@/types";
 
@@ -383,6 +385,11 @@ function TransfersCard() {
     () => api.get<TransfersResponse>("/api/accounts/transfers"),
     [],
   );
+  /** §12.7zl: the monthly transfer totals — the internal-flow chart. */
+  const transfersMonthly = useAsyncData<TransfersMonthlyResponse>(
+    () => api.get<TransfersMonthlyResponse>("/api/accounts/transfers/monthly"),
+    [],
+  );
   const data = transfers.data;
   const accounts = useAsyncData<AccountsResponse>(
     () => api.get<AccountsResponse>("/api/accounts"),
@@ -420,6 +427,7 @@ function TransfersCard() {
                 value={formatMoney(data.total_transfers)}
               />
             </div>
+            <TransfersMonthlyChart state={transfersMonthly} />
             {data.transfers.length > 0 ? (
               <DataGrid<TransferRow>
                 rowData={data.transfers}
@@ -467,6 +475,44 @@ function TransfersCard() {
         )}
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * §12.7zl: the internal-flow chart — monthly transfer totals as bars.
+ * Full history (every month from the first to the last transfer, zeros
+ * included), so the x-axis is continuous and a quiet month reads as zero.
+ */
+function TransfersMonthlyChart({
+  state,
+}: {
+  state: ReturnType<typeof useAsyncData<TransfersMonthlyResponse>>;
+}) {
+  if (state.loading && state.data === null) {
+    return <LoadingState label="Loading the transfer trend…" />;
+  }
+  if (state.error !== null && state.data === null) {
+    return (
+      <ErrorState message={state.error} onRetry={state.reload} />
+    );
+  }
+  const data = state.data;
+  if (data === null || data.months.length === 0) return null;
+  return (
+    <div className="space-y-2">
+      <h3 className="text-sm font-semibold">Transfer flow over time</h3>
+      <StackedBarChart
+        months={data.months.map((point) => point.month)}
+        series={[
+          {
+            key: "transfers",
+            label: "Transfers moved",
+            values: data.months.map((point) => point.amount),
+          },
+        ]}
+        ariaLabel="Monthly transfer totals"
+      />
+    </div>
   );
 }
 

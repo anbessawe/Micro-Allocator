@@ -24,6 +24,7 @@ from api.schemas import (
     CalibrationSummary,
     CaptureSnapshotsResponse,
     CategoryBaselineResponse,
+    CategoryMonthlyResponse,
     CashFlowCalendarEntry,
     CashFlowCalendarResponse,
     ConfidenceBandsRequest,
@@ -59,6 +60,7 @@ from api.schemas import (
     InvestAdviceResponse,
     InvestTransferRequest,
     InvestTransferResponse,
+    SourceMonthlyResponse,
     TaxSafeHarborResponse,
     TaxWashCalendarResponse,
     WatchlistSuggestionApplyResponse,
@@ -157,6 +159,30 @@ def overall_report(
     except ValueError as exc:
         raise bad_request(exc) from exc
     return OverallReportResponse.model_validate(data)
+
+
+@router.get("/overall/category-monthly", response_model=CategoryMonthlyResponse)
+def overall_category_monthly(
+    days: int = Query(default=90, ge=1, le=3650),
+    start: Optional[date] = Query(default=None),
+    end: Optional[date] = Query(default=None),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> CategoryMonthlyResponse:
+    """§12.7zl: the per-category monthly spend series — the stacked
+    composition chart's data (top 6 categories, the rest fold into "Other").
+
+    Same window semantics as the reports: an explicit ``start``/``end``
+    range wins over the trailing ``days`` count.
+    """
+    try:
+        window_start, window_end = _period_range(start, end, days)
+        data = sections_service.category_monthly(
+            db, days, start=window_start, end=window_end
+        )
+    except ValueError as exc:
+        raise bad_request(exc) from exc
+    return CategoryMonthlyResponse.model_validate(data)
 
 
 @router.get(
@@ -742,6 +768,31 @@ def incomes_report(
     except ValueError as exc:
         raise bad_request(exc) from exc
     return IncomeReportResponse.model_validate(data)
+
+
+@router.get("/incomes/sources/monthly", response_model=SourceMonthlyResponse)
+def incomes_source_monthly(
+    days: int = Query(default=90, ge=1, le=3650),
+    start: Optional[date] = Query(default=None),
+    end: Optional[date] = Query(default=None),
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> SourceMonthlyResponse:
+    """§12.7zl: the per-source monthly income series — the "did a payment
+    stop or dip" graph's data.
+
+    One curve per income source (plus the ``Unassigned`` bucket) over the
+    window's calendar months; every month appears on every row so the chart
+    shares one x-axis. Same window semantics as ``/incomes/report``.
+    """
+    try:
+        window_start, window_end = _period_range(start, end, days)
+        data = sections_service.income_source_monthly(
+            db, days, start=window_start, end=window_end
+        )
+    except ValueError as exc:
+        raise bad_request(exc) from exc
+    return SourceMonthlyResponse.model_validate(data)
 
 
 @router.get("/incomes/category-baselines", response_model=CategoryBaselineResponse)

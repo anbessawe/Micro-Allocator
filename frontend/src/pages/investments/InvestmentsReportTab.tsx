@@ -12,6 +12,7 @@ import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
 import { PerformanceChart } from "@/components/charts/PerformanceChart";
+import { MultiLineChart } from "@/components/charts/MultiLineChart";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { StatCard } from "@/components/common/StatCard";
 import { DataGrid } from "@/components/grid/DataGrid";
@@ -411,6 +412,39 @@ export function InvestmentsReportTab() {
           hint={`Blind VOO ${formatMoney(scorecard.blind_voo)}`}
         />
       </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Net worth history</CardTitle>
+          <CardDescription>
+            The after-tax net worth curve over time — how the money has
+            grown month by month (the scorecard's actual-net series).
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {scorecard.monthly.length > 0 ? (
+            <MultiLineChart
+              series={[
+                {
+                  key: "net_worth",
+                  label: "Actual after-tax net",
+                  values: scorecard.monthly.map(
+                    (point) => point.actual_after_tax_net,
+                  ),
+                },
+              ]}
+              horizonMonths={scorecard.monthly.length}
+              xLabels={scorecard.monthly.map((point) => point.month.slice(2))}
+              ariaLabel="Net worth history"
+            />
+          ) : (
+            <EmptyState
+              title="No net-worth history yet"
+              description="Record a deposit or ledger activity to start building the curve."
+            />
+          )}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

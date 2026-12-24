@@ -14,6 +14,8 @@ import { PeriodPicker, rangeQuery, thisMonthRange, type PeriodRange } from "@/co
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { AlertsFeedCard } from "@/components/alerts/AlertsFeedCard";
+import { MultiLineChart } from "@/components/charts/MultiLineChart";
+import { StackedBarChart } from "@/components/charts/StackedBarChart";
 import { DataGrid } from "@/components/grid/DataGrid";
 import {
   moneyFormatter,
@@ -32,7 +34,11 @@ import { api } from "@/lib/api";
 import { formatMoney, formatPercent, isNegativeMoneyString } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
-import type { MonthlyCashFlowPoint, OverallReport } from "@/types";
+import type {
+  CategoryMonthlyResponse,
+  MonthlyCashFlowPoint,
+  OverallReport,
+} from "@/types";
 
 const cashFlowColumns: ColDef<MonthlyCashFlowPoint>[] = [
   { field: "month", headerName: "Month", maxWidth: 130 },
@@ -45,6 +51,14 @@ export function OverallReportTab() {
   const [period, setPeriod] = useState<PeriodRange>(thisMonthRange);
   const report = useAsyncData(
     () => api.get<OverallReport>(`/api/overall/report${rangeQuery(period)}`),
+    [period],
+  );
+  /** §12.7zl: the per-category monthly spend series (the stacked chart). */
+  const categoryMonthly = useAsyncData<CategoryMonthlyResponse>(
+    () =>
+      api.get<CategoryMonthlyResponse>(
+        `/api/overall/category-monthly${rangeQuery(period)}`,
+      ),
     [period],
   );
   const data = report.data;
@@ -159,6 +173,10 @@ export function OverallReportTab() {
           emptyMessage="No payments recorded in this period."
         />
       </div>
+
+      <CashFlowCurveCard report={report} />
+
+      <CategorySpendChartCard state={categoryMonthly} />
 
       <Card>
         <CardHeader className="flex-row flex-wrap items-start justify-between gap-3">
@@ -277,4 +295,137 @@ function ActionList({ data }: { data: OverallReport }) {
 /** True when a decimal money string is exactly zero ("0", "0.00", "-0.0"). */
 function isZeroMoney(value: string): boolean {
   return /^[+-]?0+(?:\.0+)?$/.test(value.trim());
+}
+
+/**
+ * §12.7zl: the income-vs-payments curves — the trend view of the report's
+ * own ``monthly_cash_flow`` data (no new endpoint): where the money comes
+ * from vs where it goes, month by month, plus the net cash-flow line.
+ */
+function CashFlowCurveCard({
+  report,
+}: {
+  report: ReturnType<typeof useAsyncData<OverallReport>>;
+}) {
+  const data = report.data;
+  if (data === null || data.monthly_cash_flow.length === 0) {
+    return null;
+  }
+  const months = data.monthly_cash_flow.map((point) => point.month);
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Income vs payments over time</CardTitle>
+        <CardDescription>
+          Recorded income and payments by month with the net cash-flow line —
+          the trend behind the monthly table.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <MultiLineChart
+          series={[
+            {
+              key: "income",
+              label: "Income",
+              values: data.monthly_cash_flow.map((point) => point.income),
+            },
+            {
+              key: "payments",
+              label: "Payments",
+              values: data.monthly_cash_flow.map((point) => point.payments),
+            },
+            {
+              key: "net",
+              label: "Net cash flow",
+              values: data.monthly_cash_flow.map((point) => point.net),
+              note: "income − payments",
+            },
+          ]}
+          horizonMonths={months.length}
+          xLabels={months.map((month) => month.slice(2))}
+          ariaLabel="Income versus payments by month"
+        />
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * §12.7zl: the stacked spending composition — per-category monthly spend
+ * as stacked bars. The backend keeps the top 6 categories individual and
+ * folds the tail into "Other"; every month appears (zeros included) so the
+ * x-axis is continuous.
+ */
+function CategorySpendChartCard({
+  state,
+}: {
+  state: ReturnType<typeof useAsyncData<CategoryMonthlyResponse>>;
+}) {
+  if (state.loading && state.data === null) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Spending composition over time</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <LoadingState label="Loading the spending composition…" />
+        </CardContent>
+      </Card>
+    );
+  }
+  if (state.error !== null && state.data === null) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Spending composition over time</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <ErrorState message={state.error} onRetry={state.reload} />
+        </CardContent>
+      </Card>
+    );
+  }
+  const data = state.data;
+  if (data === null || data.categories.length === 0) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Spending composition over time</CardTitle>
+          <CardDescription>
+            Where the money goes each month — one stacked bar per month,
+            split by category.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <EmptyState
+            title="No spending in this period"
+            description="Record payments (or import statements) to build the composition."
+          />
+        </CardContent>
+      </Card>
+    );
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Spending composition over time</CardTitle>
+        <CardDescription>
+          One stacked bar per month, split by spending category — the
+          composition of where the money goes. The top 6 categories stay
+          individual; the rest fold into "Other".
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <StackedBarChart
+          months={data.months}
+          series={data.categories.map((row) => ({
+            key: row.category,
+            label: row.category,
+            values: row.months.map((point) => point.amount),
+          }))}
+          ariaLabel="Spending by category over time"
+        />
+      </CardContent>
+    </Card>
+  );
 }

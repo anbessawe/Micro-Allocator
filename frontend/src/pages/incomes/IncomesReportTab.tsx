@@ -11,6 +11,7 @@ import {
 import { PeriodPicker, rangeQuery, thisMonthRange, type PeriodRange } from "@/components/common/PeriodPicker";
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
+import { MultiLineChart } from "@/components/charts/MultiLineChart";
 import { IncomeWaterfallCard } from "@/components/incomes/IncomeWaterfallCard";
 import { DataGrid } from "@/components/grid/DataGrid";
 import {
@@ -33,7 +34,13 @@ import { api } from "@/lib/api";
 import { formatDate, formatMoney, safeErrorMessage } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
-import type { Category, IncomeMonthPoint, IncomeReport, Transaction } from "@/types";
+import type {
+  Category,
+  IncomeMonthPoint,
+  IncomeReport,
+  SourceMonthlyResponse,
+  Transaction,
+} from "@/types";
 
 const monthColumns: ColDef<IncomeMonthPoint>[] = [
   { field: "month", headerName: "Month", maxWidth: 140 },
@@ -44,6 +51,14 @@ export function IncomesReportTab() {
   const [period, setPeriod] = useState<PeriodRange>(thisMonthRange);
   const report = useAsyncData(
     () => api.get<IncomeReport>(`/api/incomes/report${rangeQuery(period)}`),
+    [period],
+  );
+  /** §12.7zl: the per-source monthly income series (the trend graph). */
+  const sourceMonthly = useAsyncData<SourceMonthlyResponse>(
+    () =>
+      api.get<SourceMonthlyResponse>(
+        `/api/incomes/sources/monthly${rangeQuery(period)}`,
+      ),
     [period],
   );
 
@@ -159,6 +174,8 @@ export function IncomesReportTab() {
         <>
           <IncomeWaterfallCard period={period} />
 
+          <SourceTrendCard state={sourceMonthly} />
+
           {Number(data.unassigned_income) > 0 && (
             <UnassignedIncomeCallout data={data} />
           )}
@@ -263,6 +280,87 @@ export function IncomesReportTab() {
         </>
       )}
     </div>
+  );
+}
+
+/**
+ * §12.7zl: the per-source monthly income curves — "did a payment stop or
+ * dip" made visible. One curve per income source over the selected
+ * period; the backend fills every month on every row (zeros included), so
+ * a stopped payment reads as a drop to zero on the shared x-axis.
+ */
+function SourceTrendCard({
+  state,
+}: {
+  state: ReturnType<typeof useAsyncData<SourceMonthlyResponse>>;
+}) {
+  if (state.loading && state.data === null) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Income per source over time</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <LoadingState label="Loading the source trend…" />
+        </CardContent>
+      </Card>
+    );
+  }
+  if (state.error !== null && state.data === null) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Income per source over time</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <ErrorState message={state.error} onRetry={state.reload} />
+        </CardContent>
+      </Card>
+    );
+  }
+  const data = state.data;
+  if (data === null || data.sources.length === 0) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Income per source over time</CardTitle>
+          <CardDescription>
+            One curve per income source across the selected period — a
+            payment that stops or dips reads as a drop to zero.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <EmptyState
+            title="No source income yet"
+            description="Record income transactions (or bind a source in Incomes → Income sources) to build the trend."
+          />
+        </CardContent>
+      </Card>
+    );
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Income per source over time</CardTitle>
+        <CardDescription>
+          One curve per income source across the selected period — a payment
+          that stops or dips reads as a drop to zero. Sources beyond the top
+          8 fold into "Other sources".
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <MultiLineChart
+          series={data.sources.map((row) => ({
+            key: row.source,
+            label: row.source,
+            values: row.months.map((point) => point.amount),
+          }))}
+          horizonMonths={data.months.length}
+          xLabels={data.months.map((month) => month.slice(2))}
+          ariaLabel="Income per source by month"
+        />
+      </CardContent>
+    </Card>
   );
 }
 

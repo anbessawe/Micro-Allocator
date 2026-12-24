@@ -12,6 +12,7 @@ import {
 import { PeriodPicker, rangeQuery, thisMonthRange, type PeriodRange } from "@/components/common/PeriodPicker";
 import { StatCard } from "@/components/common/StatCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
+import { StackedBarChart } from "@/components/charts/StackedBarChart";
 import { DataGrid } from "@/components/grid/DataGrid";
 import {
   DeleteActionCell,
@@ -542,6 +543,7 @@ function BudgetStatusCard({
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
+        <BudgetBars rows={data.rows} />
         <DataGrid<BudgetStatusRow>
           rowData={data.rows}
           columnDefs={budgetColumns}
@@ -568,5 +570,39 @@ function BudgetStatusCard({
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * §12.7zl: the budget-vs-actual bars — one bar per category, the target
+ * and the trailing-month actual side by side. A single stacked bar per
+ * category (the two bars read as one comparison unit); the over-budget
+ * signal stays in the grid's Status column.
+ */
+function BudgetBars({ rows }: { rows: BudgetStatusRow[] }) {
+  if (rows.length === 0) return null;
+  return (
+    <div className="space-y-1">
+      <StackedBarChart
+        months={rows.map((row) => row.category)}
+        series={[
+          {
+            key: "target",
+            label: "Target",
+            values: rows.map((row) => row.target),
+          },
+          {
+            key: "actual",
+            label: "Actual (avg/mo)",
+            values: rows.map((row) => row.actual),
+          },
+        ]}
+        ariaLabel="Budget target versus actual spend per category"
+      />
+      <p className="text-xs text-muted-foreground">
+        Target vs the trailing-month average spend per category — a bar
+        taller than its neighbour is over budget.
+      </p>
+    </div>
   );
 }

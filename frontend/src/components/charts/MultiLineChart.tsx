@@ -27,6 +27,13 @@ interface MultiLineChartProps {
   horizonMonths: number;
   /** Aria label for the chart. */
   ariaLabel: string;
+  /**
+   * Optional x-axis tick labels (one per data point, e.g. "YYYY-MM" keys
+   * sliced for display). When provided the chart renders these instead of
+   * the numeric month index — the §12.7zl monthly series want the real
+   * months. Ticks are capped at ~7 regardless of length.
+   */
+  xLabels?: string[];
 }
 
 /** Default colors by key; unknown keys fall back to slate. */
@@ -64,6 +71,23 @@ function monthLabel(index: number, total: number): string {
 }
 
 /**
+ * The tick label for one point when the caller supplies ``xLabels``: the
+ * same ~7-tick cap as the numeric path (the first and last point always
+ * render so the axis never loses its endpoints).
+ */
+function suppliedLabel(
+  index: number,
+  total: number,
+  labels: string[] | undefined,
+): string {
+  if (labels === undefined) return monthLabel(index, total);
+  if (total <= 1) return labels[0] ?? "";
+  const step = Math.max(1, Math.ceil((total - 1) / 7));
+  if (index % step !== 0 && index !== total - 1) return "";
+  return labels[index] ?? "";
+}
+
+/**
  * Generic multi-line SVG projection chart: one curve per series sharing a
  * single value axis. Decimal strings convert to numbers for geometry only.
  */
@@ -71,6 +95,7 @@ export function MultiLineChart({
   series,
   horizonMonths,
   ariaLabel,
+  xLabels,
 }: MultiLineChartProps) {
   const visible = series
     .map((item, index) => ({
@@ -135,7 +160,7 @@ export function MultiLineChart({
         ))}
 
         {Array.from({ length: maxPoints }, (_, index) => {
-          const label = monthLabel(index, maxPoints);
+          const label = suppliedLabel(index, maxPoints, xLabels);
           if (!label) return null;
           return (
             <text
