@@ -9,6 +9,7 @@ import {
 import { api } from "@/lib/api";
 import type {
   AllocationVocabularyResponse,
+  IncomeSourceSuggestionsResponse,
   IncomeSourcesResponse,
 } from "@/types";
 
@@ -49,9 +50,33 @@ const VOCABULARY: AllocationVocabularyResponse = {
   allocations: ["401k", "Healthcare", "Taxes"],
 };
 
+const SUGGESTIONS: IncomeSourceSuggestionsResponse = {
+  suggestions: [
+    {
+      name: "Assurecare",
+      kind: "w2_employer",
+      row_count: 21,
+      amount: "73899.68",
+      examples: ["Deposit - ACH Paid From 81581 Assurecare Payroll 01Afd1"],
+      bind_needles: ["ASSURECARE"],
+      existing_source_id: null,
+    },
+    {
+      name: "Dividend",
+      kind: "investments",
+      row_count: 10,
+      amount: "451.00",
+      examples: ["Dividend"],
+      bind_needles: ["DIVIDEND"],
+      existing_source_id: 7,
+    },
+  ],
+};
+
 function stubApiGet(overrides: Record<string, unknown> = {}) {
   const responses: Record<string, unknown> = {
     "/api/incomes/sources": SOURCES,
+    "/api/incomes/sources/suggestions": SUGGESTIONS,
     "/api/incomes/allocations": VOCABULARY,
     ...overrides,
   };
@@ -119,6 +144,123 @@ describe("IncomeSourcesCard", () => {
 
     await waitFor(() => {
       expect(screen.getByText("Sources blew up")).toBeInTheDocument();
+    });
+  });
+
+  it("renders the unassigned-income source proposals (§12.7zk)", async () => {
+    stubApiGet();
+    render(<IncomeSourcesCard />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Suggested sources for unassigned income"),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Assurecare")).toBeInTheDocument();
+      expect(screen.getByText("Dividend")).toBeInTheDocument();
+      // The row/amount context + the kind badge.
+      expect(screen.getByText(/21 rows · \$73,899\.68/)).toBeInTheDocument();
+      expect(screen.getByText(/10 rows · \$451\.00/)).toBeInTheDocument();
+      expect(screen.getAllByText("Investments").length).toBeGreaterThanOrEqual(2);
+      // The family that matches an existing source is flagged.
+      expect(screen.getByText(/source exists/)).toBeInTheDocument();
+    });
+    expect(api.get).toHaveBeenCalledWith("/api/incomes/sources/suggestions");
+  });
+
+  it("accepts a proposal: creates the source then binds the family's rows", async () => {
+    stubApiGet();
+    render(<IncomeSourcesCard />);
+    await waitFor(() => {
+      expect(screen.getByText("Assurecare")).toBeInTheDocument();
+    });
+
+    vi.mocked(api.post).mockResolvedValue({ id: 9, name: "Assurecare" } as never);
+    vi.mocked(api.put).mockResolvedValue({
+      bound: 21,
+      message: "21 transactions bound to the source",
+    } as never);
+    // The first accept button is Assurecare's (largest family first).
+    fireEvent.click(
+      screen.getAllByRole("button", { name: /accept & bind/i })[0],
+    );
+
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith("/api/incomes/sources", {
+        name: "Assurecare",
+        kind: "w2_employer",
+        notes: "",
+      });
+      expect(api.put).toHaveBeenCalledWith("/api/incomes/sources/9/bind", {
+        description_contains: "ASSURECARE",
+      });
+    });
+    // Both lists reload so the accepted family disappears.
+    await waitFor(() => {
+      expect(api.get).toHaveBeenCalledWith("/api/incomes/sources/suggestions");
+    });
+  });
+
+  it("accepts a proposal whose source already exists — binds, no create", async () => {
+    stubApiGet();
+    render(<IncomeSourcesCard />);
+    await waitFor(() => {
+      expect(screen.getByText("Dividend")).toBeInTheDocument();
+    });
+
+    vi.mocked(api.put).mockResolvedValue({
+      bound: 10,
+      message: "10 transactions bound to the source",
+    } as never);
+    // Click the Dividend accept button (the second one).
+    const acceptButtons = screen.getAllByRole("button", { name: /accept & bind/i });
+    fireEvent.click(acceptButtons[1]);
+
+    await waitFor(() => {
+      // No create — the family already carries existing_source_id 7.
+      expect(api.post).not.toHaveBeenCalled();
+      expect(api.put).toHaveBeenCalledWith("/api/incomes/sources/7/bind", {
+        description_contains: "DIVIDEND",
+      });
+    });
+  });
+
+  it("recovers from a duplicate-name 409 on accept", async () => {
+    stubApiGet();
+    render(<IncomeSourcesCard />);
+    await waitFor(() => {
+      expect(screen.getByText("Assurecare")).toBeInTheDocument();
+    });
+
+    // The create 409s (a same-named source appeared in the meantime),
+    // then the re-fetch finds it and the bind proceeds.
+    vi.mocked(api.post).mockRejectedValue(new Error("already exists") as never);
+    const withAssurecare: IncomeSourcesResponse = {
+      sources: [
+        ...SOURCES.sources,
+        {
+          id: 12,
+          name: "assurecare",
+          kind: "w2_employer",
+          notes: "",
+          created_at: "2026-01-01T00:00:00",
+          updated_at: "2026-01-01T00:00:00",
+        },
+      ],
+    };
+    stubApiGet({ "/api/incomes/sources": withAssurecare });
+    vi.mocked(api.put).mockResolvedValue({
+      bound: 21,
+      message: "21 transactions bound to the source",
+    } as never);
+    // The first accept button is Assurecare's (largest family first).
+    fireEvent.click(
+      screen.getAllByRole("button", { name: /accept & bind/i })[0],
+    );
+
+    await waitFor(() => {
+      expect(api.put).toHaveBeenCalledWith("/api/incomes/sources/12/bind", {
+        description_contains: "ASSURECARE",
+      });
     });
   });
 });

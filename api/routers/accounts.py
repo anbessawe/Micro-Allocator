@@ -102,6 +102,22 @@ def list_transfers(
     return accounts_service.transfers_ledger(db)
 
 
+@router.delete("/transfers/orphans")
+def purge_orphan_transfers_route(
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> dict:
+    """Delete every legless Transfer row (§12.7zk ghost sweep).
+
+    A Transfer whose legs are all gone (the pair died with a revert, or a
+    partial cross-batch revert) is an orphan: no account sides, no legs to
+    pair — the Banking-settings backfill can never complete it. The
+    ledger-hygiene sweep that pairs with the reset script.
+    """
+    purged = accounts_service.purge_orphan_transfers(db)
+    return {"purged": purged}
+
+
 @router.put("/transfers/{transfer_id}", response_model=TransferRow)
 def update_transfer(
     transfer_id: int,

@@ -21,6 +21,7 @@ Decimal TEXT everywhere.
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -207,6 +208,170 @@ def bind_transactions_to_source(
         bound += 1
     db.commit()
     return bound
+
+
+# ---------------------------------------------------------------------------
+# §12.7zk: the unassigned-income source proposals
+# ---------------------------------------------------------------------------
+
+
+#: Up to this many example descriptions per proposal (the UI shows them
+#: as context; the bind needle is the family label, not the examples).
+_MAX_SOURCE_EXAMPLES = 5
+
+#: Up to this many proposals the surface returns (largest families first).
+_MAX_SOURCE_PROPOSALS = 12
+
+#: The NFCU statement boilerplate that prefixes every payroll deposit
+#: ("Deposit - ACH Paid From <employer> …" / "Deposit - <employer> …").
+#: Stripped from the family label so the proposal names the source,
+#: not the bank's phrasing.
+_BOILERPLATE_PREFIX_RE = re.compile(
+    r"^(?:DEPOSIT\s+)?(?:-?\s*)?(?:ACH\s+PAID\s+FROM\s+)?"
+)
+
+#: Trailing role tokens that describe the deposit's kind, not its source
+#: ("… Payroll", "… Salary") — stripped so the label stays the source.
+_ROLE_TOKENS = frozenset({"PAYROLL", "SALARY"})
+
+
+def _is_code_token(token: str) -> bool:
+    """A trailing merchant code, not a source name ("REFD", "MBBK").
+
+    NFCU prints concatenated merchant codes at the row's end; a token
+    with NO vowels of 4+ characters is a code (real names carry vowels —
+    "DIVIDEND", "MOBILE", "MOM", "DB", "TAX" all survive).
+    """
+    return len(token) >= 4 and not any(
+        character in "AEIOU" for character in token
+    )
+
+
+def _source_family_label(description: str) -> str:
+    """The normalized family label of one description (§12.7zk).
+
+    Deterministic normalization, largest-family-first grouping input:
+
+    1. Whitespace collapse + uppercase (case-insensitive grouping).
+    2. Drop every token CONTAINING A DIGIT — the bank's fixed 5-char ACH
+       suffix ("01Afd1"), the check/statement reference ("0001301315")
+       and the merchant code ("81581") are noise, not source identity.
+    3. Strip the statement boilerplate prefix ("Deposit - ACH Paid
+       From", "Deposit -").
+    4. Strip trailing role tokens ("Payroll"/"Salary") and trailing
+       vowel-less merchant codes ("GASTTAXRFD", "REFD").
+
+    The result is the proposed source name (title-cased) AND the bind
+    needle — the same substring ``PUT /sources/{id}/bind`` matches on,
+    so the family's rows and the proposal always agree.
+    """
+    collapsed = " ".join(description.strip().split()).upper()
+    if not collapsed:
+        return ""
+    tokens = [
+        token
+        for token in collapsed.split()
+        if not any(character.isdigit() for character in token)
+    ]
+    label = _BOILERPLATE_PREFIX_RE.sub("", " ".join(tokens)).strip()
+    # Strip trailing role tokens and merchant-code tails until stable.
+    while True:
+        parts = label.rsplit(" ", 1)
+        if len(parts) != 2:
+            break
+        last = parts[1]
+        if last not in _ROLE_TOKENS and not _is_code_token(last):
+            break
+        candidate = parts[0].strip()
+        if not candidate:
+            break
+        label = candidate
+    return label.strip()
+
+
+def _source_kind_for(label: str, category: str) -> str:
+    """The proposed kind for one family (§12.7zk heuristic).
+
+    Payroll/salary/employer rows are W-2 employers; dividend/interest
+    rows are investments; everything else is ``other_income``. The UI
+    shows the kind next to the name and the user can change it before
+    accepting — the proposal is a starting point, not a verdict.
+    """
+    haystack = f"{label} {category}".lower()
+    if "dividend" in haystack or "interest" in haystack:
+        return "investments"
+    if "payroll" in haystack or "salary" in haystack or "wage" in haystack:
+        return "w2_employer"
+    return "other_income"
+
+
+def propose_income_source_suggestions(db: Session) -> List[Dict[str, Any]]:
+    """Propose source name + kind + bind needles for the unassigned rows.
+
+    Deterministic family grouping over the UNBOUND positive non-transfer
+    income rows: descriptions are normalized (:func:`_source_family_label`)
+    and grouped, largest family first. A family whose normalized label
+    matches an existing source name (case-insensitive) carries that
+    source's ``existing_source_id`` — the UI can offer a plain bind
+    instead of a create. This is the "detect the income source" half of
+    the report: no LLM, no floats, and the accept path is the existing
+    create + bind endpoints (one POST + one PUT per proposal).
+    """
+    transfers = _transfer_names(db)
+    rows = [
+        transaction
+        for transaction in db.scalars(
+            select(Transaction).where(Transaction.source_id.is_(None))
+        ).all()
+        if transaction.category not in transfers
+        and parse_decimal(transaction.amount) > ZERO
+    ]
+    if not rows:
+        return []
+
+    existing_names = {
+        source.name.strip().upper(): source.id for source in list_sources(db)
+    }
+
+    families: Dict[str, Dict[str, Any]] = {}
+    for transaction in rows:
+        label = _source_family_label(transaction.description or "")
+        if not label:
+            continue
+        family = families.setdefault(
+            label,
+            {
+                "row_count": 0,
+                "amount": ZERO,
+                "examples": [],
+                "category": transaction.category,
+                "existing_source_id": existing_names.get(label),
+            },
+        )
+        family["row_count"] += 1
+        family["amount"] += parse_decimal(transaction.amount)
+        if len(family["examples"]) < _MAX_SOURCE_EXAMPLES:
+            family["examples"].append(transaction.description)
+
+    proposals: List[Dict[str, Any]] = []
+    for label, family in families.items():
+        # A family already covered by an existing source keeps its id but
+        # only surfaces when it still has rows (the bind can still run).
+        proposals.append(
+            {
+                "name": label.title(),
+                "kind": _source_kind_for(label, family["category"]),
+                "row_count": family["row_count"],
+                "amount": str(
+                    money(family["amount"], field="transactions.amount")
+                ),
+                "examples": family["examples"],
+                "bind_needles": [label],
+                "existing_source_id": family["existing_source_id"],
+            }
+        )
+    proposals.sort(key=lambda item: (-item["row_count"], item["name"]))
+    return proposals[:_MAX_SOURCE_PROPOSALS]
 
 
 def _transfer_names(db: Session) -> frozenset:

@@ -799,6 +799,39 @@ export interface IncomeSourceBindResponse {
   message: string;
 }
 
+/** One proposed (family → source) pairing for the unassigned income rows (§12.7zk). */
+export interface IncomeSourceSuggestion {
+  /** Suggested source name (title-case of the family label). */
+  name: string;
+  /** The proposed kind for the family (payroll → w2_employer, a dividend family → investments, the rest → other_income). */
+  kind:
+    | "w2_employer"
+    | "self_employed"
+    | "gig"
+    | "investments"
+    | "retirement"
+    | "rental"
+    | "benefits"
+    | "personal"
+    | "other_income"
+    | "other";
+  /** Unassigned rows this family claims. */
+  row_count: number;
+  /** Total amount of the family's rows (decimal string, cents). */
+  amount: string;
+  /** Example descriptions (up to 5, shown as context). */
+  examples: string[];
+  /** Description substrings a bind call uses to match this family's rows. */
+  bind_needles: string[];
+  /** The existing source id when a same-named source already exists. */
+  existing_source_id: number | null;
+}
+
+/** GET /api/incomes/sources/suggestions response. */
+export interface IncomeSourceSuggestionsResponse {
+  suggestions: IncomeSourceSuggestion[];
+}
+
 /** The editable allocation vocabulary (KVState-backed, D12). */
 export interface AllocationVocabularyResponse {
   allocations: string[];

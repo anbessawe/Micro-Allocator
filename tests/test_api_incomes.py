@@ -465,3 +465,164 @@ def test_bind_source_wires_unbound_income_rows(client: TestClient) -> None:
         f"{SOURCES_URL}/999/bind", json={"description_contains": None}
     )
     assert missing.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# §12.7zk: the unassigned-income source proposals
+# ---------------------------------------------------------------------------
+
+SUGGESTIONS_URL = "/api/incomes/sources/suggestions"
+
+
+def _unassigned_transaction(
+    client: TestClient,
+    description: str,
+    amount: str,
+    category: str = "Salary",
+) -> dict:
+    """One unbound positive income row (the proposal surface's input)."""
+    return _create_transaction(
+        client, description=description, amount=amount, category=category
+    )
+
+
+def test_source_suggestions_require_auth(client: TestClient) -> None:
+    assert client.get(SUGGESTIONS_URL).status_code == 401
+
+
+def test_source_suggestions_empty_when_no_unassigned_income(
+    client: TestClient,
+) -> None:
+    _login(client)
+    assert client.get(SUGGESTIONS_URL).json() == {"suggestions": []}
+
+
+def test_source_suggestions_group_unassigned_income_families(
+    client: TestClient,
+) -> None:
+    """The proposal surface: unbound positive non-transfer rows group
+    into normalized families, largest first, with a kind + bind needle
+    per family (the prod shape: 21x Assurecare payroll, 17x Infosys
+    payroll, 10x dividends)."""
+    _login(client)
+    for _index in range(3):
+        _unassigned_transaction(
+            client,
+            description="Deposit - ACH Paid From 81581 Assurecare Payroll 01Afd1",
+            amount="3519.08",
+        )
+    for _index in range(2):
+        _unassigned_transaction(
+            client,
+            description="Deposit - ACH Paid From Infosys Limited Payroll 01Afd1",
+            amount="2600.00",
+        )
+    _unassigned_transaction(client, description="Dividend", amount="45.10")
+
+    response = client.get(SUGGESTIONS_URL)
+    assert response.status_code == 200, response.text
+    suggestions = response.json()["suggestions"]
+    # Largest family first.
+    assert len(suggestions) == 3
+    assert [item["row_count"] for item in suggestions] == [3, 2, 1]
+    # The payroll families collapse to the employer name (digit tokens,
+    # the ACH boilerplate and the trailing PAYROLL role all strip).
+    assurecare = suggestions[0]
+    assert assurecare["name"] == "Assurecare"
+    assert assurecare["kind"] == "w2_employer"
+    assert assurecare["amount"] == "10557.24"
+    assert assurecare["bind_needles"] == ["ASSURECARE"]
+    assert assurecare["existing_source_id"] is None
+    assert len(assurecare["examples"]) == 3
+    # Infosys rows (with and without the check-number shape) share one
+    # family — the digit-strip normalizes both.
+    infosys = suggestions[1]
+    assert infosys["name"] == "Infosys Limited"
+    assert infosys["kind"] == "w2_employer"
+    assert infosys["amount"] == "5200.00"
+    # The dividend family is investments.
+    dividend = suggestions[2]
+    assert dividend["name"] == "Dividend"
+    assert dividend["kind"] == "investments"
+    assert dividend["amount"] == "45.10"
+
+
+def test_source_suggestions_skip_bound_rows_and_transfers(
+    client: TestClient,
+) -> None:
+    """Only UNBOUND positive non-transfer rows feed the proposal: a
+    bound row, a transfer row and a negative row never appear."""
+    _login(client)
+    source = _create_source(client, "ACME Corp")
+    _unassigned_transaction(client, description="BOUND PAYROLL", amount="100.00")
+    # Bind one row manually — it must disappear from the surface.
+    bind = client.put(
+        f"{SOURCES_URL}/{source['id']}/bind",
+        json={"description_contains": "bound"},
+    )
+    assert bind.status_code == 200, bind.text
+    assert bind.json()["bound"] == 1
+    # A transfer row (Transfers category) is never a source candidate.
+    _unassigned_transaction(
+        client, description="Transfer To Checking", amount="-50.00",
+        category="Transfers",
+    )
+    # A negative row is a payment, not income.
+    _unassigned_transaction(
+        client, description="GROCERY MART", amount="-60.00",
+        category="Food & Dining",
+    )
+
+    response = client.get(SUGGESTIONS_URL)
+    assert response.status_code == 200, response.text
+    suggestions = response.json()["suggestions"]
+    # The bound row vanished; the transfer + payment never appear.
+    assert suggestions == []
+
+
+def test_source_suggestions_flag_an_existing_source(
+    client: TestClient,
+) -> None:
+    """A family whose label matches an existing source carries that
+    source's id — the UI can offer a plain bind instead of a create."""
+    _login(client)
+    existing = _create_source(client, "Assurecare", kind="w2_employer")
+    _unassigned_transaction(
+        client,
+        description="Deposit - ACH Paid From 81581 Assurecare Payroll 01Afd1",
+        amount="3519.08",
+    )
+
+    response = client.get(SUGGESTIONS_URL)
+    assert response.status_code == 200, response.text
+    suggestions = response.json()["suggestions"]
+    assert len(suggestions) == 1
+    assert suggestions[0]["name"] == "Assurecare"
+    assert suggestions[0]["existing_source_id"] == existing["id"]
+    # The accept path is create-or-bind + the existing bind endpoint.
+    bind = client.put(
+        f"{SOURCES_URL}/{existing['id']}/bind",
+        json={"description_contains": suggestions[0]["bind_needles"][0]},
+    )
+    assert bind.status_code == 200, bind.text
+    assert bind.json()["bound"] == 1
+
+
+def test_source_suggestions_cap_at_twelve_families(
+    client: TestClient,
+) -> None:
+    """Larger surfaces degrade to the top 12 families (largest first) —
+    the response stays small enough for the UI to render."""
+    _login(client)
+    for letter in "ABCDEFGHIJKLMNO":
+        _unassigned_transaction(
+            client, description=f"Employer {letter}", amount="10.00"
+        )
+    response = client.get(SUGGESTIONS_URL)
+    assert response.status_code == 200, response.text
+    suggestions = response.json()["suggestions"]
+    assert len(suggestions) == 12
+    # Largest-first with equal counts means alphabetical — the top 12 of
+    # the 15 families are A..L.
+    names = [item["name"] for item in suggestions]
+    assert names == [f"Employer {letter}" for letter in "ABCDEFGHIJKL"]

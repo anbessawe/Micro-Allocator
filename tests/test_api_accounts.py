@@ -2732,3 +2732,232 @@ def test_bank_commit_running_balance_still_wins_over_no_field(
         assert row is not None
         assert row.balance is not None
         assert str(row.balance) == "3495.50"
+
+
+# ---------------------------------------------------------------------------
+# §12.7zk: the legless-Transfer ghost sweep
+# ---------------------------------------------------------------------------
+
+
+def test_cross_batch_revert_deletes_the_orphan_transfer(client: TestClient) -> None:
+    """The cross-batch orphan: a combined statement's legs live in
+    separate per-account batches, so the first revert clears one leg's
+    pair id and the second finds only 1 leg. The old same-batch test
+    kept the Transfer row as an orphan; §12.7zk deletes it — the pair
+    only exists because of the import.
+
+    The prod shape: the checking leg (batch A) and the savings leg
+    (batch B) pair into ONE Transfer; reverting A leaves the Transfer
+    legless, reverting B (or the pre-existing ghost sweep) removes it.
+    """
+    from api.models import Transaction, Transfer
+    from api.services.imports import pair_legs
+
+    account = _login_and_seed(client)
+    checking = Transaction(
+        date=datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc),
+        description="Transfer From Shares",
+        amount="2721.52",
+        category="Transfers",
+        account_id=account["id"],
+    )
+    savings = Transaction(
+        date=datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc),
+        description="Transfer To Checking",
+        amount="-2721.52",
+        category="Transfers",
+        account_id=account["id"],
+    )
+    with SessionLocal() as db:
+        db.add(checking)
+        db.add(savings)
+        db.flush()
+        pair_ids = pair_legs(db, [checking, savings])
+        db.commit()
+    assert len(pair_ids) == 1
+    transfer_id = pair_ids[0]
+
+    # The legs get distinct import batches (the combined-statement shape).
+    with SessionLocal() as db:
+        first_batch = models.ImportBatch(
+            source_kind="statement",
+            filename="jan-statement.pdf",
+            account="Checking",
+            source_label="Statement Import",
+            transaction_count=1,
+        )
+        second_batch = models.ImportBatch(
+            source_kind="statement",
+            filename="jan-statement.pdf",
+            account="Savings",
+            source_label="Statement Import",
+            transaction_count=1,
+        )
+        db.add(first_batch)
+        db.add(second_batch)
+        db.flush()
+        legs = db.query(Transaction).all()
+        legs[0].import_batch_id = first_batch.id
+        legs[1].import_batch_id = second_batch.id
+        db.commit()
+
+    # Revert batch 1: the checking leg dies, the pair survives (the
+    # savings leg still lives in batch 2).
+    first = client.post(f"/api/imports/batches/{first_batch.id}/revert")
+    assert first.status_code == 200, first.text
+    assert first.json()["reverted"] == 1
+    with SessionLocal() as db:
+        assert db.query(Transfer).count() == 1  # pair survives
+
+    # Revert batch 2: the savings leg dies, the pair's legs are ALL gone —
+    # the Transfer row must die too (the pre-§12.7zk shape kept it).
+    second = client.post(f"/api/imports/batches/{second_batch.id}/revert")
+    assert second.status_code == 200, second.text
+    assert second.json()["reverted"] == 1
+    with SessionLocal() as db:
+        assert db.query(Transaction).count() == 0
+        assert db.query(Transfer).count() == 0
+
+
+def test_revert_sweeps_pre_existing_ghost_transfers(client: TestClient) -> None:
+    """A legless ghost from an EARLIER partial revert dies with the next
+    revert — the ledger never accumulates ghosts across re-imports."""
+    from api.models import Transfer
+
+    account = _login_and_seed(client)
+    # A ghost: a Transfer row with no legs at all (the residue shape).
+    with SessionLocal() as db:
+        ghost = Transfer(
+            from_account_id=None,
+            to_account_id=None,
+            amount="100.00",
+            transfer_date=datetime(2026, 3, 1, tzinfo=timezone.utc),
+            note="Transfer To Checking",
+        )
+        db.add(ghost)
+        db.flush()
+        ghost_id = ghost.id
+        db.commit()
+
+    # A fresh import + revert of one row: the ghost sweep runs.
+    commit = client.post(
+        "/api/imports/commit",
+        json={
+            "account": "checking",
+            "account_id": account["id"],
+            "filename": "jan.csv",
+            "rows": [
+                {
+                    "line": 1,
+                    "date": "2026-02-01",
+                    "description": "GROCERY MART",
+                    "amount": "-60.00",
+                    "category": "Food & Dining",
+                },
+            ],
+        },
+    )
+    assert commit.status_code == 201, commit.text
+    batch_id = commit.json()["batch_id"]
+    reverted = client.post(f"/api/imports/batches/{batch_id}/revert")
+    assert reverted.status_code == 200, reverted.text
+    with SessionLocal() as db:
+        assert db.get(Transfer, ghost_id) is None
+
+
+def test_orphan_transfers_endpoint_deletes_only_the_legless_rows(
+    client: TestClient,
+) -> None:
+    """DELETE /api/accounts/transfers/orphans removes the ghosts and
+    leaves the paired rows (and their legs) alone."""
+    from api.models import Transaction, Transfer
+    from api.services.imports import pair_legs
+
+    account = _login_and_seed(client)
+    checking = Transaction(
+        date=datetime(2026, 1, 5, 12, 0, tzinfo=timezone.utc),
+        description="Transfer From Shares",
+        amount="1533.15",
+        category="Transfers",
+        account_id=account["id"],
+    )
+    savings = Transaction(
+        date=datetime(2026, 1, 5, 12, 0, tzinfo=timezone.utc),
+        description="Transfer To Checking",
+        amount="-1533.15",
+        category="Transfers",
+        account_id=account["id"],
+    )
+    with SessionLocal() as db:
+        db.add(checking)
+        db.add(savings)
+        db.flush()
+        pair_ids = pair_legs(db, [checking, savings])
+        ghost = Transfer(
+            from_account_id=None,
+            to_account_id=None,
+            amount="42.00",
+            transfer_date=datetime(2026, 4, 2, tzinfo=timezone.utc),
+            note="Transfer To Checking",
+        )
+        db.add(ghost)
+        db.flush()
+        ghost_id = ghost.id
+        db.commit()
+    assert len(pair_ids) == 1
+
+    purged = client.delete("/api/accounts/transfers/orphans")
+    assert purged.status_code == 200, purged.text
+    assert purged.json() == {"purged": 1}
+
+    with SessionLocal() as db:
+        assert db.get(Transfer, ghost_id) is None
+        assert db.query(Transfer).count() == 1  # the real pair survives
+        assert db.query(Transaction).count() == 2  # legs untouched
+        assert db.query(Transaction).filter(
+            Transaction.transfer_pair_id.is_not(None)
+        ).count() == 2
+
+    # An empty sweep is a no-op, not an error.
+    again = client.delete("/api/accounts/transfers/orphans")
+    assert again.status_code == 200
+    assert again.json() == {"purged": 0}
+
+
+def test_ghost_transfers_do_not_stick_the_reconciliation_on_review(
+    client: TestClient,
+) -> None:
+    """The prod "status: review" symptom: 172 legless Transfer ghosts
+    flagged "Legs unpaired" on every load. §12.7zk deletes them, so the
+    reconciliation returns to ``ok`` — and the sweep endpoint proves the
+    ledger is clean for the UI."""
+    from api.models import Transfer
+
+    account = _login_and_seed(client)
+    # The residue shape: ghosts with no legs and no account sides.
+    with SessionLocal() as db:
+        for index in range(3):
+            db.add(
+                Transfer(
+                    from_account_id=None,
+                    to_account_id=None,
+                    amount="1533.15",
+                    transfer_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    note="Transfer To Checking",
+                )
+            )
+        db.commit()
+
+    body = _reconciliation(client)
+    assert body["status"] == "review"
+    assert body["flagged_transfer_count"] == 3
+    assert [row["flag"] for row in body["transfers"]] == ["Legs unpaired"] * 3
+
+    purged = client.delete("/api/accounts/transfers/orphans")
+    assert purged.status_code == 200, purged.text
+    assert purged.json() == {"purged": 3}
+
+    body = _reconciliation(client)
+    assert body["status"] == "ok"
+    assert body["flagged_transfer_count"] == 0
+    assert body["transfers"] == []

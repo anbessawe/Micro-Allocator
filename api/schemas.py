@@ -3207,6 +3207,56 @@ class IncomeSourceBindRequest(BaseModel):
     description_contains: Optional[str] = Field(default=None, max_length=120)
 
 
+class IncomeSourceSuggestion(BaseModel):
+    """One proposed (family → source) pairing (§12.7zk).
+
+    The deterministic grouping of the unassigned positive non-transfer
+    income rows into families, with the family's suggested source name,
+    kind and the exact description substrings a ``PUT
+    /sources/{id}/bind`` call should use. ``existing_source_id`` is set
+    when a source with the same name already exists (the UI can offer a
+    plain bind instead of a create).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Suggested source name (title-case of the family label).
+    name: str
+    #: The proposed kind for the family (payroll → w2_employer, a
+    #: dividend family → investments, the rest → other_income).
+    kind: Literal[
+        "w2_employer",
+        "self_employed",
+        "gig",
+        "investments",
+        "retirement",
+        "rental",
+        "benefits",
+        "personal",
+        "other_income",
+        "other",
+    ]
+    #: Unassigned rows this family claims.
+    row_count: int
+    #: Total amount of the family's rows (decimal string, cents).
+    amount: str
+    #: Example descriptions (up to 5, the UI shows these as context).
+    examples: List[str]
+    #: Description substrings a bind call uses to match this family's
+    #: rows (the normalized family label — case-insensitive).
+    bind_needles: List[str]
+    #: The existing source id when a same-named source already exists.
+    existing_source_id: Optional[int] = None
+
+
+class IncomeSourceSuggestionsResponse(BaseModel):
+    """The unassigned-income source proposals, largest family first."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    suggestions: List[IncomeSourceSuggestion]
+
+
 class AllocationVocabularyResponse(BaseModel):
     """The editable allocation vocabulary (KVState-backed, D12)."""
 

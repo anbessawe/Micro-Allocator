@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { ListPlus, Trash2 } from "lucide-react";
+import { ListPlus, Link2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
@@ -22,7 +22,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { api } from "@/lib/api";
-import { safeErrorMessage } from "@/lib/format";
+import { formatMoney, safeErrorMessage } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import {
   INCOME_SOURCE_KIND_ORDER,
@@ -33,6 +33,8 @@ import type {
   AllocationVocabularyResponse,
   IncomeSource,
   IncomeSourceBindResponse,
+  IncomeSourceSuggestion,
+  IncomeSourceSuggestionsResponse,
   IncomeSourcesResponse,
 } from "@/types";
 
@@ -48,6 +50,12 @@ export function IncomeSourcesCard() {
     () => api.get<IncomeSourcesResponse>("/api/incomes/sources"),
     [],
   );
+  /** §12.7zk: the unassigned-income source proposals (the "detect the
+   *  income source" surface — one accept per proposal, create-or-bind). */
+  const suggestions = useAsyncData<IncomeSourceSuggestionsResponse>(
+    () => api.get<IncomeSourceSuggestionsResponse>("/api/incomes/sources/suggestions"),
+    [],
+  );
   const [name, setName] = useState("");
   const [kind, setKind] = useState<string>("w2_employer");
   const [notes, setNotes] = useState("");
@@ -58,6 +66,8 @@ export function IncomeSourcesCard() {
   const [bindSourceId, setBindSourceId] = useState("");
   const [bindFilter, setBindFilter] = useState("");
   const [bindBusy, setBindBusy] = useState(false);
+  /** The proposal families currently being accepted (per-proposal busy). */
+  const [accepting, setAccepting] = useState<string[]>([]);
 
   async function addSource(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -78,6 +88,7 @@ export function IncomeSourcesCard() {
       setName("");
       setNotes("");
       sources.reload();
+      suggestions.reload();
     } catch (err) {
       setAddError(safeErrorMessage(err));
     } finally {
@@ -91,6 +102,7 @@ export function IncomeSourcesCard() {
       await api.delete<void>(`/api/incomes/sources/${id}`);
       toast.success("Income source deleted");
       sources.reload();
+      suggestions.reload();
     } catch (err) {
       toast.error(safeErrorMessage(err));
     } finally {
@@ -113,10 +125,65 @@ export function IncomeSourcesCard() {
       );
       toast.success(result.message);
       sources.reload();
+      suggestions.reload();
     } catch (err) {
       toast.error(safeErrorMessage(err));
     } finally {
       setBindBusy(false);
+    }
+  }
+
+  /**
+   * Accept one proposal (§12.7zk): create the source when its name is
+   * new (409 = it already exists, then re-fetch the id), then bind the
+   * family's rows with the proposal's needle. One accept = one POST +
+   * one PUT; the lists reload after so the accepted family disappears.
+   */
+  async function acceptSuggestion(proposal: IncomeSourceSuggestion) {
+    const key = proposal.name;
+    setAccepting((prev) => [...prev, key]);
+    try {
+      let sourceId = proposal.existing_source_id;
+      if (sourceId === null) {
+        try {
+          const created = await api.post<IncomeSource>("/api/incomes/sources", {
+            name: proposal.name,
+            kind: proposal.kind,
+            notes: "",
+          });
+          sourceId = created.id;
+        } catch (err) {
+          // A duplicate name (409) means the source exists — re-fetch
+          // the list and take the matching id (case-insensitive).
+          const current = await api.get<IncomeSourcesResponse>(
+            "/api/incomes/sources",
+          );
+          const match = current.sources.find(
+            (source) =>
+              source.name.trim().toLowerCase() === proposal.name.toLowerCase(),
+          );
+          if (match === undefined) {
+            throw err;
+          }
+          sourceId = match.id;
+        }
+      }
+      const needle = proposal.bind_needles[0];
+      const bound = await api.put<IncomeSourceBindResponse>(
+        `/api/incomes/sources/${sourceId}/bind`,
+        { description_contains: needle },
+      );
+      toast.success(
+        `${proposal.name} created and ${bound.bound} transaction${
+          bound.bound === 1 ? "" : "s"
+        } bound`,
+      );
+      sources.reload();
+      suggestions.reload();
+    } catch (err) {
+      toast.error(safeErrorMessage(err));
+    } finally {
+      setAccepting((prev) => prev.filter((item) => item !== key));
     }
   }
 
@@ -185,6 +252,67 @@ export function IncomeSourcesCard() {
                 </ul>
               </div>
             ))}
+          </div>
+        )}
+
+        {suggestions.data && suggestions.data.suggestions.length > 0 && (
+          <div className="space-y-2 border-t pt-4">
+            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+              Suggested sources for unassigned income
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {suggestions.data.suggestions.length} family
+              {suggestions.data.suggestions.length === 1 ? "" : "ies"} of
+              unbound income rows the app could not attribute. Accept one to
+              create the source and bind its rows.
+            </p>
+            <ul className="space-y-2">
+              {suggestions.data.suggestions.map((proposal) => {
+                const busy = accepting.includes(proposal.name);
+                const existing = proposal.existing_source_id !== null;
+                return (
+                  <li
+                    key={proposal.name}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 p-2"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                        {proposal.name}
+                        <Badge variant="secondary">
+                          {incomeSourceKindLabel(proposal.kind)}
+                        </Badge>
+                        <span className="text-xs font-normal text-muted-foreground">
+                          {proposal.row_count} row
+                          {proposal.row_count === 1 ? "" : "s"} ·{" "}
+                          {formatMoney(proposal.amount)}
+                          {existing && " · source exists"}
+                        </span>
+                      </p>
+                      {proposal.examples.length > 0 && (
+                        <p className="truncate text-xs text-muted-foreground">
+                          e.g. {proposal.examples.join(" · ")}
+                        </p>
+                      )}
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => void acceptSuggestion(proposal)}
+                    >
+                      <Link2 className="size-3.5" />
+                      {busy ? "Accepting…" : "Accept & bind"}
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+            {suggestions.error && (
+              <p className="text-xs text-muted-foreground" role="alert">
+                Could not load the suggestions ({suggestions.error}).
+              </p>
+            )}
           </div>
         )}
 

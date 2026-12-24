@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
 from api.models import Account, ImportBatch, Transaction, Transfer
+from api.services import imports as imports_service
 from api.schemas import (
     AccountActivityPoint,
     AccountActivityResponse,
@@ -728,6 +729,18 @@ def delete_transfer(db: Session, transfer_id: int) -> bool:
     db.delete(transfer)
     db.commit()
     return True
+
+
+def purge_orphan_transfers(db: Session) -> int:
+    """Delete every legless Transfer row (§12.7zk ghost sweep).
+
+    Delegates to the imports service's sweep (the same one the reset
+    script and the batch revert use): a Transfer whose legs are all gone
+    is an orphan — it has no account sides to bind and the
+    Banking-settings backfill can never complete it. Returns the number
+    of Transfer rows removed.
+    """
+    return imports_service.purge_orphan_transfers(db)
 
 
 def transfers_ledger(db: Session) -> TransfersResponse:

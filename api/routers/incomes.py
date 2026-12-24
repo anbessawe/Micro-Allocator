@@ -24,6 +24,8 @@ from api.schemas import (
     IncomeSourceBindRequest,
     IncomeSourceCreate,
     IncomeSourceResponse,
+    IncomeSourceSuggestionsResponse,
+    IncomeSourceSuggestion,
     IncomeSourceUpdate,
     IncomeSourcesResponse,
     IncomeWaterfallResponse,
@@ -47,6 +49,26 @@ def list_sources(
 ) -> IncomeSourcesResponse:
     """All income sources, alphabetically by name."""
     return _sources_response(incomes_service.list_sources(db))
+
+
+@router.get("/sources/suggestions", response_model=IncomeSourceSuggestionsResponse)
+def propose_source_suggestions(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> IncomeSourceSuggestionsResponse:
+    """Propose source name + kind + bind needles for the unassigned rows (§12.7zk).
+
+    Deterministic family grouping over the unbound positive non-transfer
+    income rows (largest family first). A family whose label matches an
+    existing source name carries its ``existing_source_id`` — the UI can
+    offer a plain bind instead of a create. The accept path is the
+    existing create + bind endpoints (one POST + one PUT per proposal).
+    """
+    return IncomeSourceSuggestionsResponse(
+        suggestions=[
+            IncomeSourceSuggestion.model_validate(entry)
+            for entry in incomes_service.propose_income_source_suggestions(db)
+        ]
+    )
 
 
 @router.post(

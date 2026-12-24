@@ -1459,6 +1459,36 @@ def unbound_counts_by_batch(db: Session) -> Dict[int, int]:
         return {}
 
 
+def _legless_transfer_ids(
+    db: Session, exclude_batch_id: Optional[int] = None
+) -> List[int]:
+    """Transfer ids whose transaction legs are all gone (§12.7zk).
+
+    An import-commit Transfer exists only while its two legs exist. When
+    a leg dies — this revert (``exclude_batch_id``'s rows are counted as
+    gone, even though they are still on the session) or any earlier one —
+    its Transfer row is an orphan: no legs, no account sides, invisible
+    to the Banking-settings backfill (which pairs from live legs). Left
+    behind they inflate the ledger and the transfer total with ghosts
+    (the prod "230 transfers" residue). A pair whose legs still live in
+    ANOTHER batch survives.
+    """
+    pair_ids = list(db.scalars(select(Transfer.id)).all())
+    if not pair_ids:
+        return []
+    legs = db.execute(
+        select(Transaction.transfer_pair_id, Transaction.import_batch_id).where(
+            Transaction.transfer_pair_id.in_(pair_ids)
+        )
+    ).all()
+    remaining: Dict[int, int] = defaultdict(int)
+    for pair_id, batch_id in legs:
+        if exclude_batch_id is not None and batch_id == exclude_batch_id:
+            continue
+        remaining[pair_id] += 1
+    return [pair_id for pair_id in pair_ids if remaining.get(pair_id, 0) == 0]
+
+
 def revert_import_batch(db: Session, batch_id: int) -> int:
     """Delete one batch's transactions and stamp ``reverted_at``.
 
@@ -1466,10 +1496,15 @@ def revert_import_batch(db: Session, batch_id: int) -> int:
     are touched (never ledger rows). Raises ``ValueError`` when the batch is
     missing or was already reverted.
 
-    S2: a transfer whose BOTH legs belonged to the batch is deleted too —
+    S2: every transfer whose legs are all gone after this revert dies too —
     the pair only exists because of this import (a leg pair from an older
-    batch survives the revert). The legs' ``transfer_pair_id`` is cleared
-    before the transactions are deleted so the FK stays satisfiable.
+    batch survives). That includes the CROSS-BATCH shape: a combined
+    statement's legs live in separate per-account batches, so the first
+    revert clears one leg's pair id and the second finds only 1 leg — the
+    old same-batch test kept the Transfer row as an orphan (§12.7zk).
+    Pre-existing legless ghosts (from earlier partial reverts) are swept
+    here too. The legs' ``transfer_pair_id`` is cleared before the
+    transactions are deleted so the FK stays satisfiable.
     """
     batch = db.get(ImportBatch, batch_id)
     if batch is None:
@@ -1479,38 +1514,46 @@ def revert_import_batch(db: Session, batch_id: int) -> int:
     deleted = db.execute(
         select(Transaction).where(Transaction.import_batch_id == batch_id)
     ).scalars().all()
-    # Transfers whose every leg belongs to this batch die with it.
-    transfers_to_delete: Dict[int, Transfer] = {}
-    for transaction in deleted:
-        if transaction.transfer_pair_id is None:
-            continue
-        transfer = db.get(Transfer, transaction.transfer_pair_id)
-        if transfer is None or transfer.id in transfers_to_delete:
-            continue
-        legs = db.scalars(
-            select(Transaction).where(
-                Transaction.transfer_pair_id == transfer.id
-            )
-        ).all()
-        if len(legs) == 2 and all(
-            leg.import_batch_id == batch_id for leg in legs
-        ):
-            transfers_to_delete[transfer.id] = transfer
     for transaction in deleted:
         if transaction.transfer_pair_id is not None:
             transaction.transfer_pair_id = None
             db.flush()
+    # Every Transfer whose legs are now all gone dies with this revert:
+    # this batch's own pairs, any cross-batch pair this batch just
+    # orphaned, and any pre-existing ghost an earlier partial revert
+    # left behind. Transfers whose legs still live in another batch
+    # survive. ``exclude_batch_id`` counts this batch's rows as gone
+    # even though they are still on the session (the deletes below).
+    for pair_id in _legless_transfer_ids(db, exclude_batch_id=batch_id):
+        transfer = db.get(Transfer, pair_id)
+        if transfer is not None:
+            db.delete(transfer)
     count = 0
     for transaction in deleted:
         # S4 (§5.1/R1): allocation rows die with their transaction.
         _delete_allocations(db, transaction.id)
         db.delete(transaction)
         count += 1
-    for transfer in transfers_to_delete.values():
-        db.delete(transfer)
     batch.reverted_at = datetime.now(timezone.utc)
     db.commit()
     return count
+
+
+def purge_orphan_transfers(db: Session) -> int:
+    """Delete every Transfer row whose legs are all gone (§12.7zk).
+
+    The reset-script / ledger-hygiene sweep: a legless Transfer is a
+    ghost — its pair died with its legs, it has no account sides to bind
+    and the Banking-settings backfill can never complete it (it pairs
+    from live legs). Returns the number of Transfer rows removed.
+    """
+    orphan_ids = _legless_transfer_ids(db, exclude_batch_id=None)
+    for pair_id in orphan_ids:
+        transfer = db.get(Transfer, pair_id)
+        if transfer is not None:
+            db.delete(transfer)
+    db.commit()
+    return len(orphan_ids)
 
 
 # ---------------------------------------------------------------------------
