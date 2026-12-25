@@ -98,6 +98,34 @@ def test_sources_crud_round_trip(client: TestClient) -> None:
     # Delete round-trips; the second delete is a 404.
     assert client.delete(f"{SOURCES_URL}/{source['id']}").json() == {"deleted": True}
     assert client.delete(f"{SOURCES_URL}/{source['id']}").status_code == 404
+
+
+def test_delete_source_unbinds_its_transactions(
+    client: TestClient,
+) -> None:
+    """§12.7zt: ``transactions.source_id`` has no ON DELETE behavior —
+    deleting a source with bound rows used to raise an FK IntegrityError
+    (a 500 in prod). The delete now unbinds first: the rows fall back to
+    Unassigned and the family re-appears in the suggestions."""
+    _login(client)
+    source = _create_source(client, "ACME Corp")
+    _unassigned_transaction(
+        client, description="ACME CORP PAYROLL", amount="100.00"
+    )
+    bind = client.put(
+        f"{SOURCES_URL}/{source['id']}/bind",
+        json={"description_contains": "ACME"},
+    )
+    assert bind.json()["bound"] == 1
+
+    deleted = client.delete(f"{SOURCES_URL}/{source['id']}")
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json() == {"deleted": True}
+
+    # The rows are unbound again: they re-appear as a suggestion family
+    # (the family label strips the trailing PAYROLL role token).
+    suggestions = client.get(SUGGESTIONS_URL).json()["suggestions"]
+    assert [item["name"] for item in suggestions] == ["Acme Corp"]
     assert client.get(SOURCES_URL).json() == {"sources": []}
 
 
@@ -529,7 +557,9 @@ def test_source_suggestions_group_unassigned_income_families(
     # the ACH boilerplate and the trailing PAYROLL role all strip).
     assurecare = suggestions[0]
     assert assurecare["name"] == "Assurecare"
-    assert assurecare["kind"] == "w2_employer"
+    # §12.7zt: payroll families are now salary — the deposit-bucket
+    # first-class kind, not the legacy w2_employer.
+    assert assurecare["kind"] == "salary"
     assert assurecare["amount"] == "10557.24"
     assert assurecare["bind_needles"] == ["ASSURECARE"]
     assert assurecare["existing_source_id"] is None
@@ -538,12 +568,12 @@ def test_source_suggestions_group_unassigned_income_families(
     # family — the digit-strip normalizes both.
     infosys = suggestions[1]
     assert infosys["name"] == "Infosys Limited"
-    assert infosys["kind"] == "w2_employer"
+    assert infosys["kind"] == "salary"
     assert infosys["amount"] == "5200.00"
-    # The dividend family is investments.
+    # The dividend family is dividends (§12.7zt first-class kind).
     dividend = suggestions[2]
     assert dividend["name"] == "Dividend"
-    assert dividend["kind"] == "investments"
+    assert dividend["kind"] == "dividends"
     assert dividend["amount"] == "45.10"
 
 

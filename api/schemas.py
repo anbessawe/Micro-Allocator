@@ -3347,21 +3347,36 @@ class ReconciliationResponse(BaseModel):
 #: (``retirement``), rents/royalties (``rental``), government assistance
 #: (``benefits``), personal deposits (``personal``), misc income streams
 #: (``other_income``) and the catch-all (``other``).
-INCOME_SOURCE_KINDS: Tuple[
-    Literal[
-        "w2_employer",
-        "self_employed",
-        "gig",
-        "investments",
-        "retirement",
-        "rental",
-        "benefits",
-        "personal",
-        "other_income",
-        "other",
-    ],
-    ...,
-] = (
+#: §12.7zt: the deposit-bucket income kinds come FIRST — a source is a
+#: SOURCE OF INCOME, so the vocabulary leads with the streams the user
+#: actually names (salary, rent, dividends, gifts, rewards, refund) and
+#: keeps the legacy taxonomy after them.
+IncomeSourceKind = Literal[
+    "salary",
+    "rent",
+    "dividends",
+    "gifts",
+    "rewards",
+    "refund",
+    "w2_employer",
+    "self_employed",
+    "gig",
+    "investments",
+    "retirement",
+    "rental",
+    "benefits",
+    "personal",
+    "other_income",
+    "other",
+]
+
+INCOME_SOURCE_KINDS: Tuple[IncomeSourceKind, ...] = (
+    "salary",
+    "rent",
+    "dividends",
+    "gifts",
+    "rewards",
+    "refund",
     "w2_employer",
     "self_employed",
     "gig",
@@ -3379,18 +3394,7 @@ class IncomeSourceCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=120)
-    kind: Literal[
-        "w2_employer",
-        "self_employed",
-        "gig",
-        "investments",
-        "retirement",
-        "rental",
-        "benefits",
-        "personal",
-        "other_income",
-        "other",
-    ] = "other"
+    kind: IncomeSourceKind = "other"
     notes: str = Field(default="", max_length=2000)
 
     @field_validator("name", "notes")
@@ -3403,18 +3407,7 @@ class IncomeSourceUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=120)
-    kind: Literal[
-        "w2_employer",
-        "self_employed",
-        "gig",
-        "investments",
-        "retirement",
-        "rental",
-        "benefits",
-        "personal",
-        "other_income",
-        "other",
-    ]
+    kind: IncomeSourceKind
     notes: str = Field(default="", max_length=2000)
 
     @field_validator("name", "notes")
@@ -3463,20 +3456,13 @@ class IncomeSourceSuggestion(BaseModel):
 
     #: Suggested source name (title-case of the family label).
     name: str
-    #: The proposed kind for the family (payroll → w2_employer, a
-    #: dividend family → investments, the rest → other_income).
-    kind: Literal[
-        "w2_employer",
-        "self_employed",
-        "gig",
-        "investments",
-        "retirement",
-        "rental",
-        "benefits",
-        "personal",
-        "other_income",
-        "other",
-    ]
+    #: The proposed kind for the family (§12.7zt: payroll → salary,
+    #: a rent family → rent, a dividend family → dividends, a gift
+    #: family → gifts, a refund family → refund, a rewards family →
+    #: rewards; the rest → other_income). The UI shows the kind next
+    #: to the name and the user can change it before accepting — the
+    #: proposal is a starting point, not a verdict.
+    kind: IncomeSourceKind
     #: Unassigned rows this family claims.
     row_count: int
     #: Total amount of the family's rows (decimal string, cents).

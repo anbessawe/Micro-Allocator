@@ -6,8 +6,15 @@ import type { IncomeWaterfallResponse } from "@/types";
  */
 
 /** Display labels for every income source kind (§5.1), mapped to the
- *  IRS income categories. */
+ *  IRS income categories. §12.7zt: the deposit-bucket income kinds come
+ *  first — a source is a SOURCE OF INCOME. */
 export const INCOME_SOURCE_KIND_LABELS: Record<string, string> = {
+  salary: "Salary",
+  rent: "Rent",
+  dividends: "Dividends / interest",
+  gifts: "Gifts",
+  rewards: "Rewards",
+  refund: "Refund",
   w2_employer: "W-2 employer",
   self_employed: "Self-employed",
   gig: "Gig / side work",
@@ -20,9 +27,16 @@ export const INCOME_SOURCE_KIND_LABELS: Record<string, string> = {
   other: "Other",
 };
 
-/** Report grouping order: wage employers and the business/income
- *  streams first, then personal, then the catch-all. */
+/** Report grouping order: the deposit-bucket income streams first
+ *  (salary, rent, dividends, gifts, rewards, refund), then the
+ *  business/income streams, then personal, then the catch-alls. */
 export const INCOME_SOURCE_KIND_ORDER: string[] = [
+  "salary",
+  "rent",
+  "dividends",
+  "gifts",
+  "rewards",
+  "refund",
   "w2_employer",
   "self_employed",
   "gig",

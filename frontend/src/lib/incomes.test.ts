@@ -8,6 +8,13 @@ import {
 
 describe("incomeSourceKindLabel", () => {
   it("labels the known kinds", () => {
+    // §12.7zt: the deposit-bucket income kinds are first-class.
+    expect(incomeSourceKindLabel("salary")).toBe("Salary");
+    expect(incomeSourceKindLabel("rent")).toBe("Rent");
+    expect(incomeSourceKindLabel("dividends")).toBe("Dividends / interest");
+    expect(incomeSourceKindLabel("gifts")).toBe("Gifts");
+    expect(incomeSourceKindLabel("rewards")).toBe("Rewards");
+    expect(incomeSourceKindLabel("refund")).toBe("Refund");
     expect(incomeSourceKindLabel("w2_employer")).toBe("W-2 employer");
     expect(incomeSourceKindLabel("self_employed")).toBe("Self-employed");
     expect(incomeSourceKindLabel("gig")).toBe("Gig / side work");

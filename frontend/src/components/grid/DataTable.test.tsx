@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type React from "react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -236,5 +236,48 @@ describe("DataTable", () => {
     fireEvent.click(screen.getByLabelText("Edit Category"));
     fireEvent.click(screen.getAllByText("Bonus").at(-1) as HTMLElement);
     expect(onCellEdit).toHaveBeenCalledWith(PEOPLE[0], "category", "Bonus");
+  });
+
+  it("escape closes the in-place dropdown without committing (§12.7zt)", async () => {
+    const onCellEdit = vi.fn().mockResolvedValue(undefined);
+    const columns: DataTableColumn<Person>[] = [
+      { id: "name", header: "Name", accessor: (row) => row.name },
+      {
+        id: "category",
+        header: "Category",
+        accessor: (row) => row.category,
+        edit: {
+          kind: "select",
+          options: [
+            { value: "Salary", label: "Salary" },
+            { value: "Bonus", label: "Bonus" },
+          ],
+        },
+      },
+    ];
+    render(
+      <DataTable
+        data={PEOPLE}
+        columns={columns}
+        getRowId={(row) => String(row.id)}
+        editable
+        onCellEdit={onCellEdit}
+      />,
+    );
+    const categoryCell = screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => within(row).getAllByRole("cell")[2])
+      .find((cell) => cell !== undefined) as HTMLElement;
+    fireEvent.click(within(categoryCell).getByRole("button", { name: /Edit Category/ }));
+    fireEvent.click(screen.getByLabelText("Edit Category"));
+    // §12.7zt: the Select is controlled — Escape (or a click away)
+    // closes it WITHOUT a commit; the force-open Select used to stay
+    // stuck open with no way out.
+    fireEvent.keyDown(screen.getByLabelText("Edit Category"), { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("option", { name: "Bonus" })).not.toBeInTheDocument();
+    });
+    expect(onCellEdit).not.toHaveBeenCalled();
   });
 });

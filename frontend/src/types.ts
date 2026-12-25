@@ -843,11 +843,20 @@ export interface IncomeAllocationSlice {
   amount: string;
 }
 
-/** An income source — the R1/R2 "source" axis (§5.1). */
+/** An income source — the R1/R2 "source" axis (§5.1). §12.7zt: the
+ *  deposit-bucket income kinds come first — a source is a SOURCE OF
+ *  INCOME (salary, rent, dividends, gifts, rewards, refund), with the
+ *  legacy taxonomy after them. */
 export interface IncomeSource {
   id: number;
   name: string;
   kind:
+    | "salary"
+    | "rent"
+    | "dividends"
+    | "gifts"
+    | "rewards"
+    | "refund"
     | "w2_employer"
     | "self_employed"
     | "gig"
@@ -877,8 +886,14 @@ export interface IncomeSourceBindResponse {
 export interface IncomeSourceSuggestion {
   /** Suggested source name (title-case of the family label). */
   name: string;
-  /** The proposed kind for the family (payroll → w2_employer, a dividend family → investments, the rest → other_income). */
+  /** The proposed kind for the family (§12.7zt: payroll → salary, a rent family → rent, a dividend family → dividends, a gift family → gifts, a refund family → refund, a rewards family → rewards; the rest → other_income). */
   kind:
+    | "salary"
+    | "rent"
+    | "dividends"
+    | "gifts"
+    | "rewards"
+    | "refund"
     | "w2_employer"
     | "self_employed"
     | "gig"

@@ -166,9 +166,21 @@ def update_source(db: Session, source_id: int, name: str, kind: str, notes: str)
 
 
 def delete_source(db: Session, source_id: int) -> bool:
+    """Delete one source; its bound transactions fall back to Unassigned.
+
+    §12.7zt: ``transactions.source_id`` has no ``ON DELETE`` behavior, so
+    deleting a source with bound rows used to raise an FK IntegrityError
+    (a 500 in prod). Unbind first — the rows become ``Unassigned`` and
+    the family re-appears in the suggestions — then delete.
+    """
     source = db.get(IncomeSource, source_id)
     if source is None:
         return False
+    bound = db.scalars(
+        select(Transaction).where(Transaction.source_id == source_id)
+    ).all()
+    for transaction in bound:
+        transaction.source_id = None
     db.delete(source)
     db.commit()
     return True
@@ -290,18 +302,27 @@ def _source_family_label(description: str) -> str:
 
 
 def _source_kind_for(label: str, category: str) -> str:
-    """The proposed kind for one family (§12.7zk heuristic).
+    """The proposed kind for one family (§12.7zk heuristic, §12.7zt extended).
 
-    Payroll/salary/employer rows are W-2 employers; dividend/interest
-    rows are investments; everything else is ``other_income``. The UI
+    Payroll/salary/employer rows are salary (or W-2 employers); rent,
+    dividend/interest, gift, refund and rewards rows get their own
+    first-class kinds; everything else is ``other_income``. The UI
     shows the kind next to the name and the user can change it before
     accepting — the proposal is a starting point, not a verdict.
     """
     haystack = f"{label} {category}".lower()
     if "dividend" in haystack or "interest" in haystack:
-        return "investments"
+        return "dividends"
+    if "rent" in haystack:
+        return "rent"
     if "payroll" in haystack or "salary" in haystack or "wage" in haystack:
-        return "w2_employer"
+        return "salary"
+    if "gift" in haystack:
+        return "gifts"
+    if "refund" in haystack:
+        return "refund"
+    if "reward" in haystack:
+        return "rewards"
     return "other_income"
 
 

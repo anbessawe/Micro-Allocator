@@ -307,13 +307,22 @@ function CellEditor<T extends RowData>({
 }) {
   if (column.edit?.kind === "select") {
     const options = column.edit.options ?? [];
+    // §12.7zt: the Select is CONTROLLED — the force-open `open` with no
+    // `onOpenChange` left it stuck open when the user pressed Escape or
+    // clicked away without choosing. Closing without a choice cancels the
+    // edit; picking a value commits and closes.
+    const [open, setOpen] = useState(true);
     return (
       <Select
         value={value}
         onValueChange={(next) => {
           onCommit(next);
         }}
-        open
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (!next) onCancel();
+        }}
       >
         <SelectTrigger className="h-7 w-full" aria-label={`Edit ${column.header}`}>
           <SelectValue />
