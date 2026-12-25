@@ -851,6 +851,11 @@ class ImportProcessRequest(BaseModel):
     #: ``account_id`` overrides win where set.
     account_id: Optional[int] = None
     rows: List[ProcessedInputRow] = Field(min_length=1, max_length=MAX_IMPORT_ROWS)
+    #: §12.7zv: run the AI/regex enrichment half (the category-gate
+    #: suggestions) alongside the plan. The commit's own path never
+    #: enriches — the dry run may call the gate so the review grid can
+    #: show the proposed pairings before the user accepts them.
+    enrich: bool = True
 
     @field_validator("account")
     @classmethod
@@ -871,6 +876,14 @@ class ImportProcessResponse(BaseModel):
     #: Warnings for the review UI (a row the commit would reject, the
     #: account-less import note, …).
     warnings: List[str] = []
+    #: §12.7zv: the AI/regex enrichment half — the proposed category +
+    #: merchant-rule pairings for the plan's UNRULLED rows (the same
+    #: validated gate the rules-suggest endpoint runs). Empty on a
+    #: fail-safe error or ``enrich=False``.
+    suggestions: List[AiCategorySuggestion] = []
+    #: The fail-safe error string when the enrichment LLM call failed
+    #: (empty otherwise; the UI degrades to the manual create/map path).
+    suggest_error: str = ""
 
 
 class ImportBatchResponse(BaseModel):
@@ -2770,6 +2783,12 @@ class DocumentCommitRequest(BaseModel):
     #: rows to it — the user's name/number choice wins over the silent
     #: auto-create.
     account_specs: Optional[List[Optional[AccountSpec]]] = None
+    #: §12.7zv: run the AI/regex enrichment half (the category-gate
+    #: suggestions) alongside the plan for bank statements. The commit's
+    #: own path never enriches — the dry run may call the gate so the
+    #: review grid can show the proposed pairings before the user accepts
+    #: them. Other kinds ignore this flag.
+    enrich: bool = True
 
     @field_validator("filename")
     @classmethod

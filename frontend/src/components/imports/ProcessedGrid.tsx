@@ -2,10 +2,12 @@ import { useState } from "react";
 
 import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import { ProcessedEditDialog } from "@/components/imports/ProcessedEditDialog";
+import { ProcessedSuggestionsPanel } from "@/components/imports/ProcessedSuggestionsPanel";
+import { RowEditDialog } from "@/components/imports/RowEditDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { TriangleAlert } from "lucide-react";
+import { Pencil, TriangleAlert } from "lucide-react";
 import { formatDate, formatSignedMoney } from "@/lib/format";
 import {
   categorySourceBadgeVariant,
@@ -13,7 +15,12 @@ import {
   legLabel,
 } from "@/lib/imports";
 import { accountDisplayName } from "@/lib/accounts";
-import type { Account, IncomeSource, ProcessedRow } from "@/types";
+import type {
+  Account,
+  AiCategorySuggestion,
+  IncomeSource,
+  ProcessedRow,
+} from "@/types";
 
 /** The Edit-Selected choice the grid hands the parent (row keys → values). */
 export interface ProcessedSelection {
@@ -28,6 +35,13 @@ export interface ProcessedGridProps {
   duplicates: number;
   transfersCreated: number;
   warnings: string[];
+  /** §12.7zv: the Enrich half's validated proposals (empty on a fail-safe
+   *  error or ``enrich=false``). */
+  suggestions?: AiCategorySuggestion[];
+  /** §12.7zv: the enrichment's fail-safe error string ("" when clean). */
+  suggestError?: string;
+  /** §12.7zv: seed one accepted proposal — the parent re-processes after. */
+  onAcceptSuggestion?: (suggestion: AiCategorySuggestion) => void;
   /** The accounts for the Edit-Selected dialog's re-link Select. */
   accounts: Account[];
   /** The category names for the dialog's Category Select. */
@@ -58,6 +72,17 @@ export interface ProcessedGridProps {
  * summary counts and the multi-select "Edit Selected" dialog. Selection +
  * the dialog are shared by both pipelines (CSV and bank statement); the
  * parent owns the plan's lifecycle (re-sending on an applied edit).
+ *
+ * §12.7zv adds three review surfaces on top of the plan:
+ * - the **Enrich panel** (``ProcessedSuggestionsPanel``) — the process
+ *   response's validated category-rule proposals with per-proposal Accept;
+ * - the **suggested marker** — a row whose category is a *suggestion*
+ *   (``category_source`` ``new``/``fallback``) shows an amber "Suggested"
+ *   marker on its Category cell, so the user can spot the unruled rows at a
+ *   glance;
+ * - the per-row **"Edit row"** action — the row-end Edit button opens the
+ *   full-context ``RowEditDialog`` for that one row (the in-cell dropdowns
+ *   stay the fast path for single-field changes).
  */
 export function ProcessedGrid({
   rows,
@@ -65,6 +90,9 @@ export function ProcessedGrid({
   duplicates,
   transfersCreated,
   warnings,
+  suggestions,
+  suggestError,
+  onAcceptSuggestion,
   accounts,
   categories,
   sources,
@@ -73,6 +101,8 @@ export function ProcessedGrid({
   height = 420,
 }: ProcessedGridProps) {
   const [selectedKeys, setSelectedKeys] = useState<number[]>([]);
+  /** §12.7zv: the row whose full-context Edit dialog is open (null = closed). */
+  const [editingRow, setEditingRow] = useState<ProcessedRow | null>(null);
   const selectedRows = rows.filter((row) => selectedKeys.includes(rowKeyOf(row)));
 
   const columns: DataTableColumn<ProcessedRow>[] = [
@@ -102,10 +132,28 @@ export function ProcessedGrid({
       width: "sm",
     },
     {
+      // §12.7zv: the Category cell carries the suggested-vs-resolved
+      // marker — a ``new``/``fallback`` source is a SUGGESTION (amber
+      // "Suggested" marker); ``bank``/``mapped``/``rule`` are resolved
+      // (the provenance badge alone, no marker).
       id: "category",
       header: "Category",
       accessor: (row) => row.category ?? "",
       width: "sm",
+      cell: (row) => {
+        const suggested =
+          row.category_source === "new" || row.category_source === "fallback";
+        return (
+          <span className="inline-flex items-center gap-1">
+            <span>{row.category ?? ""}</span>
+            {suggested && (
+              <Badge variant={categorySourceBadgeVariant(row.category_source)}>
+                Suggested
+              </Badge>
+            )}
+          </span>
+        );
+      },
     },
     {
       id: "category_source",
@@ -116,6 +164,17 @@ export function ProcessedGrid({
           {categorySourceLabel(row.category_source)}
         </Badge>
       ),
+    },
+    {
+      id: "source",
+      header: "Source",
+      width: "sm",
+      cell: (row) =>
+        row.source_name === null || row.source_name === undefined || row.source_name === "" ? (
+          <span className="text-muted-foreground">—</span>
+        ) : (
+          row.source_name
+        ),
     },
     {
       id: "bucket",
@@ -176,10 +235,41 @@ export function ProcessedGrid({
         return <Badge variant="outline">Ready</Badge>;
       },
     },
+    {
+      // §12.7zv: the per-row full-context edit action — the row-end Edit
+      // button opens the RowEditDialog for this one row.
+      id: "edit",
+      header: "",
+      width: "sm",
+      cell: (row) => (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          aria-label={`Edit row ${row.line}`}
+          onClick={() => setEditingRow(row)}
+        >
+          <Pencil className="size-3.5" />
+        </Button>
+      ),
+    },
   ];
 
   return (
     <div className="space-y-3">
+      {(suggestions !== undefined && suggestions.length > 0) ||
+      (suggestError !== undefined && suggestError !== "") ||
+      onAcceptSuggestion !== undefined ? (
+        <ProcessedSuggestionsPanel
+          suggestions={suggestions ?? []}
+          suggestError={suggestError ?? ""}
+          busy={false}
+          onAccept={async (suggestion) => {
+            onAcceptSuggestion?.(suggestion);
+          }}
+        />
+      ) : null}
+
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant="outline">{importable} importable</Badge>
         {duplicates > 0 && (
@@ -251,6 +341,20 @@ export function ProcessedGrid({
             setSelectedKeys([]);
           }}
           onCancel={() => setSelectedKeys([])}
+        />
+      )}
+
+      {editingRow !== null && (
+        <RowEditDialog
+          row={editingRow}
+          accounts={accounts}
+          categories={categories}
+          sources={sources}
+          onApply={(choice) => {
+            onEdit([rowKeyOf(editingRow)], choice);
+            setEditingRow(null);
+          }}
+          onCancel={() => setEditingRow(null)}
         />
       )}
     </div>

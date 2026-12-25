@@ -36,7 +36,6 @@ import {
 import type { AccountDraft } from "@/components/forms/AccountCreateForm";
 import type { AccountKind } from "@/types";
 import { AccountCreateForm } from "@/components/forms/AccountCreateForm";
-import { AiCategorySuggestionsCard } from "@/components/imports/AiCategorySuggestionsCard";
 import {
   DOCUMENT_KINDS,
   bankRows,
@@ -487,15 +486,12 @@ export interface DocumentImportItemProps {
     rowKey: string,
     leg: "outflow" | "inflow" | "transfer" | null,
   ) => void;
-  /** §12.7zh-next: ask the AI for category + rule proposals for the bank
-   *  statement's unruled rows (the rows grid's rows + per-row category
-   *  choices). Absent = the card is not offered. */
-  onSuggest?: () => Promise<{
-    suggestions: AiCategorySuggestion[];
-    error: string;
-  }>;
-  /** §12.7zh-next: seed one accepted proposal (category + rule). */
-  onAcceptSuggestion?: (suggestion: AiCategorySuggestion) => Promise<void>;
+  /** §12.7zv: seed one accepted AI proposal from the processed stage — the
+   *  parent POSTs the accept endpoint, refetches the category list when the
+   *  accept created one, then re-processes so the plan reflects the new
+   *  rule. The card's pre-process ask/accept flow retired into this
+   *  post-process panel. */
+  onAcceptSuggestion?: (suggestion: AiCategorySuggestion) => void;
   /** True while this item's commit request is in flight (the create form's
    *  buttons disable with it). */
   createBusy?: boolean;
@@ -554,7 +550,6 @@ export function DocumentImportItem({
   onRowSourceOverride,
   onRowAccountOverride,
   onRowLegOverride,
-  onSuggest,
   onAcceptSuggestion,
   createBusy = false,
   onChangeKind,
@@ -989,6 +984,9 @@ export function DocumentImportItem({
                 duplicates={item.processed.duplicates}
                 transfersCreated={item.processed.transfers_created}
                 warnings={item.processed.warnings}
+                suggestions={item.processed.suggestions ?? []}
+                suggestError={item.processed.suggest_error ?? ""}
+                onAcceptSuggestion={onAcceptSuggestion}
                 accounts={accounts}
                 categories={categoryNames}
                 sources={sources}
@@ -1048,13 +1046,6 @@ export function DocumentImportItem({
                   return Promise.resolve();
                 }}
                 getRowId={(row) => bankRowKey(row)}
-              />
-            )}
-            {onSuggest !== undefined && (
-              <AiCategorySuggestionsCard
-                onSuggest={onSuggest}
-                onAcceptSuggestion={onAcceptSuggestion}
-                busy={busy}
               />
             )}
           </div>

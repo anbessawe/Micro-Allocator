@@ -35,6 +35,7 @@ from api.schemas import (
     AccountCreate,
     AccountResponse,
     AccountSpec,
+    AiCategorySuggestion,
     CommittedAccountLabel,
     DocumentCommitRequest,
     DocumentCommitResult,
@@ -2245,7 +2246,10 @@ def process_bank(
       request-level bind — the SAME bridge ``_commit_bank`` runs, so the
       per-row category choices resolve exactly as the commit resolves them;
     - the plan rows merge back at their original statement row indexes, so
-      the processed grid keeps the statement's own row order.
+      the processed grid keeps the statement's own row order;
+    - §12.7zv: the LAST group's plan call carries the enrichment gate
+      (``enrich``) so the response carries the statement's validated
+      suggestions + fail-safe error; earlier groups plan only.
     """
     if payload.fields is None:
         raise EditedFieldsError(
@@ -2275,7 +2279,13 @@ def process_bank(
     # group's planned transfer legs (with their statement row keys) and
     # pair the same ``(date, abs(amount))`` keys across groups.
     legs: List[Tuple[ProcessedRow, Decimal, int]] = []
-    for account, group in _bank_account_groups(fields_model):
+    groups = _bank_account_groups(fields_model)
+    # §12.7zv: the enrichment half rides the LAST group's plan call — the
+    # merged suggestions stay the single source (the inner calls with
+    # ``enrich=False`` return empty fields and merge nothing).
+    suggestions: List[AiCategorySuggestion] = []
+    suggest_error = ""
+    for index, (account, group) in enumerate(groups):
         group_rows = [row for _index, row in group]
         # The same bridge CSV + account the commit's bridge runs. The
         # bridge's line numbers are per-GROUP (its CSV header is line 1),
@@ -2340,8 +2350,17 @@ def process_bank(
                 # this group); the row-level re-link wins over it.
                 account_id=group_account_ids.get(account),
                 rows=clean_rows,
+                # §12.7zv: exactly ONE group's plan call carries the
+                # enrichment gate — the last group. Each earlier group's
+                # call plans only (the inner call merges nothing), so the
+                # merged suggestions below stay the single source and the
+                # gate runs once for the whole statement.
+                enrich=(payload.enrich and index == len(groups) - 1),
             ),
         )
+        if response.suggestions or response.suggest_error:
+            suggestions = response.suggestions
+            suggest_error = response.suggest_error
         planned_by_line: Dict[int, ProcessedRow] = {
             planned.line: planned for planned in response.rows
         }
@@ -2434,6 +2453,8 @@ def process_bank(
         duplicates=duplicates,
         transfers_created=transfers_created,
         warnings=warnings,
+        suggestions=suggestions,
+        suggest_error=suggest_error,
     )
 
 

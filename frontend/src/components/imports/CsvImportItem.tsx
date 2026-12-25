@@ -46,9 +46,7 @@ import { queueStatusLabel } from "@/lib/importQueue";
 import { formatDate, formatSignedMoney } from "@/lib/format";
 import type {
   AiCategorySuggestion,
-  AiCategorySuggestionResponse,
   Category,
-  CategorySuggestionAcceptResult,
   ImportAliasesResponse,
   ImportPreviewRow,
   Account,
@@ -254,6 +252,12 @@ export interface CsvImportItemProps {
   ) => void;
   /** Commits the resolved rows via the parent's runner. */
   onCommit: () => void;
+  /** §12.7zv: seed one accepted AI proposal from the processed stage — the
+   *  parent POSTs the accept endpoint, refetches the category list when the
+   *  accept created one, then re-processes so the plan reflects the new
+   *  rule. The card's pre-process ask/accept flow retired into this
+   *  post-process panel. */
+  onAcceptSuggestion?: (suggestion: AiCategorySuggestion) => void;
   /** Removes the item from the queue (pre-commit only). */
   onRemove: () => void;
   /** Re-runs the failed preview/commit. */
@@ -287,6 +291,7 @@ export function CsvImportItem({
   onAccountOverride,
   onLegOverride,
   onCommit,
+  onAcceptSuggestion,
   onRemove,
   onRetry,
   onProcess,
@@ -381,50 +386,10 @@ export function CsvImportItem({
     onPreview();
   }
 
-  /**
-   * §12.7y-next: ask the AI for the unruled-row proposals (the mapping
-   * panel's "Ask the AI" button). The panel owns the returned list (it
-   * renders + accepts them); this only relays the post. The backend's
-   * fail-safe error string rides through for the panel to show inline.
-   */
-  async function suggestRules(): Promise<{
-    suggestions: AiCategorySuggestion[];
-    error: string;
-  }> {
-    return api.post<AiCategorySuggestionResponse>("/api/imports/rules/suggest", {
-      csv_text: item.csvText,
-      account: item.account.trim(),
-    });
-  }
-
-  /**
-   * §12.7y-next: seed one accepted proposal — the accept endpoint creates
-   * the category (when new), seeds the rule and re-runs the engine — then
-   * re-preview so the seeded rows resolve at the new rule. The hub refetches
-   * the category list when the accept created one.
-   */
-  async function acceptSuggestion(suggestion: AiCategorySuggestion) {
-    const result = await api.post<CategorySuggestionAcceptResult>(
-      "/api/imports/rules/suggestions/accept",
-      {
-        patterns: [suggestion.pattern],
-        category: suggestion.category,
-        create_category: suggestion.create_category,
-        is_income: suggestion.is_income,
-      },
-    );
-    const seeded =
-      result.rule !== null ? `"${result.rule.pattern}"` : "(already seeded)";
-    toast.success(
-      `Rule seeded: ${seeded} → ${result.category} · ${result.rerun_updated} row(s) re-categorized`,
-    );
-    if (result.category_created) {
-      // The accept created a category — the hub refetches the category list
-      // so it shows up in every override/mapping Select immediately.
-      onCategoryCreated?.(result.category);
-    }
-    onPreview();
-  }
+  /** §12.7y-next: the AI-suggest POSTs retired from the mapping panel into
+   *  the processed stage (§12.7zv) — the process response carries the
+   *  proposals and the accept endpoint seeds one; ``onAcceptSuggestion``
+   *  relays the accept to the hub, which re-processes. */
 
   /**
    * Create a Banking account from the create-account form (the
@@ -680,6 +645,9 @@ export function CsvImportItem({
               duplicates={item.processed.duplicates}
               transfersCreated={item.processed.transfers_created}
               warnings={item.processed.warnings}
+              suggestions={item.processed.suggestions ?? []}
+              suggestError={item.processed.suggest_error ?? ""}
+              onAcceptSuggestion={onAcceptSuggestion}
               accounts={accounts}
               categories={categories.map((category) => category.name)}
               sources={sources}
@@ -727,8 +695,6 @@ export function CsvImportItem({
               onOverride={onOverride}
               onCreateCategory={createCategory}
               onMapAlias={mapAlias}
-              onSuggest={() => suggestRules()}
-              onAcceptSuggestion={acceptSuggestion}
               busy={busy}
             />
           </>

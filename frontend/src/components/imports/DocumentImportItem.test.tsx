@@ -9,6 +9,7 @@ Element.prototype.scrollIntoView = function scrollIntoView() {};
 import type { DocumentQueueItem } from "@/lib/importQueue";
 import type {
   Account,
+  AiCategorySuggestion,
   Category,
   DocumentKind,
   DocumentPreview,
@@ -575,7 +576,7 @@ describe("DocumentImportItem — lifecycle states", () => {
   });
 });
 
-describe("DocumentImportItem — AI category suggestions (§12.7zh-next)", () => {
+describe("DocumentImportItem — AI category suggestions (§12.7zv)", () => {
   function bankPreviewWithRows(): DocumentPreview {
     return preview({
       kind: "bank_statement",
@@ -616,60 +617,14 @@ describe("DocumentImportItem — AI category suggestions (§12.7zh-next)", () =>
     return item;
   }
 
-  it("renders nothing when onSuggest is absent", () => {
+  it("renders no AI card pre-process (the ask folded into processing)", () => {
     renderBankItemWithSuggestions();
     expect(
       screen.queryByText("AI category suggestions"),
     ).not.toBeInTheDocument();
-  });
-
-  it("renders the card and routes the ask through onSuggest", async () => {
-    const onSuggest = vi.fn(() =>
-      Promise.resolve({ suggestions: [], error: "" }),
-    );
-    renderBankItemWithSuggestions({ onSuggest });
-    expect(screen.getByText("AI category suggestions")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Ask the AI" }));
-    await waitFor(() => expect(onSuggest).toHaveBeenCalledTimes(1));
-  });
-
-  it("renders an accepted proposal and routes its Accept", async () => {
-    const onSuggest = vi.fn(() =>
-      Promise.resolve({
-        suggestions: [
-          {
-            pattern: "coffee shop",
-            category: "Food & Dining",
-            create_category: false,
-            is_income: false,
-            examples: ["COFFEE SHOP"],
-            reason: "It is a coffee shop.",
-          },
-        ],
-        error: "",
-      }),
-    );
-    const onAcceptSuggestion = vi.fn(() => Promise.resolve());
-    renderBankItemWithSuggestions({ onSuggest, onAcceptSuggestion });
-    fireEvent.click(screen.getByRole("button", { name: "Ask the AI" }));
     expect(
-      await screen.findByText(/"coffee shop" → Food & Dining/),
-    ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
-    await waitFor(() =>
-      expect(onAcceptSuggestion).toHaveBeenCalledWith(
-        expect.objectContaining({ pattern: "coffee shop" }),
-      ),
-    );
-  });
-
-  it("shows the fail-safe error string from the backend", async () => {
-    const onSuggest = vi.fn(() =>
-      Promise.resolve({ suggestions: [], error: "Fail-safe: LLM down." }),
-    );
-    renderBankItemWithSuggestions({ onSuggest });
-    fireEvent.click(screen.getByRole("button", { name: "Ask the AI" }));
-    expect(await screen.findByText("Fail-safe: LLM down.")).toBeInTheDocument();
+      screen.queryByRole("button", { name: "Ask the AI" }),
+    ).not.toBeInTheDocument();
   });
 });
 
@@ -1418,6 +1373,10 @@ describe("DocumentImportItem — bank processing stage (§12.7zp)", () => {
 
   function processedResult(
     rows: Partial<ProcessedRow>[] = [],
+    enrich: {
+      suggestions?: AiCategorySuggestion[];
+      suggestError?: string;
+    } = {},
   ): ImportProcessResult {
     return {
       rows: rows.map((row, index) => ({
@@ -1441,6 +1400,8 @@ describe("DocumentImportItem — bank processing stage (§12.7zp)", () => {
       duplicates: 0,
       transfers_created: 0,
       warnings: [],
+      suggestions: enrich.suggestions,
+      suggest_error: enrich.suggestError,
     };
   }
 
@@ -1452,6 +1413,8 @@ describe("DocumentImportItem — bank processing stage (§12.7zp)", () => {
     const onRowAccountOverride = vi.fn();
     const onRowCategoryOverride = vi.fn();
     const onRowSourceOverride = vi.fn();
+    const onAcceptSuggestion =
+      props.onAcceptSuggestion ?? vi.fn();
     render(
       <DocumentImportItem
         item={documentItem({
@@ -1473,10 +1436,11 @@ describe("DocumentImportItem — bank processing stage (§12.7zp)", () => {
         onToggleTin={vi.fn()}
         onCommit={vi.fn()}
         onProcess={onProcess}
+        onAcceptSuggestion={onAcceptSuggestion}
         {...props}
       />,
     );
-    return { onProcess, onRowAccountOverride, onRowCategoryOverride, onRowSourceOverride };
+    return { onProcess, onRowAccountOverride, onRowCategoryOverride, onRowSourceOverride, onAcceptSuggestion };
   }
 
   it("renders the processed grid instead of the bank rows grid once processed", () => {
@@ -1560,6 +1524,54 @@ describe("DocumentImportItem — bank processing stage (§12.7zp)", () => {
       "Entertainment",
     );
     expect(onProcess).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks a suggested category cell on the processed grid", () => {
+    renderBankProcessed({
+      processed: processedResult([
+        { category_source: "fallback", category: "Other Expenses" },
+      ]),
+    });
+    // The suggested marker rides the Category cell (amber "Suggested").
+    expect(screen.getAllByText("Suggested").length).toBeGreaterThan(0);
+  });
+
+  it("renders the panel's carried proposals and routes their Accept", () => {
+    const { onAcceptSuggestion } = renderBankProcessed(
+      {
+        processed: processedResult([{}], {
+          suggestions: [
+            {
+              pattern: "coffee shop",
+              category: "Food & Dining",
+              create_category: false,
+              is_income: false,
+              examples: ["COFFEE SHOP"],
+              reason: "",
+            },
+          ],
+        }),
+      },
+      { onAcceptSuggestion: vi.fn() },
+    );
+    expect(screen.getByText("AI category suggestions")).toBeInTheDocument();
+    expect(
+      screen.getByText(/"coffee shop" → Food & Dining/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    expect(onAcceptSuggestion).toHaveBeenCalledWith(
+      expect.objectContaining({ pattern: "coffee shop" }),
+    );
+  });
+
+  it("shows the fail-safe error inline from the process response", () => {
+    renderBankProcessed({
+      processed: processedResult([{}], {
+        suggestions: [],
+        suggestError: "Fail-safe: LLM down.",
+      }),
+    });
+    expect(screen.getByText("Fail-safe: LLM down.")).toBeInTheDocument();
   });
 });
 });

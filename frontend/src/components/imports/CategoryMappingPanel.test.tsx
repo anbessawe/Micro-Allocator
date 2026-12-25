@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import { CategoryMappingPanel } from "@/components/imports/CategoryMappingPanel";
 import type {
-  AiCategorySuggestion,
   Category,
   ImportPreview,
   ImportPreviewRow,
@@ -487,25 +486,14 @@ describe("within-import sanity", () => {
 });
 
 // ---------------------------------------------------------------------------
-// §12.7y-next: the AI suggestion card
+// §12.7zv: the AI suggestion card retired from this panel — the ask folded
+// into "Send to Processing" and the post-process result carries the
+// proposals (ProcessedSuggestionsPanel). The block keeps the panel's
+// no-decisions early-return covered.
 // ---------------------------------------------------------------------------
 
-function suggestion(
-  overrides: Partial<AiCategorySuggestion> = {},
-): AiCategorySuggestion {
-  return {
-    pattern: "some unrulled merchant",
-    category: "Merchandise",
-    create_category: true,
-    is_income: false,
-    examples: ["SOME UNRULLED MERCHANT"],
-    reason: "It is a merchant.",
-    ...overrides,
-  };
-}
-
-describe("CategoryMappingPanel — AI suggestions (§12.7y-next)", () => {
-  it("renders nothing when there is no suggest callback and no decisions", () => {
+describe("CategoryMappingPanel — AI suggestions retired (§12.7zv)", () => {
+  it("renders nothing when there are no decisions", () => {
     const source = preview([
       row({ category_source: "bank", bank_category: "Insurance" }),
     ]);
@@ -522,89 +510,10 @@ describe("CategoryMappingPanel — AI suggestions (§12.7y-next)", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("shows the AI card whenever an onSuggest callback exists", () => {
-    renderPanel({ onSuggest: vi.fn(() => Promise.resolve({ suggestions: [], error: "" })) });
-    expect(screen.getByText("AI category suggestions")).toBeInTheDocument();
+  it("renders no AI card even with decisions present", () => {
+    renderPanel();
     expect(
-      screen.getByRole("button", { name: "Ask the AI" }),
-    ).toBeInTheDocument();
-  });
-
-  it("calls onSuggest and renders the proposals with examples + reason", async () => {
-    const onSuggest = vi.fn(() =>
-      Promise.resolve({
-        suggestions: [suggestion()],
-        error: "",
-      }),
-    );
-    renderPanel({ onSuggest });
-    fireEvent.click(screen.getByRole("button", { name: "Ask the AI" }));
-    await waitFor(() => {
-      expect(onSuggest).toHaveBeenCalledTimes(1);
-    });
-    expect(
-      await screen.findByText(
-        '"some unrulled merchant" → Merchandise · payment (new category)',
-      ),
-    ).toBeInTheDocument();
-    expect(screen.getByText("SOME UNRULLED MERCHANT")).toBeInTheDocument();
-    expect(screen.getByText("It is a merchant.")).toBeInTheDocument();
-  });
-
-  it("shows the fail-safe error inline and the empty answer hint", async () => {
-    renderPanel({
-      onSuggest: vi.fn(() =>
-        Promise.resolve({
-          suggestions: [],
-          error: "Fail-safe: LLM_HOST is not configured",
-        }),
-      ),
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Ask the AI" }));
-    expect(
-      await screen.findByText(/Fail-safe: LLM_HOST is not configured/),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/no unruled families worth proposing/),
-    ).toBeInTheDocument();
-  });
-
-  it("calls onAcceptSuggestion with the proposal from the Accept button", async () => {
-    const onAcceptSuggestion = vi.fn(() => Promise.resolve());
-    renderPanel({
-      onSuggest: vi.fn(() =>
-        Promise.resolve({ suggestions: [suggestion()], error: "" }),
-      ),
-      onAcceptSuggestion,
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Ask the AI" }));
-    const accept = await screen.findByRole("button", { name: "Accept" });
-    fireEvent.click(accept);
-    await waitFor(() => {
-      expect(onAcceptSuggestion).toHaveBeenCalledWith(
-        expect.objectContaining({ pattern: "some unrulled merchant" }),
-      );
-    });
-  });
-
-  it("renders the inline destructive alert when a callback rejects", async () => {
-    renderPanel({
-      onSuggest: vi.fn(() => Promise.reject(new Error("suggest boom"))),
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Ask the AI" }));
-    await waitFor(() => {
-      expect(screen.getByText("Category decision failed")).toBeInTheDocument();
-      expect(screen.getByText("suggest boom")).toBeInTheDocument();
-    });
-  });
-
-  it("disables Ask the AI while busy", () => {
-    renderPanel({
-      onSuggest: vi.fn(() => Promise.resolve({ suggestions: [], error: "" })),
-      busy: true,
-    });
-    expect(
-      screen.getByRole("button", { name: "Ask the AI" }),
-    ).toBeDisabled();
+      screen.queryByText("AI category suggestions"),
+    ).not.toBeInTheDocument();
   });
 });

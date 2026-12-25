@@ -1513,9 +1513,12 @@ def process_import(
     The review UI's "Send to Processing" step: the same validation, dedupe,
     bucket derivation and transfer pairing as the commit, returned as
     planned rows (category, bucket, account, leg) WITHOUT inserting
-    anything. Deterministic and AI-free — the result is exactly what the
-    commit will stamp, so the processed grid is the final shape the user
-    reviews before committing.
+    anything. The plan half is deterministic — exactly what the commit
+    will stamp, so the processed grid is the final shape the user reviews
+    before committing. §12.7zv folds in the Enrich half: when ``enrich``
+    is set (the default), the response ALSO carries the validated
+    category-gate suggestions for the plan's unruled rows — the same
+    gate the rules-suggest endpoint runs. The commit path never enriches.
     """
     plan = _plan_import(
         db,
@@ -1607,12 +1610,43 @@ def process_import(
             "No account supplied — duplicate detection still works for future "
             "imports but cannot distinguish accounts."
         )
+    # §12.7zv: the Enrich half — the same validated gate the rules-suggest
+    # endpoint runs, on the process input's rows. The family core's
+    # ``bank_category`` rides the row's category ONLY when the input's own
+    # ``category_source`` says the category came from the bank's label
+    # (``bank``/``mapped``) — that re-claims the row at the chain's bank
+    # step, exactly like a CSV's Category column. A ``rule``/``fallback``/
+    # ``new`` row's category is the app's own resolved choice (the sign
+    # fallback or an undecided new-label proposal), so those rows pass an
+    # empty label and the chain's rule/transfer steps decide whether they
+    # stay unruled — the gate proposes only for the genuinely unruled.
+    suggestions: List[AiCategorySuggestion] = []
+    suggest_error = ""
+    if payload.enrich:
+        enriched = _propose_for_rows(
+            db,
+            [
+                (
+                    row.date,
+                    row.description,
+                    row.amount,
+                    row.category
+                    if row.category_source in ("bank", "mapped")
+                    else "",
+                )
+                for row in payload.rows
+            ],
+        )
+        suggestions = enriched.suggestions
+        suggest_error = enriched.error
     return ImportProcessResponse(
         rows=rows,
         importable=importable,
         duplicates=duplicates,
         transfers_created=len(plan.pair_plans),
         warnings=warnings,
+        suggestions=suggestions,
+        suggest_error=suggest_error,
     )
 
 
@@ -2338,6 +2372,45 @@ def _statement_suggestion_rows(
     return rows
 
 
+def _propose_for_rows(
+    db: Session,
+    rows: List[Tuple[Optional[date], str, Decimal, str]],
+) -> AiCategorySuggestionResponse:
+    """The shared gate call for BOTH process-enrichment sources (§12.7zv).
+
+    Groups ``rows`` into unruled families (:func:`_unruled_families_for_rows`),
+    runs the SAME category gate + validation chain
+    :func:`propose_category_suggestion` applies, and returns the validated
+    proposals (empty + the fail-safe error on any LLM failure). The CSV
+    process path feeds its ``ProcessedInputRow``s here; the documents
+    process path feeds its per-group bridge rows. The statements suggest
+    path keeps its own ``_unruled_families`` CSV-parse entry.
+    """
+    families = _unruled_families_for_rows(db, rows)
+    if not families:
+        return AiCategorySuggestionResponse(suggestions=[], error="")
+
+    from ai import gate as ai_gate  # lazy: keeps this module LLM-free on import
+    from api.config import get_settings
+
+    settings = get_settings()
+    context = _summarize_gate_context(families, _category_map(db))
+    result = ai_gate.ask_category_gate(
+        context,
+        model=settings.llm_model,
+        timeout=settings.llm_timeout,
+    )
+    if not result.ok:
+        return AiCategorySuggestionResponse(
+            suggestions=[], error=result.error or "Category gate failed"
+        )
+    raw = [item.model_dump() for item in result.suggestions]
+    validated = _validate_ai_suggestions(db, raw, families)
+    return AiCategorySuggestionResponse(
+        suggestions=[AiCategorySuggestion(**item) for item in validated]
+    )
+
+
 def propose_category_suggestion(
     db: Session, payload: AiCategorySuggestionRequest
 ) -> AiCategorySuggestionResponse:
@@ -2356,11 +2429,22 @@ def propose_category_suggestion(
     """
     if payload.csv_text.strip() != "":
         families = _unruled_families(db, payload)
-    else:
-        families = _unruled_families_for_rows(db, _statement_suggestion_rows(payload))
-    if not families:
-        return AiCategorySuggestionResponse(suggestions=[], error="")
+        if not families:
+            return AiCategorySuggestionResponse(suggestions=[], error="")
+        return _propose_for_families(db, families)
+    return _propose_for_rows(db, _statement_suggestion_rows(payload))
 
+
+def _propose_for_families(
+    db: Session,
+    families: List[Tuple[str, Decimal, List[str]]],
+) -> AiCategorySuggestionResponse:
+    """The gate-call tail of :func:`_propose_for_rows` (families already known).
+
+    Used by the CSV-text suggest path: the families come from
+    :func:`_unruled_families` (a full CSV re-parse), which the shared
+    row-based helper cannot reuse.
+    """
     from ai import gate as ai_gate  # lazy: keeps this module LLM-free on import
     from api.config import get_settings
 

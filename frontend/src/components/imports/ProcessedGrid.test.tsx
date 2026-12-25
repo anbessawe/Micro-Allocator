@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ProcessedGrid } from "@/components/imports/ProcessedGrid";
@@ -211,5 +211,105 @@ describe("ProcessedGrid (§12.7zp)", () => {
     expect(screen.getByRole("button", { name: /Edit selected \(1\)/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Clear selection" }));
     expect(screen.getByRole("button", { name: /Edit selected$/ })).toBeDisabled();
+  });
+});
+
+describe("ProcessedGrid — the Enrich panel + markers (§12.7zv)", () => {
+  it("marks a suggested category cell (new/fallback) and leaves resolved rows plain", () => {
+    renderGrid([
+      row(),
+      row({
+        line: 3,
+        description: "COFFEE SHOP",
+        amount: "-4.50",
+        category: "Other Expenses",
+        category_source: "fallback",
+        bucket: "payment",
+      }),
+    ]);
+    // The suggested row carries the amber "Suggested" marker on its
+    // Category cell; the resolved row does not.
+    expect(screen.getAllByText("Suggested").length).toBe(1);
+  });
+
+  it("renders the Enrich panel with the carried proposals + accept", () => {
+    const onAcceptSuggestion = vi.fn();
+    renderGrid([row()], {
+      suggestions: [
+        {
+          pattern: "coffee shop",
+          category: "Food & Dining",
+          create_category: false,
+          is_income: false,
+          examples: ["Coffee shop"],
+          reason: "It is a coffee shop.",
+        },
+      ],
+      suggestError: "",
+      onAcceptSuggestion,
+    });
+    expect(screen.getByText("AI category suggestions")).toBeInTheDocument();
+    expect(
+      screen.getByText(/"coffee shop" → Food & Dining/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("It is a coffee shop.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    expect(onAcceptSuggestion).toHaveBeenCalledWith(
+      expect.objectContaining({ pattern: "coffee shop" }),
+    );
+  });
+
+  it("shows the fail-safe error inline when the gate failed", () => {
+    renderGrid([row()], {
+      suggestions: [],
+      suggestError: "Fail-safe: LLM down.",
+    });
+    expect(screen.getByText("Fail-safe: LLM down.")).toBeInTheDocument();
+    // No proposals to render, but the panel still shows (the error path).
+    expect(screen.getByText("AI category suggestions")).toBeInTheDocument();
+  });
+
+  it("renders no panel when the process response carried none", () => {
+    renderGrid([row()]);
+    expect(
+      screen.queryByText("AI category suggestions"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("opens the per-row Edit dialog from the row-end Edit action", () => {
+    const { onEdit } = renderGrid([row()]);
+    fireEvent.click(screen.getByRole("button", { name: "Edit row 2" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(/Edit row 2/)).toBeInTheDocument();
+    // The dialog pre-fills the row's own category (full-context editor).
+    expect(within(dialog).getByText("Salary")).toBeInTheDocument();
+    // Apply a category change through the dialog's own select.
+    fireEvent.click(screen.getByLabelText("Category for this row"));
+    fireEvent.click(screen.getByRole("option", { name: "Food & Dining" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(onEdit).toHaveBeenCalledWith([2], {
+      category: "Food & Dining",
+      accountId: null,
+      sourceId: null,
+      leg: null,
+    });
+  });
+
+  it("closes the row Edit dialog on Cancel", () => {
+    renderGrid([row()]);
+    fireEvent.click(screen.getByRole("button", { name: "Edit row 2" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("shows the Source column for rows carrying a source", () => {
+    renderGrid([
+      row({
+        source_id: 7,
+        source_name: "ACME ROBOTICS",
+      }),
+    ]);
+    expect(screen.getByText("Source")).toBeInTheDocument();
+    expect(screen.getByText("ACME ROBOTICS")).toBeInTheDocument();
   });
 });

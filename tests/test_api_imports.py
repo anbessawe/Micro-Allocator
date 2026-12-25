@@ -3100,3 +3100,108 @@ def test_process_requires_a_row(client: TestClient) -> None:
         "/api/imports/process", json={"account": "checking", "rows": []}
     )
     assert response.status_code == 422, response.text
+
+
+def test_process_carries_suggestions_for_unruled_rows(
+    client: TestClient, monkeypatch
+) -> None:
+    """§12.7zv: the process response's Enrich half — the same validated
+    gate the rules-suggest endpoint runs rides the dry run: a row no rule/
+    alias/label/transfer claimed yields a proposal (pattern + category)."""
+    _login(client)
+    _patch_gate(
+        monkeypatch,
+        [
+            {
+                "pattern": "some unrulled merchant",
+                "category": "Food & Dining",
+                "create_category": False,
+                "is_income": False,
+                "examples": ["SOME UNRULLED MERCHANT"],
+                "reason": "grocery-style merchant",
+            },
+        ],
+    )
+    body = _process_rows(
+        client,
+        [
+            {
+                "line": 2,
+                "date": "2026-03-12",
+                "description": "SOME UNRULLED MERCHANT",
+                "amount": "-9.99",
+                "category": "Other Expenses",
+                # A fallback-row choice never claims the row at the chain's
+                # bank step — the gate still proposes for it.
+                "category_source": "fallback",
+            },
+        ],
+    )
+    assert body["suggestions"] == [
+        {
+            "pattern": "some unrulled merchant",
+            "category": "Food & Dining",
+            "create_category": False,
+            "is_income": False,
+            "examples": ["SOME UNRULLED MERCHANT"],
+            "reason": "grocery-style merchant",
+        }
+    ]
+    assert body["suggest_error"] == ""
+
+
+def test_process_enrichment_fails_safe_without_llm(client: TestClient) -> None:
+    """No LLM host configured → the enrichment fail-safes: empty
+    suggestions + the fail-safe error (never an exception)."""
+    _login(client)
+    body = _process_rows(
+        client,
+        [
+            {
+                "line": 2,
+                "date": "2026-03-12",
+                "description": "SOME UNRULLED MERCHANT",
+                "amount": "-9.99",
+                "category": "Other Expenses",
+                "category_source": "fallback",
+            },
+        ],
+    )
+    assert body["suggestions"] == []
+    assert "Fail-safe" in body["suggest_error"]
+
+
+def test_process_with_enrich_false_skips_the_gate(
+    client: TestClient, monkeypatch
+) -> None:
+    """``enrich=False`` keeps the process deterministic: no gate call, no
+    suggestions (the commit path's contract)."""
+    _login(client)
+    calls: list = []
+
+    def _counting_gate(summary: str, model: str = "m", timeout: float = 60.0):
+        calls.append(summary)
+        from ai.gate import CategorySuggestionResult
+
+        return CategorySuggestionResult(suggestions=[], error=None)
+
+    from ai import gate as ai_gate
+
+    monkeypatch.setattr(ai_gate, "ask_category_gate", _counting_gate)
+    body = _process_rows(
+        client,
+        [
+            {
+                "line": 2,
+                "date": "2026-03-12",
+                "description": "SOME UNRULLED MERCHANT",
+                "amount": "-9.99",
+                "category": "Other Expenses",
+                "category_source": "fallback",
+            },
+        ],
+        enrich=False,
+    )
+    assert calls == []
+    assert body["suggestions"] == []
+    assert body["suggest_error"] == ""

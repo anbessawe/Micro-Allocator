@@ -1152,6 +1152,14 @@ export interface ImportProcessResult {
   /** Completed transfer pairs the commit would create. */
   transfers_created: number;
   warnings: string[];
+  /** §12.7zv: the Enrich half — the validated category + merchant-rule
+   *  proposals for the plan's unruled rows (empty on a fail-safe error or
+   *  ``enrich=false``). Optional so local fixtures stay valid; the queue
+   *  always receives it from the process POST. */
+  suggestions?: AiCategorySuggestion[];
+  /** §12.7zv: the fail-safe error string when the enrichment LLM call
+   *  failed (empty otherwise; the UI degrades to the manual path). */
+  suggest_error?: string;
 }
 
 export interface ImportCommitResult {

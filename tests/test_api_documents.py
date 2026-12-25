@@ -49,6 +49,7 @@ from api.database import SessionLocal  # noqa: E402
 from api.models import MortgageStatement  # noqa: E402
 from api.services.process_doc import mortgage_payoff_plan  # noqa: E402
 from api.services.process_doc import suggest_account_label  # noqa: E402
+from tests.test_api_imports import _patch_gate  # noqa: E402
 
 W2_TEXT = (
     "Form W-2 Wage and Earned Statement\n"
@@ -3098,6 +3099,7 @@ def _process_bank(
     *,
     fields: dict,
     kind: str = "bank_statement",
+    enrich: bool = True,
 ) -> object:
     """POST /api/documents/process with edited fields (dry run)."""
     return client.post(
@@ -3108,6 +3110,7 @@ def _process_bank(
             "text": "Bank statement for processing testing",
             "kind": kind,
             "fields": fields,
+            "enrich": enrich,
         },
     )
 
@@ -3428,3 +3431,115 @@ def test_process_bank_respects_the_row_level_leg_override(
     assert first["leg_partner_line"] == 3
     assert second["leg"] == "inflow"
     assert second["leg_partner_line"] == 2
+
+
+def test_process_bank_carries_suggestions_for_unruled_rows(
+    client: TestClient, monkeypatch
+) -> None:
+    """§12.7zv: the bank statement's Enrich half — the last group's plan
+    call runs the gate, and the response carries the validated proposals
+    for the statement's unruled rows."""
+    _login(client)
+    _patch_gate(
+        monkeypatch,
+        [
+            {
+                "pattern": "some unrulled merchant",
+                "category": "Food & Dining",
+                "create_category": False,
+                "is_income": False,
+                "examples": ["SOME UNRULLED MERCHANT"],
+                "reason": "grocery-style merchant",
+            },
+        ],
+    )
+    response = _process_bank(
+        client,
+        monkeypatch,
+        fields={
+            "account": "checking",
+            "rows": [
+                {
+                    "date": "2026-01-15",
+                    "description": "SOME UNRULLED MERCHANT",
+                    "amount": "-9.99",
+                },
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["suggestions"] == [
+        {
+            "pattern": "some unrulled merchant",
+            "category": "Food & Dining",
+            "create_category": False,
+            "is_income": False,
+            "examples": ["SOME UNRULLED MERCHANT"],
+            "reason": "grocery-style merchant",
+        }
+    ]
+    assert body["suggest_error"] == ""
+
+
+def test_process_bank_enrichment_fails_safe_without_llm(
+    client: TestClient,
+) -> None:
+    """No LLM host configured → the bank enrichment fail-safes: empty
+    suggestions + the fail-safe error (never an exception)."""
+    _login(client)
+    response = _process_bank(
+        client,
+        fields={
+            "account": "checking",
+            "rows": [
+                {
+                    "date": "2026-01-15",
+                    "description": "SOME UNRULLED MERCHANT",
+                    "amount": "-9.99",
+                },
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["suggestions"] == []
+    assert "Fail-safe" in body["suggest_error"]
+
+
+def test_process_bank_with_enrich_false_skips_the_gate(
+    client: TestClient, monkeypatch
+) -> None:
+    """``enrich=False`` keeps the bank process deterministic: no gate
+    call, no suggestions."""
+    _login(client)
+    calls: list = []
+
+    def _counting_gate(summary: str, model: str = "m", timeout: float = 60.0):
+        calls.append(summary)
+        from ai.gate import CategorySuggestionResult
+
+        return CategorySuggestionResult(suggestions=[], error=None)
+
+    from ai import gate as ai_gate
+
+    monkeypatch.setattr(ai_gate, "ask_category_gate", _counting_gate)
+    response = _process_bank(
+        client,
+        fields={
+            "account": "checking",
+            "rows": [
+                {
+                    "date": "2026-01-15",
+                    "description": "SOME UNRULLED MERCHANT",
+                    "amount": "-9.99",
+                },
+            ],
+        },
+        enrich=False,
+    )
+    assert response.status_code == 200, response.text
+    assert calls == []
+    body = response.json()
+    assert body["suggestions"] == []
+    assert body["suggest_error"] == ""

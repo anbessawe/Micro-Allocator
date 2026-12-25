@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { Field } from "@/components/forms/Field";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -9,6 +10,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { categorySourceLabel } from "@/lib/imports";
 import type { Account, IncomeSource, ProcessedRow } from "@/types";
 
 /** The "no change" sentinel for the dialog's selects. */
@@ -46,6 +48,38 @@ function commonValue<T>(rows: ProcessedRow[], pick: (row: ProcessedRow) => T | n
     }
   }
   return best;
+}
+
+/** §12.7zv: one possible-change block — the field's derived value across the
+ *  selected rows, its provenance and the current select value, so the user
+ *  reviews what the plan derived BEFORE deciding to accept or keep. */
+function PossibleChange({
+  label,
+  value,
+  provenance,
+  hint,
+}: {
+  label: string;
+  value: string;
+  provenance: string | null;
+  hint: string;
+}) {
+  return (
+    <div className="space-y-0.5 rounded-md border bg-muted/30 p-2">
+      <div className="flex items-center gap-2">
+        <span className="text-xs font-medium text-muted-foreground">
+          {label}
+        </span>
+        <span className="text-xs font-medium text-foreground">{value}</span>
+        {provenance !== null && (
+          <Badge variant="outline" className="text-[10px]">
+            {provenance}
+          </Badge>
+        )}
+      </div>
+      <p className="text-[11px] text-muted-foreground">{hint}</p>
+    </div>
+  );
 }
 
 /**
@@ -116,6 +150,25 @@ export function ProcessedEditDialog({
   // among them (the derivation is per-row; the dialog states it plainly).
   const derivedBucket = commonValue(rows, (row) => row.bucket);
 
+  // §12.7zv: the possible-changes review — what the plan DERIVED per field
+  // across the selected rows (the common value + its provenance), so the
+  // user reviews the derivation before deciding to accept it or keep each
+  // row's own. Derived categories carry their suggestion-source badge; a
+  // derived source shows its name; the derived leg shows its direction.
+  const derivedCategory = commonValue(rows, (row) => row.category);
+  const derivedCategorySource = commonValue(
+    rows,
+    (row) => row.category_source,
+  );
+  const derivedSourceName = commonValue(rows, (row) => row.source_name ?? null);
+  const derivedAccountLabel = commonValue(
+    rows,
+    (row) => row.account?.label ?? null,
+  );
+  const derivedLeg = commonValue(rows, (row) => row.leg);
+  const suggestedCategory =
+    derivedCategorySource === "new" || derivedCategorySource === "fallback";
+
   const sortedSources = [...sources].sort((left, right) =>
     left.name.localeCompare(right.name),
   );
@@ -152,6 +205,68 @@ export function ProcessedEditDialog({
             The choice applies to every selected row; rows you do not touch
             keep their own values. Applying re-previews the plan.
           </p>
+        </div>
+
+        {/* §12.7zv: the possible-changes review — the plan's per-field
+            derivations across the selected rows (the derived value + its
+            provenance), so the user sees WHAT the plan derived before
+            accepting it or keeping each row's own. */}
+        <div className="space-y-2 rounded-lg border bg-muted/20 p-3">
+          <p className="text-xs font-medium text-muted-foreground">
+            Possible changes the plan derived
+          </p>
+          {derivedCategory !== null && (
+            <PossibleChange
+              label="Category"
+              value={derivedCategory}
+              provenance={
+                derivedCategorySource !== null
+                  ? categorySourceLabel(derivedCategorySource)
+                  : null
+              }
+              hint={
+                suggestedCategory
+                  ? "A suggestion (not yet resolved) — accept it or pick a confirmed category."
+                  : "Resolved by the rule chain — accept it or keep each row's own."
+              }
+            />
+          )}
+          {derivedSourceName !== null && (
+            <PossibleChange
+              label="Source"
+              value={derivedSourceName}
+              provenance={null}
+              hint="Derived from the description's family label — accept it or keep each row's own."
+            />
+          )}
+          {derivedAccountLabel !== null && (
+            <PossibleChange
+              label="Account"
+              value={derivedAccountLabel}
+              provenance={null}
+              hint="The resolved binding — accept it or re-link the rows."
+            />
+          )}
+          {derivedLeg !== null && (
+            <PossibleChange
+              label="Leg"
+              value={
+                derivedLeg === "outflow"
+                  ? "Outflow"
+                  : derivedLeg === "inflow"
+                    ? "Inflow"
+                    : "Transfer (unpaired)"
+              }
+              provenance={null}
+              hint="The plan's transfer-pair stamp — accept it or set the direction."
+            />
+          )}
+          <PossibleChange
+            label="Bucket"
+            value={derivedBucket === null ? "untagged" : derivedBucket}
+            provenance={null}
+            hint="Derived from the account kind + the row's sign — read-only."
+          />
         </div>
 
         <Field label="Category" htmlFor="process-edit-category">

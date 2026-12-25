@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import type { CsvQueueItem } from "@/lib/importQueue";
 import type {
   Account,
+  AiCategorySuggestion,
   Category,
   ImportPreview,
   ImportPreviewRow,
@@ -138,10 +139,47 @@ interface ItemHandlers {
   onCategoryCreated: (name: string) => void;
   onCommit: () => void;
   onProcess?: () => void;
+  /** §12.7zv: the processed stage's accept-suggestion relay. */
+  onAcceptSuggestion?: (suggestion: unknown) => void;
   onRemove: () => void;
   onRetry: () => void;
   /** The accounts prop (§12.7zp: the Edit dialog's account list). */
   accounts?: Account[];
+}
+
+/** The processed result with an optional Enrich half (§12.7zv). */
+function processedResult(
+  rows: Partial<ProcessedRow>[] = [],
+  enrich: {
+    suggestions?: AiCategorySuggestion[];
+    suggestError?: string;
+  } = {},
+): ImportProcessResult {
+  return {
+    rows: rows.map((row, index) => ({
+      line: index + 1,
+      date: "2026-01-15",
+      description: "Coffee shop",
+      amount: "-4.50",
+      category: "Food & Dining",
+      category_source: "bank",
+      bucket: "payment",
+      account_id: null,
+      account: null,
+      source_id: null,
+      leg: null,
+      leg_partner_line: null,
+      duplicate: false,
+      errors: [],
+      ...row,
+    })),
+    importable: rows.length,
+    duplicates: 0,
+    transfers_created: 0,
+    warnings: [],
+    suggestions: enrich.suggestions,
+    suggest_error: enrich.suggestError,
+  };
 }
 
 const SOURCES: IncomeSource[] = [
@@ -705,9 +743,17 @@ describe("CsvImportItem — account match suggestion", () => {
 // §12.7y-next: the AI suggestion wiring (suggest + accept POSTs)
 // ---------------------------------------------------------------------------
 
-describe("CsvImportItem — AI suggestions (§12.7y-next)", () => {
-  function renderItemWithPreview() {
-    return renderItem(
+describe("CsvImportItem — AI suggestions (§12.7zv)", () => {
+  // The mapping panel's AI suggestion card retired into the processed
+  // stage (§12.7zv): the process response carries the proposals and the
+  // ProcessedSuggestionsPanel renders + accepts them. The pre-preview
+  // "Ask the AI" ask is gone — no /rules/suggest POST from this item.
+
+  it("posts no /rules/suggest from the item before processing", () => {
+    // A pre-preview item renders no AI card at all: the ask folded into
+    // "Send to Processing" and the post-process result carries the
+    // proposals.
+    renderItem(
       csvItem({
         status: "review",
         preview: preview([
@@ -715,100 +761,67 @@ describe("CsvImportItem — AI suggestions (§12.7y-next)", () => {
             category_source: "fallback",
             category: "Other Expenses",
             bank_category: null,
-    bucket: null,
-    leg: null,
-    leg_partner_line: null,
-    source_id: null,
+            bucket: null,
+            leg: null,
+            leg_partner_line: null,
+            source_id: null,
           }),
         ]),
       }),
     );
-  }
+    expect(
+      screen.queryByRole("button", { name: "Ask the AI" }),
+    ).not.toBeInTheDocument();
+    expect(api.post).not.toHaveBeenCalled();
+  });
 
-  function suggestionResponse(
-    suggestions: unknown[] = [],
-    error = "",
-  ): { suggestions: unknown[]; error: string } {
-    return { suggestions, error };
-  }
-
-  it("posts /rules/suggest with the CSV text when Ask the AI is clicked", async () => {
-    const post = vi.mocked(api.post);
-    post.mockResolvedValue(suggestionResponse() as never);
-    renderItemWithPreview();
-    fireEvent.click(screen.getByRole("button", { name: "Ask the AI" }));
-    await waitFor(() =>
-      expect(post).toHaveBeenCalledWith(
-        "/api/imports/rules/suggest",
-        expect.objectContaining({
-          csv_text: expect.stringContaining("2026-01-15"),
-          account: "capital-one-2026",
+  it("shows the fail-safe error inline from the process response", () => {
+    // The Enrich half's fail-safe error renders inline on the processed
+    // panel (the process response carries it; the panel degrades to the
+    // manual create/map decisions).
+    renderItem(
+      csvItem({
+        status: "review",
+        preview: preview([row()]),
+        processed: processedResult([{}], {
+          suggestions: [],
+          suggestError: "Fail-safe: LLM_HOST is not configured",
         }),
-      ),
+      }),
     );
+    expect(
+      screen.getByText(/Fail-safe: LLM_HOST is not configured/),
+    ).toBeInTheDocument();
   });
 
-  it("renders a returned proposal and accepts it via the accept endpoint", async () => {
-    const post = vi.mocked(api.post);
-    post.mockResolvedValue(
-      suggestionResponse([
-        {
-          pattern: "some unrulled merchant",
-          category: "Merchandise",
-          create_category: true,
-          is_income: false,
-          examples: ["SOME UNRULLED MERCHANT"],
-          reason: "It is a merchant.",
-        },
-      ]) as never,
+  it("renders the panel's carried proposals and routes their Accept", () => {
+    const handlers = renderItem(
+      csvItem({
+        status: "review",
+        preview: preview([row()]),
+        processed: processedResult([{}], {
+          suggestions: [
+            {
+              pattern: "coffee shop",
+              category: "Food & Dining",
+              create_category: false,
+              is_income: false,
+              examples: ["Coffee shop"],
+              reason: "It is a coffee shop.",
+            },
+          ],
+        }),
+      }),
+      { onAcceptSuggestion: vi.fn() },
     );
-    const handlers = renderItemWithPreview();
-    fireEvent.click(screen.getByRole("button", { name: "Ask the AI" }));
-    const accept = await screen.findByRole("button", { name: "Accept" });
-    post.mockResolvedValue({
-      category_created: true,
-      category: "Merchandise",
-      rule: {
-        id: 1,
-        pattern: "some unrulled merchant",
-        category: "Merchandise",
-        priority: 0,
-        created_at: "2026-01-15T00:00:00Z",
-        updated_at: "2026-01-15T00:00:00Z",
-      },
-      rerun_updated: 1,
-    } as never);
-    fireEvent.click(accept);
-    await waitFor(() =>
-      expect(post).toHaveBeenCalledWith(
-        "/api/imports/rules/suggestions/accept",
-        {
-          patterns: ["some unrulled merchant"],
-          category: "Merchandise",
-          create_category: true,
-          is_income: false,
-        },
-      ),
-    );
-    // The accept created a category + re-previews: the hub's category
-    // refetch and the item's re-preview both fire.
-    expect(handlers.onCategoryCreated).toHaveBeenCalledWith("Merchandise");
-    expect(handlers.onPreview).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows the fail-safe error inline without throwing", async () => {
-    const post = vi.mocked(api.post);
-    post.mockResolvedValue(
-      suggestionResponse([], "Fail-safe: LLM_HOST is not configured") as never,
-    );
-    renderItemWithPreview();
-    fireEvent.click(screen.getByRole("button", { name: "Ask the AI" }));
+    expect(screen.getByText("AI category suggestions")).toBeInTheDocument();
     expect(
-      await screen.findByText(/Fail-safe: LLM_HOST is not configured/),
+      screen.getByText(/"coffee shop" → Food & Dining/),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText(/no unruled families worth proposing/),
-    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    expect(handlers.onAcceptSuggestion).toHaveBeenCalledWith(
+      expect.objectContaining({ pattern: "coffee shop" }),
+    );
   });
 });
 

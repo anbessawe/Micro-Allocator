@@ -6,64 +6,45 @@ import { Button } from "@/components/ui/button";
 import { safeErrorMessage } from "@/lib/format";
 import type { AiCategorySuggestion } from "@/types";
 
-export interface AiCategorySuggestionsCardProps {
-  /** Ask the AI for category + rule proposals for the unruled rows.
-   *  ``error`` is the backend's fail-safe string (shown inline); a thrown
-   *  rejection renders the inline destructive alert. */
-  onSuggest: () => Promise<{ suggestions: AiCategorySuggestion[]; error: string }>;
-  /** Seed one accepted proposal (category + rule). A thrown rejection
-   *  renders the inline destructive alert. */
-  onAcceptSuggestion?: (suggestion: AiCategorySuggestion) => Promise<void>;
+export interface ProcessedSuggestionsPanelProps {
+  /** The validated proposals the process response carried (empty on a
+   *  fail-safe error or ``enrich=false``). */
+  suggestions: AiCategorySuggestion[];
+  /** The backend's fail-safe error string ("" when the gate succeeded). */
+  suggestError: string;
   /** Disables every control while a parent action is in flight. */
   busy?: boolean;
+  /** Seed one accepted proposal (category + rule). The parent re-processes
+   *  after the accept so the plan reflects the new rule. A thrown rejection
+   *  renders the inline destructive alert. */
+  onAccept: (suggestion: AiCategorySuggestion) => Promise<void>;
 }
 
 /**
- * §12.7y-next: the reusable "AI category suggestions" card — extracted
- * from ``CategoryMappingPanel`` so BOTH import pipelines can offer it (the
- * CSV path mounts it through the panel; the statements path mounts it
- * directly in ``DocumentImportItem``, §12.7zh-next). Owns its own ask/
- * accept state; callback rejections render as an inline destructive alert.
+ * §12.7zv: the post-process "AI category suggestions" panel — the Enrich
+ * half of the processed review. The process response already carries the
+ * validated proposals (the same gate the rules-suggest endpoint runs), so
+ * this panel only renders + accepts them: no "Ask the AI" round-trip (the
+ * ask folded into "Send to Processing"). Accepting seeds the proposal's
+ * category + merchant rule and the parent re-processes so the plan reflects
+ * the new rule. A callback rejection renders as an inline destructive alert;
+ * the fail-safe error string renders inline (an empty suggestion list is a
+ * valid answer, not an error).
  */
-export function AiCategorySuggestionsCard({
-  onSuggest,
-  onAcceptSuggestion,
+export function ProcessedSuggestionsPanel({
+  suggestions,
+  suggestError,
   busy = false,
-}: AiCategorySuggestionsCardProps) {
-  /** The AI's validated proposals (null = not asked yet). */
-  const [suggestions, setSuggestions] = useState<AiCategorySuggestion[] | null>(
-    null,
-  );
-  /** The fail-safe error string from the last suggest call (null = clean). */
-  const [suggestError, setSuggestError] = useState<string | null>(null);
+  onAccept,
+}: ProcessedSuggestionsPanelProps) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
-  async function runAction(actionKey: string, action: () => Promise<void>) {
+  async function runAccept(actionKey: string, action: () => Promise<void>) {
     setBusyAction(actionKey);
     setActionError(null);
     try {
       await action();
-    } catch (err) {
-      setActionError(safeErrorMessage(err));
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  /** Ask the AI for the unruled-row proposals; the fail-safe error string
-   *  renders inline (an empty suggestion list is a valid answer, not an
-   *  error). A thrown rejection becomes the inline destructive alert. */
-  async function runSuggest() {
-    setBusyAction("suggest");
-    setActionError(null);
-    setSuggestError(null);
-    try {
-      const result = await onSuggest();
-      setSuggestions(result.suggestions);
-      if (result.error !== "") {
-        setSuggestError(result.error);
-      }
     } catch (err) {
       setActionError(safeErrorMessage(err));
     } finally {
@@ -86,36 +67,22 @@ export function AiCategorySuggestionsCard({
           AI category suggestions
         </div>
         <p className="text-xs text-muted-foreground">
-          Rows no rule, alias or bank label claimed yet. Ask the AI to
-          propose a category + merchant rule for them — approve a
-          proposal to seed it, or dismiss the card and use the manual
-          create/map path.
+          Proposed pairings for the rows no rule, alias or bank label claimed.
+          Accept a proposal to seed its category + merchant rule — the plan
+          refreshes with the new rule applied.
         </p>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={busy || busyAction === "suggest"}
-          onClick={() => void runSuggest()}
-        >
-          {busyAction === "suggest" ? "Asking the AI…" : "Ask the AI"}
-        </Button>
-        {suggestError !== null && (
-          <span className="text-xs text-muted-foreground">
-            {suggestError}
-          </span>
-        )}
-      </div>
-      {suggestions !== null && suggestions.length === 0 && (
+      {suggestError !== "" && (
+        <p className="text-xs text-muted-foreground">{suggestError}</p>
+      )}
+      {suggestions.length === 0 && suggestError === "" && (
         <p className="text-xs text-muted-foreground">
           The AI found no unruled families worth proposing — use the manual
           create/map decisions.
         </p>
       )}
       <div className="space-y-3">
-        {(suggestions ?? []).map((suggestion) => {
+        {suggestions.map((suggestion) => {
           const key = `${suggestion.pattern} ${suggestion.category}`;
           const createDisabled = busy || busyAction === `accept:${key}`;
           return (
@@ -153,11 +120,7 @@ export function AiCategorySuggestionsCard({
                   size="sm"
                   disabled={createDisabled}
                   onClick={() =>
-                    void runAction(`accept:${key}`, () =>
-                      onAcceptSuggestion !== undefined
-                        ? onAcceptSuggestion(suggestion)
-                        : Promise.resolve(),
-                    )
+                    void runAccept(`accept:${key}`, () => onAccept(suggestion))
                   }
                 >
                   {busyAction === `accept:${key}` ? "Accepting…" : "Accept"}

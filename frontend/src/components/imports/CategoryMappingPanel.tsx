@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { TriangleAlert } from "lucide-react";
 
-import { AiCategorySuggestionsCard } from "@/components/imports/AiCategorySuggestionsCard";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,11 +20,7 @@ import {
   signCompatibleNames,
 } from "@/lib/imports";
 import { safeErrorMessage } from "@/lib/format";
-import type {
-  AiCategorySuggestion,
-  Category,
-  ImportPreview,
-} from "@/types";
+import type { Category, ImportPreview } from "@/types";
 
 /** Up to this many example descriptions per proposed-new-category block. */
 const MAX_EXAMPLE_ROWS = 3;
@@ -38,13 +33,6 @@ export interface CategoryMappingPanelProps {
   onOverride: (line: number, category: string) => void;
   onCreateCategory: (name: string, isIncome: boolean) => Promise<void>;
   onMapAlias: (bankCategory: string, category: string) => Promise<void>;
-  /** §12.7y-next: ask the AI for category + rule proposals for the preview's
-   *  unruled rows. ``error`` is the backend's fail-safe string (shown
-   *  inline); a thrown rejection renders the inline destructive alert. */
-  onSuggest?: () => Promise<{ suggestions: AiCategorySuggestion[]; error: string }>;
-  /** §12.7y-next: seed one accepted proposal (category + rule). A thrown
-   *  rejection renders the inline destructive alert. */
-  onAcceptSuggestion?: (suggestion: AiCategorySuggestion) => Promise<void>;
   /** Disables every control while a create/map/re-preview is in flight. */
   busy?: boolean;
 }
@@ -52,9 +40,12 @@ export interface CategoryMappingPanelProps {
 /**
  * Resolve a CSV preview's unresolved categories (§12.1): one block per
  * proposed-new bank category with a Create / Map-to-existing decision plus
- * per-row overrides, a "Needs review" section for the sign-fallback rows,
- * and (§12.7y-next) the AI suggestion card for the unruled rows. Callback
- * rejections render as an inline destructive alert.
+ * per-row overrides, and a "Needs review" section for the sign-fallback
+ * rows. Callback rejections render as an inline destructive alert.
+ *
+ * §12.7zv: the AI suggestion card retired from this panel — the ask folded
+ * into "Send to Processing" and the post-process result carries the
+ * proposals (the processed stage's ``ProcessedSuggestionsPanel``).
  */
 export function CategoryMappingPanel({
   preview,
@@ -63,8 +54,6 @@ export function CategoryMappingPanel({
   onOverride,
   onCreateCategory,
   onMapAlias,
-  onSuggest,
-  onAcceptSuggestion,
   busy = false,
 }: CategoryMappingPanelProps) {
   const groups = newCategoryGroups(preview);
@@ -93,11 +82,7 @@ export function CategoryMappingPanel({
     return typedNames[key] ?? fallback;
   }
 
-  if (
-    groups.length === 0 &&
-    needsReview.length === 0 &&
-    onSuggest === undefined
-  ) {
+  if (groups.length === 0 && needsReview.length === 0) {
     return null;
   }
 
@@ -109,14 +94,6 @@ export function CategoryMappingPanel({
           <AlertTitle>Category decision failed</AlertTitle>
           <AlertDescription>{actionError}</AlertDescription>
         </Alert>
-      )}
-
-      {onSuggest !== undefined && (
-        <AiCategorySuggestionsCard
-          onSuggest={onSuggest}
-          onAcceptSuggestion={onAcceptSuggestion}
-          busy={busy}
-        />
       )}
 
       {groups.length > 0 && (

@@ -1359,6 +1359,142 @@ describe("ImportsInbox — bank statement processing (§12.7zp)", () => {
     expect(processBody["kind"]).toBe("bank_statement");
     expect(processBody["fields"]).toBeTruthy();
   });
+
+  it("routes the processed panel's Accept through the accept endpoint + re-process (§12.7zv)", async () => {
+    // The process response carries an Enrich proposal; the item's panel
+    // renders it and the hub's accept POST + re-process fire on Accept.
+    const bankPreview: DocumentPreview = {
+      kind: "bank_statement",
+      filename: "statement.pdf",
+      source: "pdf-text-layer",
+      page_count: 1,
+      duplicate: false,
+      duplicate_of: null,
+      warnings: [],
+      fields: {
+        account: "Navy Federal Checking",
+        rows: [
+          { date: "2026-01-05", description: "COFFEE SHOP", amount: "-4.50" },
+        ],
+        rows_status: [{ duplicate: false, errors: [] }],
+      },
+      ocr_confidence: null,
+    };
+    const bankProcessed: ImportProcessResult = {
+      rows: [
+        {
+          line: 2,
+          date: "2026-01-05",
+          description: "COFFEE SHOP",
+          amount: "-4.50",
+          category: "Food & Dining",
+          category_source: "bank",
+          bucket: "payment",
+          account_id: null,
+          account: null,
+          source_id: null,
+          leg: null,
+          leg_partner_line: null,
+          duplicate: false,
+          errors: [],
+        },
+      ],
+      importable: 1,
+      duplicates: 0,
+      transfers_created: 0,
+      warnings: [],
+      suggestions: [
+        {
+          pattern: "coffee shop",
+          category: "Food & Dining",
+          create_category: false,
+          is_income: false,
+          examples: ["COFFEE SHOP"],
+          reason: "",
+        },
+      ],
+      suggest_error: "",
+    };
+    stubApi({
+      previews: { "statement.pdf": bankPreview },
+    });
+    vi.mocked(api.post).mockImplementation((path: string): Promise<unknown> => {
+      if (path === "/api/documents/preview") {
+        return Promise.resolve(bankPreview);
+      }
+      if (path === "/api/documents/process") {
+        return Promise.resolve(bankProcessed);
+      }
+      if (path === "/api/imports/rules/suggestions/accept") {
+        return Promise.resolve({
+          category_created: false,
+          category: "Food & Dining",
+          rule: {
+            id: 1,
+            pattern: "coffee shop",
+            category: "Food & Dining",
+            priority: 0,
+            created_at: "2026-01-05T00:00:00Z",
+            updated_at: "2026-01-05T00:00:00Z",
+          },
+          rerun_updated: 1,
+        });
+      }
+      return Promise.resolve({});
+    });
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("statements/statement.pdf", "pdf body", { type: "application/pdf" })]);
+    await waitFor(() => {
+      expect(screen.getByText("statements/statement.pdf")).toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(
+        within(itemCard("statements/statement.pdf")).getByRole("button", {
+          name: "Send to Processing",
+        }),
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(
+      within(itemCard("statements/statement.pdf")).getByRole("button", {
+        name: "Send to Processing",
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        within(itemCard("statements/statement.pdf")).getByText(
+          /"coffee shop" → Food & Dining/,
+        ),
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(
+      within(itemCard("statements/statement.pdf")).getByRole("button", {
+        name: "Accept",
+      }),
+    );
+    // The accept POST fires + the item re-processes (2 process POSTs).
+    await waitFor(() => {
+      expect(
+        vi
+          .mocked(api.post)
+          .mock.calls.some(
+            ([path]) => path === "/api/imports/rules/suggestions/accept",
+          ),
+      ).toBe(true);
+      expect(
+        vi
+          .mocked(api.post)
+          .mock.calls.filter(([path]) => path === "/api/documents/process")
+          .length,
+      ).toBeGreaterThanOrEqual(2);
+    });
+    const acceptBody = vi
+      .mocked(api.post)
+      .mock.calls.find(
+        ([path]) => path === "/api/imports/rules/suggestions/accept",
+      )?.[1] as Record<string, unknown>;
+    expect(acceptBody["patterns"]).toEqual(["coffee shop"]);
+    expect(acceptBody["category"]).toBe("Food & Dining");
+  });
 });
 
 /* ------------------------------- test helpers ------------------------------ */
