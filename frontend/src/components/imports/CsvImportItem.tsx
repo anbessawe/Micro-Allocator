@@ -133,8 +133,15 @@ function makePreviewColumns(
       id: "source",
       header: "Source",
       accessor: (row) => {
-        const id = sourceOverrides[row.line] ?? null;
-        if (id === null) return "";
+        // §12.7zu: the user's override wins; without one the preview
+        // shows the DERIVED source (the family-label match against the
+        // existing sources — a duplicate row echoes the original
+        // commit's source), so the grid is never silently "—". An
+        // EXPLICIT null override (cleared to Unassigned) stays null —
+        // the `in` check keeps "cleared" distinct from "unset".
+        const id =
+          row.line in sourceOverrides ? sourceOverrides[row.line] : row.source_id;
+        if (id === null || id === undefined) return "";
         return sourceNames.find((option) => option.value === String(id))
           ?.label ?? "";
       },

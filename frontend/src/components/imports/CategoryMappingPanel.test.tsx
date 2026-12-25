@@ -21,6 +21,7 @@ function row(overrides: Partial<ImportPreviewRow> = {}): ImportPreviewRow {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
     duplicate: false,
     errors: [],
     ...overrides,
@@ -236,6 +237,7 @@ describe("CategoryMappingPanel — new bank categories (§12.1)", () => {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
       }),
     ]);
     renderPanel({ preview: source });
@@ -432,6 +434,7 @@ describe("CategoryMappingPanel — typed create + sign-filtered overrides", () =
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
         }),
       ]),
     });

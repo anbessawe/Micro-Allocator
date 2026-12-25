@@ -776,6 +776,7 @@ def test_bank_preview_surfaces_rows_status_aligned_with_rows(
         # ``deposit``; no leg (not a transfer row).
         "bucket": "deposit",
         "leg": None,
+        "source_id": None,
         "leg_partner_line": None,
     }
 
@@ -792,6 +793,32 @@ def test_bank_preview_surfaces_rows_status_aligned_with_rows(
     assert len(fields["rows_status"]) == len(fields["rows"])
     assert fields["rows_status"][0]["duplicate"] is True
     assert fields["rows_status"][0]["errors"] == []
+
+
+def test_bank_preview_rows_status_carries_the_derived_source(
+    client: TestClient, monkeypatch
+) -> None:
+    """§12.7zu: the bank preview's bridge status carries the derive
+    stage's source match — a positive payroll row whose family label
+    matches an existing source shows its id before the commit."""
+    _login(client)
+    employer = client.post(
+        "/api/incomes/sources", json={"name": "Acme Corp", "kind": "salary"}
+    )
+    assert employer.status_code == 201, employer.text
+    employer_id = employer.json()["id"]
+
+    row = BankRow(
+        date="2026-01-15",
+        description="DEPOSIT - ACH PAID FROM 81581 ACME CORP PAYROLL 01AFD1",
+        amount="2500.00",
+    )
+    bank = BankStatementFields(account="checking", rows=[row])
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    preview = client.post("/api/documents/preview", json=_bank_preview_body(bank))
+    assert preview.status_code == 200, preview.text
+    fields = preview.json()["fields"]
+    assert fields["rows_status"][0]["source_id"] == employer_id
 
 
 def test_bank_preview_rows_status_flags_unparseable_rows(
@@ -819,6 +846,7 @@ def test_bank_preview_rows_status_flags_unparseable_rows(
         "errors": [],
         "bucket": "deposit",
         "leg": None,
+        "source_id": None,
         "leg_partner_line": None,
     }
     assert statuses[1]["errors"] == ["Amount could not be parsed"]
@@ -871,6 +899,7 @@ def test_bank_preview_survives_a_null_amount_row(
         "errors": [],
         "bucket": "deposit",
         "leg": None,
+        "source_id": None,
         "leg_partner_line": None,
     }
     assert fields["rows_status"][1]["errors"]
@@ -1116,6 +1145,7 @@ def test_bank_preview_rows_status_is_per_account(
         "errors": [],
         "bucket": "deposit",
         "leg": "transfer",
+        "source_id": None,
         "leg_partner_line": None,
     }
     assert statuses[1] == {
@@ -1126,6 +1156,7 @@ def test_bank_preview_rows_status_is_per_account(
         # own bucket (§12.7zs: the derive stage's unbound fallback).
         "bucket": "payment",
         "leg": "transfer",
+        "source_id": None,
         "leg_partner_line": None,
     }
 
@@ -2741,6 +2772,7 @@ def test_preview_bank_blank_account_falls_back_to_number_line(
             "bucket": "deposit",
             "leg": None,
             "leg_partner_line": None,
+            "source_id": None,
         }
     ]
 

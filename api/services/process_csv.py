@@ -879,6 +879,32 @@ def _existing_hash_counts(db: Session, hashes: Sequence[str]) -> Dict[str, int]:
     return {str(hash_value): int(count) for hash_value, count in rows if hash_value}
 
 
+def _existing_source_echo(
+    db: Session, hashes: Sequence[str]
+) -> Dict[str, Optional[int]]:
+    """§12.7zu: the source id of the recorded row behind each hash.
+
+    The duplicate-echo gap: a re-imported duplicate should show the
+    ORIGINAL commit's source (the row the user already bound), not
+    "Unassigned". One query over the matching rows; a hash whose rows
+    carry no source (or several) echoes ``None``.
+    """
+    unique = sorted({value for value in hashes if value})
+    if not unique:
+        return {}
+    rows = db.execute(
+        select(Transaction.import_hash, Transaction.source_id)
+        .where(Transaction.import_hash.in_(unique))
+        .order_by(Transaction.id.asc())
+    ).all()
+    echo: Dict[str, Optional[int]] = {}
+    for hash_value, source_id in rows:
+        key = str(hash_value)
+        if key not in echo:
+            echo[key] = source_id
+    return echo
+
+
 def _row_amount(
     values: Dict[str, str],
     mapping: Dict[str, Optional[str]],
@@ -944,6 +970,11 @@ class _PreviewDraft:
     #: §12.7zs: the partner line of this row's transfer pair (both legs
     #: carry each other's line); null for unpaired rows.
     leg_partner_line: Optional[int] = None
+    #: §12.7zu: the income source the derive stage would bind the row to
+    #: (a positive non-transfer row whose family label matches an existing
+    #: source); null = Unassigned. For a DUPLICATE row this echoes the
+    #: original committed row's source (the duplicate-echo gap).
+    source_id: Optional[int] = None
 
 
 def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewResponse:
@@ -1028,14 +1059,31 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
     # the pairing only needs the transfer-category rows.
     preview_account = _match_preview_account(db, payload.account)
     category_buckets = _category_bucket_map(db)
+    # §12.7zu: the source derivation — the SAME family-label normalization
+    # the suggestions panel uses, over the loaded sources. A positive
+    # non-transfer row whose family label matches an existing source gets
+    # that source; everything else stays Unassigned.
+    income_sources = list(db.scalars(select(IncomeSource)).all())
+    source_echo = _existing_source_echo(db, hashes)
     for draft in drafts:
         if draft.errors or draft.row_hash is None:
             continue
+        amount = parse_decimal(draft.amount, field="amount")
         draft.bucket = derive.bucket_for(
             preview_account,
-            parse_decimal(draft.amount, field="amount"),
+            amount,
             category_buckets.get((draft.category or "").strip()),
         )
+        # The duplicate-echo gap: a row already recorded carries the
+        # ORIGINAL commit's source (the user's earlier binding wins over
+        # the fresh derivation — the preview shows what the commit did).
+        echoed = source_echo.get(draft.row_hash)
+        if echoed is not None:
+            draft.source_id = echoed
+        else:
+            draft.source_id = derive.source_for(
+                draft.description, draft.category, amount, transfers, income_sources
+            )
     # The pairing runs over the valid rows only (a row with errors or a
     # missing amount never pairs).
     pair_rows: List[_PreviewDraft] = [
@@ -1070,6 +1118,7 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
                 bucket=draft.bucket,
                 leg=draft.leg,
                 leg_partner_line=draft.leg_partner_line,
+                source_id=draft.source_id,
                 duplicate=draft.duplicate,
                 errors=draft.errors,
             )
@@ -1262,6 +1311,11 @@ class _PlannedRow:
     leg_seeded: bool
     #: The partner row's line in this pair; null for unpaired rows.
     leg_partner_line: Optional[int]
+    #: §12.7zu: the income source the commit binds the row to — the row's
+    #: OWN ``source_id`` when set (the user's review pick), else the
+    #: derive stage's family-label match against the existing sources,
+    #: null = Unassigned.
+    source_id: Optional[int]
 
     # --- the derive.LegRow protocol view ---------------------------------
     # ``derive.stamp_pairs`` reads ``category``/``date``/``leg``/
@@ -1367,6 +1421,10 @@ def _plan_import(
             raise ValueError(f"Unknown account '{account_id}'")
         row_accounts[account_id] = account_row
     existing = _existing_hash_counts(db, [h for _, _, h in validated])
+    # §12.7zu: the source derivation inputs loaded once per plan — the
+    # family-label match runs against the existing sources (the same
+    # normalization the suggestions panel uses).
+    income_sources = list(db.scalars(select(IncomeSource)).all())
     seen: Counter[str] = Counter()
     skipped_lines: List[int] = []
     planned: List[_PlannedRow] = []
@@ -1402,6 +1460,15 @@ def _plan_import(
             leg=row.leg,
             leg_seeded=row.leg is not None,
             leg_partner_line=None,
+            # §12.7zu: the user's review pick wins; otherwise the derive
+            # stage's family-label match against the existing sources.
+            source_id=(
+                row.source_id
+                if row.source_id is not None
+                else derive.source_for(
+                    row.description, row.category, amount, transfer_names, income_sources
+                )
+            ),
         )
         planned.append(planned_row)
         if seen[row_hash] < existing.get(row_hash, 0):
@@ -1482,6 +1549,13 @@ def process_import(
         account.id: account
         for account in db.scalars(select(Account)).all()
     }
+    # §12.7zu: the source names for the derived source display (the
+    # ProcessedRow carries ``source_name`` so the processed grid can show
+    # the derived source without a second round-trip).
+    source_names_by_id = {
+        source.id: source.name
+        for source in db.scalars(select(IncomeSource)).all()
+    }
     warnings: List[str] = []
     rows: List[ProcessedRow] = []
     duplicates = 0
@@ -1513,7 +1587,12 @@ def process_import(
                     if account_row is not None
                     else None
                 ),
-                source_id=item.row.source_id,
+                source_id=item.source_id,
+                source_name=(
+                    source_names_by_id.get(item.source_id)
+                    if item.source_id is not None
+                    else None
+                ),
                 leg=item.leg,  # type: ignore[arg-type]
                 leg_seeded=item.leg_seeded,
                 leg_partner_line=item.leg_partner_line,
@@ -1608,7 +1687,10 @@ def commit_import(
             # §12.7zp: the row-level re-link (Edit Selected dialog) wins
             # over the request-level bind.
             account_id=item.account_id,
-            source_id=item.row.source_id,
+            # §12.7zu: the plan's derived source — the user's review pick
+            # when set, else the family-label match against the existing
+            # sources (the preview + process show the same derivation).
+            source_id=item.source_id,
             # §12.7zo: the import-time bucket tag (account kind → the
             # statement's generic label → the category's bucket) — the
             # plan pre-computed it (the process endpoint shows the same).

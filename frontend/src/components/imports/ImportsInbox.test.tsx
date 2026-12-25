@@ -154,6 +154,7 @@ function previewRow(
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
     duplicate: false,
     errors: [],
     ...overrides,
@@ -1028,6 +1029,7 @@ describe("ImportsInbox — create-category refresh", () => {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
         }),
       ]),
     });

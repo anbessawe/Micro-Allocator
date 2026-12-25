@@ -107,6 +107,10 @@ export interface BankRow {
   leg: "outflow" | "inflow" | "transfer" | null;
   /** §12.7zs: the partner line of this row's transfer pair (null = unpaired). */
   legPartnerLine: number | null;
+  /** §12.7zu: the income source the derive stage would bind the row to
+   *  (null = Unassigned). A duplicate row echoes the original commit's
+   *  source. */
+  sourceId: number | null;
 }
 
 /** W-2 display rows: Employer, EIN, Tax year, State, Box 1 … Box 17. */
@@ -304,6 +308,13 @@ export function bankRows(fields: Record<string, unknown>): BankRow[] {
       typeof statusRecord["leg_partner_line"] === "number"
         ? statusRecord["leg_partner_line"]
         : null;
+    // §12.7zu: the derive stage's source match rides the bridge status
+    // (a duplicate row echoes the original commit's source).
+    const sourceId =
+      statusRecord !== undefined &&
+      typeof statusRecord["source_id"] === "number"
+        ? statusRecord["source_id"]
+        : null;
     rows.push({
       date: date || "—",
       description: description || "—",
@@ -314,6 +325,7 @@ export function bankRows(fields: Record<string, unknown>): BankRow[] {
       bucket,
       leg,
       legPartnerLine,
+      sourceId,
     });
   }
   return rows;

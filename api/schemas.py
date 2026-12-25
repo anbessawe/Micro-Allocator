@@ -647,6 +647,12 @@ class ImportPreviewRow(BaseModel):
     #: The partner line of this row's transfer pair (both legs carry each
     #: other's line); null for unpaired rows.
     leg_partner_line: Optional[int] = None
+    #: §12.7zu: the income source the derive stage would bind the row to
+    #: (a positive non-transfer row whose family label matches an existing
+    #: source); null = Unassigned. A DUPLICATE row echoes the original
+    #: committed row's source (the duplicate-echo gap) — the preview shows
+    #: what the commit did, before the user processes anything.
+    source_id: Optional[int] = None
     duplicate: bool
     errors: List[str]
 
@@ -777,6 +783,9 @@ class ProcessedRow(BaseModel):
     account: Optional[AccountResponse] = None
     #: The review-selected income source (null = unassigned).
     source_id: Optional[int] = None
+    #: §12.7zu: the source's NAME for display (null when unassigned) —
+    #: the derived source (the family-label match) or the review pick.
+    source_name: Optional[str] = None
     #: §12.7zp transfer legs: ``"outflow"``, ``"inflow"`` when the row is
     #: one half of a completed transfer pair, ``"transfer"`` when it is an
     #: unpaired transfer leg (the commit stamps it, the Banking backfill

@@ -240,6 +240,7 @@ describe("bankRows", () => {
         bucket: null,
         leg: null,
         legPartnerLine: null,
+        sourceId: null,
       },
       {
         date: "2026-01-16",
@@ -251,6 +252,7 @@ describe("bankRows", () => {
         bucket: null,
         leg: null,
         legPartnerLine: null,
+        sourceId: null,
       },
     ]);
   });
@@ -348,6 +350,7 @@ describe("bankRows", () => {
         bucket: null,
         leg: null,
         legPartnerLine: null,
+        sourceId: null,
       },
     ]);
     expect(bankRows({})).toEqual([]);

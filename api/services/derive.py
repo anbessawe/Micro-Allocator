@@ -36,7 +36,7 @@ from decimal import Decimal
 from typing import Dict, List, Optional, Protocol, Sequence, Tuple
 
 from api.database import money, parse_decimal
-from api.models import Account, Transfer, Transaction
+from api.models import Account, IncomeSource, Transfer, Transaction
 
 ZERO = Decimal("0")
 
@@ -123,6 +123,50 @@ def complement(leg: str) -> Optional[str]:
         return LEG_INFLOW
     if leg == LEG_INFLOW:
         return LEG_OUTFLOW
+    return None
+
+
+def source_for(
+    description: str,
+    category: Optional[str],
+    amount: Decimal,
+    transfer_names: frozenset,
+    sources: Sequence[IncomeSource],
+) -> Optional[int]:
+    """The income source an existing source row would claim (§12.7zu).
+
+    Deterministic and fail-safe: a source is a SOURCE OF INCOME — the
+    SIGN is the guard (only a POSITIVE row can claim one), so a
+    transfer-category row whose description matches an existing source
+    family still claims it (the bank preview's Source column shows the
+    derived source for an "ACH"-labelled payroll row — the category is
+    a suggestion, not a verdict on where the money came from). The
+    description runs through the §12.7zk family-label normalization (the
+    SAME helper the suggestions panel uses — digit tokens, statement
+    boilerplate and trailing role tokens strip), and the normalized
+    label is matched against the existing sources' names
+    case-insensitively. ``None`` when the row sources nothing (a
+    payment, or no source matches) — the caller keeps the row
+    ``Unassigned``.
+
+    Pure — no session: the caller passes the already-loaded sources and
+    the resolved amount. The match is the family label's TITLE-CASE
+    against the source name's title-case (the suggestions panel's own
+    matching rule), so a source created from a proposal always re-matches
+    its own family's rows. ``transfer_names`` is accepted for call-site
+    symmetry (the family-label match ignores it).
+    """
+    if amount <= ZERO:
+        return None
+    from api.services.incomes import _source_family_label
+
+    label = _source_family_label(description)
+    if not label:
+        return None
+    target = label.title()
+    for source in sources:
+        if source.name.strip().title() == target:
+            return source.id
     return None
 
 

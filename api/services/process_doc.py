@@ -667,7 +667,11 @@ def bank_prompt() -> str:
         "\"EveryDay Checking\", \"Membership Savings\"; null when absent). "
         "Only include real transaction lines in rows: skip balance-summary "
         "rows (Beginning Balance, Ending Balance, Totals, Statement Period) "
-        "from rows — they feed ending_balance instead. For the top-level "
+        "from rows — they feed ending_balance instead. Skip a transfer's "
+        "detail sub-lines too: a bare 'ACH' (or similar) line that merely "
+        "echoes an already-listed transfer's date + amount is NOT a separate "
+        "transaction — the transfer line above it is the transaction. "
+        "For the top-level "
         "account prefer the statement's OWN account-identity line — an "
         "'Account number: …' / 'Account# …' line that carries the account or "
         "card number (e.g. \"Account number: 3340 2895 5110\") — over the "
@@ -952,6 +956,9 @@ def _fields_payload(
             "bucket": None,
             "leg": None,
             "leg_partner_line": None,
+            # §12.7zu: the derive stage's source match (the preview grid
+            # shows the derived source before commit).
+            "source_id": None,
         }
         statuses: List[Dict[str, Any]] = [
             dict(empty_status) for _ in range(rows_count)
@@ -975,6 +982,7 @@ def _fields_payload(
                         "bucket": bridged.bucket,
                         "leg": bridged.leg,
                         "leg_partner_line": bridged.leg_partner_line,
+                        "source_id": bridged.source_id,
                     }
         except Exception as exc:
             logger.warning(

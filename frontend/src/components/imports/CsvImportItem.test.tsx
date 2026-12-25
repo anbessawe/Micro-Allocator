@@ -69,6 +69,7 @@ function row(overrides: Partial<ImportPreviewRow> = {}): ImportPreviewRow {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
     duplicate: false,
     errors: [],
     ...overrides,
@@ -246,6 +247,7 @@ describe("CsvImportItem — preview body", () => {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
       }),
     ]);
     expect(screen.getByText("Total: 4")).toBeInTheDocument();
@@ -297,6 +299,7 @@ describe("CsvImportItem — preview body", () => {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
       }),
     ]);
     expect(
@@ -316,6 +319,7 @@ describe("CsvImportItem — preview body", () => {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
       }),
     ]);
     fireEvent.click(
@@ -400,6 +404,7 @@ describe("CsvImportItem — preview body", () => {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
       }),
     ]);
     vi.mocked(api.post).mockResolvedValue({ id: 9, name: "Merchandise" });
@@ -425,6 +430,7 @@ describe("CsvImportItem — preview body", () => {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
       }),
     ]);
     vi.mocked(api.post).mockResolvedValue({ id: 9, name: "Merchandise" });
@@ -444,6 +450,7 @@ describe("CsvImportItem — preview body", () => {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
       }),
     ]);
     vi.mocked(api.post).mockResolvedValue({ id: 9, name: "Shopping" });
@@ -473,6 +480,7 @@ describe("CsvImportItem — preview body", () => {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
       }),
     ]);
     vi.mocked(api.post).mockResolvedValue({
@@ -710,6 +718,7 @@ describe("CsvImportItem — AI suggestions (§12.7y-next)", () => {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
           }),
         ]),
       }),

@@ -43,6 +43,7 @@ function previewRow(
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
     duplicate: false,
     errors: [],
     ...overrides,
@@ -416,6 +417,7 @@ describe("buildCommitRows with new categories (§12.1)", () => {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
       }),
     ];
     const committed = buildCommitRows(preview(rows), {});
@@ -433,6 +435,7 @@ describe("buildCommitRows with new categories (§12.1)", () => {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
       }),
     ];
     const committed = buildCommitRows(preview(rows), { 3: "Food & Dining" });
@@ -453,6 +456,7 @@ describe("newCategoryRows / newCategoryGroups", () => {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
       }),
       previewRow({
         line: 3,
@@ -485,6 +489,7 @@ describe("newCategoryRows / newCategoryGroups", () => {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
       }),
       previewRow({
         line: 2,
@@ -495,6 +500,7 @@ describe("newCategoryRows / newCategoryGroups", () => {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
       }),
       previewRow({
         line: 3,
@@ -505,6 +511,7 @@ describe("newCategoryRows / newCategoryGroups", () => {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
       }),
       previewRow({
         line: 4,
@@ -606,6 +613,7 @@ describe("importSummary with new categories", () => {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
       }),
       previewRow({
         line: 3,
@@ -615,6 +623,7 @@ describe("importSummary with new categories", () => {
     bucket: null,
     leg: null,
     leg_partner_line: null,
+    source_id: null,
         duplicate: true,
       }),
     ];

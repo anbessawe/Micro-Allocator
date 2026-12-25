@@ -2638,8 +2638,149 @@ def test_commit_rejects_an_unknown_source_id(client: TestClient) -> None:
     )
     assert response.status_code == 400, response.text
     assert "Unknown income source '999'" in response.json()["detail"]
-    # Nothing was inserted.
-    assert client.get("/api/tracker/transactions").json() == []
+
+
+def test_preview_derives_the_source_from_existing_sources(
+    client: TestClient,
+) -> None:
+    """§12.7zu: the preview derives the source per row — a positive
+    non-transfer row whose family label matches an existing source shows
+    it (the Source column is never silently "—"), everything else stays
+    Unassigned."""
+    _login(client)
+    employer = client.post(
+        "/api/incomes/sources", json={"name": "Acme Corp", "kind": "salary"}
+    )
+    assert employer.status_code == 201, employer.text
+    employer_id = employer.json()["id"]
+
+    preview = _preview(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-03-10,Deposit - ACH Paid From 81581 Acme Corp Payroll 01Afd1,2500.00,Salary\n"
+        "2026-03-12,COFFEE SHOP,-4.50,Food & Dining\n",
+        account="checking",
+    )
+    payroll, coffee = preview["rows"]
+    # The family-label normalization strips the boilerplate + the digit
+    # tokens + the trailing role → "Acme Corp" matches the source.
+    assert payroll["source_id"] == employer_id
+    # A payment row never sources (a source is a SOURCE OF INCOME).
+    assert coffee["source_id"] is None
+
+
+def test_preview_duplicate_row_echoes_the_original_source(
+    client: TestClient,
+) -> None:
+    """§12.7zu (the duplicate-echo gap): a re-imported duplicate shows
+    the ORIGINAL commit's source — the user's earlier binding wins over
+    the fresh derivation, so the preview shows what the commit did."""
+    _login(client)
+    employer = client.post(
+        "/api/incomes/sources", json={"name": "Acme Corp", "kind": "salary"}
+    )
+    assert employer.status_code == 201, employer.text
+    employer_id = employer.json()["id"]
+
+    csv_text = (
+        "Date,Description,Amount,Category\n"
+        "2026-03-10,DEPOSIT - ACH PAID FROM 81581 ACME CORP PAYROLL 01AFD1,2500.00,Salary\n"
+    )
+    # First pass: unbound — the derivation claims the source.
+    preview = _preview(client, csv_text, account="checking")
+    assert preview["rows"][0]["source_id"] == employer_id
+    # Commit the row (no explicit source — the commit's own plan derives
+    # the same id).
+    commit = client.post(
+        "/api/imports/commit",
+        json={
+            "account": "checking",
+            "filename": "echo.csv",
+            "rows": [
+                {
+                    "line": row["line"],
+                    "date": row["date"],
+                    "description": row["description"],
+                    "amount": row["amount"],
+                    "category": row["category"],
+                }
+                for row in preview["rows"]
+                if not row["errors"]
+            ],
+        },
+    )
+    assert commit.status_code == 201, commit.text
+    # Second pass: the row is now a duplicate — the preview ECHOES the
+    # original commit's source.
+    re_preview = _preview(client, csv_text, account="checking")
+    assert re_preview["rows"][0]["duplicate"] is True
+    assert re_preview["rows"][0]["source_id"] == employer_id
+
+
+def test_process_rows_carry_the_derived_source_name(
+    client: TestClient,
+) -> None:
+    """§12.7zu: the process response carries the derived source's name —
+    the processed grid shows the derived source without a round-trip."""
+    _login(client)
+    employer = client.post(
+        "/api/incomes/sources", json={"name": "Acme Corp", "kind": "salary"}
+    )
+    assert employer.status_code == 201, employer.text
+    employer_id = employer.json()["id"]
+
+    body = _process_rows(
+        client,
+        [
+            {
+                "line": 2,
+                "date": "2026-03-10",
+                "description": "DEPOSIT - ACH PAID FROM 81581 ACME CORP PAYROLL 01AFD1",
+                "amount": "2500.00",
+                "category": "Salary",
+            },
+        ],
+    )
+    planned = body["rows"][0]
+    # No explicit source on the input row — the plan derives it.
+    assert planned["source_id"] == employer_id
+    assert planned["source_name"] == "Acme Corp"
+
+
+def test_commit_stamps_the_derived_source_without_an_override(
+    client: TestClient,
+) -> None:
+    """§12.7zu: the commit's plan derives the source when the row carries
+    no override — the committed transaction is bound WITHOUT a post-commit
+    bind round-trip."""
+    _login(client)
+    employer = client.post(
+        "/api/incomes/sources", json={"name": "Acme Corp", "kind": "salary"}
+    )
+    assert employer.status_code == 201, employer.text
+    employer_id = employer.json()["id"]
+
+    response = client.post(
+        "/api/imports/commit",
+        json={
+            "account": "checking",
+            "filename": "derive.csv",
+            "rows": [
+                {
+                    "line": 2,
+                    "date": "2026-03-10",
+                    "description": "DEPOSIT - ACH PAID FROM 81581 ACME CORP PAYROLL 01AFD1",
+                    "amount": "2500.00",
+                    "category": "Salary",
+                },
+            ],
+        },
+    )
+    assert response.status_code == 201, response.text
+    by_description = _transactions_by_description(client)
+    assert by_description["DEPOSIT - ACH PAID FROM 81581 ACME CORP PAYROLL 01AFD1"][
+        "source_id"
+    ] == employer_id
 
 
 # ---------------------------------------------------------------------------

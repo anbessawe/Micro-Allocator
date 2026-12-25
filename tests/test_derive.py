@@ -160,3 +160,95 @@ def test_bucket_for_unbound_falls_back_to_the_category_bucket() -> None:
 )
 def test_complement_parametrized(leg: str, expected: Optional[str]) -> None:
     assert derive.complement(leg) == expected
+
+
+class FakeSource:
+    """A minimal income source — ``source_for`` only reads ``name``/``id``."""
+
+    def __init__(self, source_id: int, name: str) -> None:
+        self.id = source_id
+        self.name = name
+
+
+def test_source_for_matches_the_family_label() -> None:
+    """§12.7zu: a positive non-transfer row whose family label matches an
+    existing source claims it — the §12.7zk normalization strips the
+    statement boilerplate, the digit tokens and the trailing role tokens."""
+    sources = [FakeSource(1, "Assurecare")]
+    assert (
+        derive.source_for(
+            "Deposit - ACH Paid From 81581 Assurecare Payroll 01Afd1",
+            "Salary",
+            Decimal("3519.08"),
+            frozenset({"Transfers"}),
+            sources,
+        )
+        == 1
+    )
+
+
+def test_source_for_is_case_insensitive_and_whitespace_tolerant() -> None:
+    """The match is the family label's title-case against the source
+    name's title-case — case and whitespace never matter."""
+    sources = [FakeSource(2, " infosys limited ")]
+    assert (
+        derive.source_for(
+            "Deposit - ACH Paid From Infosys Limited Payroll 01Afd1",
+            "Salary",
+            Decimal("2600.00"),
+            frozenset({"Transfers"}),
+            sources,
+        )
+        == 2
+    )
+
+
+def test_source_for_skips_payments() -> None:
+    """A source is a SOURCE OF INCOME: a NEGATIVE row never claims one
+    (the sign is the guard). A transfer-category row whose description
+    matches a source family DOES claim it — the category is a suggestion,
+    not a verdict on where the money came from (the bank preview shows
+    the derived source for an "ACH"-labelled payroll row)."""
+    sources = [FakeSource(3, "Acme Corp")]
+    transfers = frozenset({"Transfers"})
+    assert (
+        derive.source_for(
+            "Deposit - ACH Paid From 81581 Acme Corp Payroll 01Afd1",
+            "Transfers",
+            Decimal("100.00"),
+            transfers,
+            sources,
+        )
+        == 3
+    )
+    assert (
+        derive.source_for(
+            "Deposit - ACH Paid From 81581 Acme Corp Payroll 01Afd1",
+            "Salary",
+            Decimal("-100.00"),
+            transfers,
+            sources,
+        )
+        is None
+    )
+
+
+def test_source_for_returns_none_when_no_source_matches() -> None:
+    """No matching source → Unassigned (the caller keeps the row null)."""
+    sources = [FakeSource(4, "Assurecare")]
+    assert (
+        derive.source_for("COFFEE SHOP", "Food & Dining", Decimal("-4.50"), frozenset(), sources)
+        is None
+    )
+    assert (
+        derive.source_for("GROCERY MART", "Food & Dining", Decimal("-60.00"), frozenset(), sources)
+        is None
+    )
+
+
+def test_source_for_returns_none_on_an_empty_description() -> None:
+    """An empty description normalizes to no label → Unassigned."""
+    assert (
+        derive.source_for("   ", "Salary", Decimal("100.00"), frozenset(), [FakeSource(5, "X")])
+        is None
+    )

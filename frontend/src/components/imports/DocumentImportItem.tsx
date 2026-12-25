@@ -362,8 +362,17 @@ function makeBankPreviewColumns(options: {
       id: "source",
       header: "Source",
       accessor: (row) => {
-        const id = options.sourceOverrides[bankRowKey(row)] ?? null;
-        if (id === null) return "";
+        // §12.7zu: the user's override wins; without one the preview
+        // shows the DERIVED source (the family-label match against the
+        // existing sources — a duplicate row echoes the original
+        // commit's source), so the grid is never silently "—". An
+        // EXPLICIT null override (cleared to Unassigned) stays null —
+        // the `in` check keeps "cleared" distinct from "unset".
+        const key = bankRowKey(row);
+        const id = key in options.sourceOverrides
+          ? options.sourceOverrides[key]
+          : row.sourceId;
+        if (id === null || id === undefined) return "";
         return sourceNames.find((option) => option.value === String(id))
           ?.label ?? "";
       },

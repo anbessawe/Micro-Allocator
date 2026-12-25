@@ -1048,6 +1048,10 @@ export interface ImportPreviewRow {
   leg: "outflow" | "inflow" | "transfer" | null;
   /** §12.7zs: the partner line of this row's transfer pair (null = unpaired). */
   leg_partner_line: number | null;
+  /** §12.7zu: the income source the derive stage would bind the row to
+   *  (null = Unassigned). A duplicate row echoes the original commit's
+   *  source. */
+  source_id: number | null;
   duplicate: boolean;
   errors: string[];
 }
@@ -1127,6 +1131,9 @@ export interface ProcessedRow {
   /** The resolved accounts row the transaction binds to (null = unbound). */
   account: Account | null;
   source_id: number | null;
+  /** §12.7zu: the source's name for display (null = unassigned) — the
+   *  derived source (the family-label match) or the review pick. */
+  source_name?: string | null;
   /** Transfer-leg state: a pair direction, an unpaired transfer leg, or
    *  null for non-transfer rows. */
   leg: "outflow" | "inflow" | "transfer" | null;
