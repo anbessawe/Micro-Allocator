@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+from typing import Dict, Optional
+
 from sqlalchemy.orm import Session
 
 from api.models import Account, FinancialCategory, KVState, MerchantRule, Transaction
@@ -180,24 +183,44 @@ CATEGORY_BUCKETS = {
     "Transfers": "payment",
 }
 
-#: §12.7zo: the account-kind → transaction-bucket mapping the import
-#: pipeline tags rows with for NAMED accounts (a numbered BOA checking
-#: account spends money → its rows tag ``payment``). The generic export
-#: labels (``Debit``/``Credit Card``/…) carry their own bucket map
-#: (:data:`api.services.imports._LABEL_BUCKETS`) — a generic ``Debit``
-#: statement is money coming in and out of the user's bank account, so
-#: its rows tag ``deposit`` even though the label binds to a
-#: checking-kind account (the user's 2026-12-24 rule: debit/savings →
-#: Deposit, credit/checking → Payment, mortgage → Loan).
-KIND_BUCKETS = {
-    "checking": "payment",
-    "savings": "deposit",
-    "credit_card": "payment",
-    "mortgage": "loan",
-    "investment": "deposit",
-    "employer": "deposit",
-    "other": "payment",
+#: §12.7zo + §12.7zq: the account-kind → SIGN-AWARE transaction-bucket
+#: mapping — the bucket tags the row's DIRECTION inside the account world
+#: (the column's own definition: deposit = money coming in, payment = money
+#: going out, loan = mortgage-world servicing). One table replaces the old
+#: sign-blind ``KIND_BUCKETS`` + the generic-label ``_LABEL_BUCKETS``
+#: crutch: the bound account answers "which world", the row's sign answers
+#: "which direction". Unbound rows fall back to their category's bucket
+#: (the only data-driven layer left).
+#:
+#: Transfers are the one double-tagged event (a checking outflow leg tags
+#: ``payment`` while the savings inflow leg tags ``deposit``) — correct
+#: per-leg; the Transfer ROW carries the pairing, so nobody sums the legs.
+SIGN_BUCKET: Dict[str, Dict[str, str]] = {
+    "checking": {"+": "deposit", "-": "payment"},
+    "savings": {"+": "deposit", "-": "payment"},
+    "credit_card": {"+": "deposit", "-": "payment"},
+    "mortgage": {"+": "deposit", "-": "loan"},
+    "investment": {"+": "deposit", "-": "payment"},
+    "employer": {"+": "deposit", "-": "payment"},
+    "other": {"+": "deposit", "-": "payment"},
 }
+
+
+def sign_bucket(kind: str, amount: Decimal) -> Optional[str]:
+    """The direction-truthful bucket tag for one row (§12.7zq).
+
+    Pure and deterministic: the account kind's world + the row's sign
+    decide the bucket (``SIGN_BUCKET``); an unknown kind falls through to
+    ``None`` (the caller applies its own fallback — the category's bucket
+    for unbound rows, null when nothing identifies a bucket). Shared by the
+    import-time tag (:func:`api.services.imports._transaction_bucket`) and
+    the ``seed_defaults`` legacy-row backfill so the two can never drift.
+    """
+    world = SIGN_BUCKET.get(kind)
+    if world is None:
+        return None
+    return world["+" if amount > 0 else "-"]
+
 
 #: §12.7zd: the seeded rule pattern that claims Zelle deposits (money
 #: arriving via Zelle — rent, gifts) as income. It must stay longer than
@@ -588,20 +611,24 @@ def seed_defaults(db: Session) -> None:
     else:
         alias_row.value = serialized
 
-    # §12.7zo: backfill the legacy rows' bucket tag. The column was added
-    # AFTER the first prod import, so every pre-existing transaction still
-    # carries NULL. A row's bucket is deterministic from its bound
-    # account's kind (:data:`KIND_BUCKETS` — the same map the import-time
-    # tag uses); unbound rows fall back to their category's bucket. Manual
-    # entries stay null (nothing identified a bucket at insert). Idempotent:
-    # a tagged row is never rewritten, so a user's later re-tag survives.
+    # §12.7zo + §12.7zq: backfill the legacy rows' bucket tag. The column
+    # was added AFTER the first prod import, so every pre-existing
+    # transaction still carries NULL. A row's bucket is deterministic from
+    # its bound account's kind + the row's SIGN (:func:`sign_bucket` — the
+    # same derivation the import-time tag uses, so the backfill and the
+    # commit can never drift); unbound rows fall back to their category's
+    # bucket. Manual entries stay null (nothing identified a bucket at
+    # insert). Idempotent: a tagged row is never rewritten, so a user's
+    # later re-tag survives.
     accounts_by_id = {row.id: row for row in db.query(Account).all()}
     for tx in db.query(Transaction).all():
         if tx.bucket is not None:
             continue
         account = accounts_by_id.get(tx.account_id) if tx.account_id else None
         if account is not None:
-            tx.bucket = KIND_BUCKETS.get(account.kind)
+            # MoneyColumn already parses to Decimal on load; the backfill
+            # only needs the sign.
+            tx.bucket = sign_bucket(account.kind, tx.amount)
             continue
         category = categories_by_name.get(tx.category)
         if category is not None:

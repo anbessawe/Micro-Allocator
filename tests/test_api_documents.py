@@ -3039,10 +3039,10 @@ def test_process_bank_returns_the_planned_shape(
     """The dry run returns every row's final shape WITHOUT inserting.
 
     The plan rows carry the resolved category (the review-selected one
-    wins over the merchant rules), the bucket (the statement's generic
-    account label → deposit) and no leg for a non-transfer row — exactly
-    what the commit will stamp. Nothing lands in the DB (no batch, no
-    transaction).
+    wins over the merchant rules), the bucket (unbound rows fall to the
+    category's bucket — §12.7zq) and no leg for a non-transfer row —
+    exactly what the commit will stamp. Nothing lands in the DB (no
+    batch, no transaction).
     """
     from api.database import SessionLocal
 
@@ -3081,8 +3081,11 @@ def test_process_bank_returns_the_planned_shape(
     assert coffee["line"] == 3
     assert payroll["category"] == "Salary"
     assert coffee["category"] == "Food & Dining"
-    # "checking" maps to the payment bucket through the generic-label map.
-    assert payroll["bucket"] == "payment"
+    # §12.7zq: the generic-label layer is gone — unbound rows fall to the
+    # category's bucket. The statement label "checking" no longer forces
+    # payment: a positive Salary row tags deposit, a negative Food &
+    # Dining row tags payment.
+    assert payroll["bucket"] == "deposit"
     assert coffee["bucket"] == "payment"
     assert payroll["leg"] is None
     assert payroll["leg_partner_line"] is None
@@ -3259,7 +3262,8 @@ def test_process_bank_rows_carry_the_edit_selected_relink(
     assert planned["account_id"] == savings["id"]
     assert planned["account"] is not None
     assert planned["account"]["id"] == savings["id"]
-    # Savings kind → deposit bucket (the re-link drives the derivation).
+    # Savings kind + a positive row → deposit bucket (the re-link drives
+    # the derivation; §12.7zq — the sign is part of the derivation).
     assert planned["bucket"] == "deposit"
     with SessionLocal() as db:
         assert db.query(models.Transaction).count() == 0

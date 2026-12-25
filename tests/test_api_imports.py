@@ -2455,14 +2455,18 @@ def _transactions_by_description(client: TestClient) -> dict:
 
 
 def test_commit_tags_buckets_from_bound_account_kind(client: TestClient) -> None:
-    """A bound account's kind drives the commit-time bucket tag."""
+    """§12.7zq: the bound account's kind + the row's SIGN drive the
+    commit-time bucket tag — a checking-bound salary (positive) tags
+    deposit, a checking-bound coffee (negative) tags payment, a
+    mortgage-bound servicing row (negative) tags loan."""
     _login(client)
-    savings = _create_account(client, "savings", "Test Savings")
+    checking = _create_account(client, "checking", "Test Checking")
     mortgage = _create_account(client, "mortgage", "NFCU Mortgage")
 
-    # Savings-bound rows tag deposit.
-    _commit_bucket_rows(client, BUCKET_CSV, "savings", account_id=savings["id"])
-    # Mortgage-bound rows tag loan.
+    # Checking-bound rows: the sign decides (positive → deposit, negative
+    # → payment).
+    _commit_bucket_rows(client, BUCKET_CSV, "checking", account_id=checking["id"])
+    # Mortgage-bound servicing rows tag loan.
     _commit_bucket_rows(
         client,
         "Date,Description,Amount,Category\n2026-03-11,NEWREZ ACH,-1850.00,Mortgage\n",
@@ -2472,14 +2476,16 @@ def test_commit_tags_buckets_from_bound_account_kind(client: TestClient) -> None
 
     by_description = _transactions_by_description(client)
     assert by_description["ACME PAYROLL"]["bucket"] == "deposit"
-    assert by_description["COFFEE SHOP"]["bucket"] == "deposit"
+    assert by_description["COFFEE SHOP"]["bucket"] == "payment"
     assert by_description["NEWREZ ACH"]["bucket"] == "loan"
 
 
 def test_commit_tags_buckets_from_generic_statement_label(client: TestClient) -> None:
-    """Unbound rows fall back to the export's generic label (the user's
-    2026-12-24 rule): ``Debit`` → deposit, ``Credit Card`` → payment,
-    ``Mortgage`` → loan."""
+    """§12.7zq: the generic-label layer is GONE — an unbound row's bucket
+    falls straight to its category's bucket (Debit/Credit Card/Mortgage
+    labels no longer influence the tag): a negative Food & Dining row tags
+    payment, a negative Shopping row tags payment, a negative Mortgage row
+    tags loan."""
     _login(client)
     _commit_bucket_rows(
         client,
@@ -2498,7 +2504,7 @@ def test_commit_tags_buckets_from_generic_statement_label(client: TestClient) ->
     )
 
     by_description = _transactions_by_description(client)
-    assert by_description["GROCERY MART"]["bucket"] == "deposit"
+    assert by_description["GROCERY MART"]["bucket"] == "payment"
     assert by_description["AMZN"]["bucket"] == "payment"
     assert by_description["NEWREZ ACH"]["bucket"] == "loan"
 
@@ -2599,9 +2605,9 @@ def test_process_returns_the_planned_shape(client: TestClient) -> None:
     """The dry run returns every row's final shape WITHOUT inserting.
 
     The plan rows carry the resolved category + its suggestion source, the
-    bucket (the bound savings account → deposit), and no leg for a
-    non-transfer row — exactly what the commit will stamp. The process is
-    read-only: no transaction lands.
+    bucket (the bound savings account + the row's sign — a positive row
+    tags deposit), and no leg for a non-transfer row — exactly what the
+    commit will stamp. The process is read-only: no transaction lands.
     """
     from api.database import SessionLocal
 
@@ -2642,7 +2648,8 @@ def test_process_returns_the_planned_shape(client: TestClient) -> None:
     assert payroll["line"] == 2
     assert payroll["category"] == "Salary"
     assert payroll["category_source"] == "bank"
-    # The bound savings account → deposit bucket (the plan shows it).
+    # The bound savings account + a positive row → deposit bucket (the
+    # plan shows it).
     assert payroll["bucket"] == "deposit"
     assert payroll["account_id"] == savings["id"]
     assert payroll["account"] is not None
@@ -2651,7 +2658,9 @@ def test_process_returns_the_planned_shape(client: TestClient) -> None:
     assert payroll["leg_partner_line"] is None
     assert payroll["duplicate"] is False
     assert payroll["errors"] == []
-    assert coffee["bucket"] == "deposit"
+    # §12.7zq: the bound savings account + the row's sign — a negative row
+    # tags payment (the plan shows the direction-truthful tag).
+    assert coffee["bucket"] == "payment"
     with SessionLocal() as db:
         assert db.query(models.Transaction).count() == 0
 
@@ -2810,7 +2819,8 @@ def test_process_per_row_account_relink_wins_over_the_request_bind(
     assert planned["account_id"] == mortgage["id"]
     assert planned["account"] is not None
     assert planned["account"]["id"] == mortgage["id"]
-    # Mortgage kind → loan bucket (the re-link drives the derivation).
+    # Mortgage kind + a negative row → loan bucket (the re-link drives the
+    # derivation; §12.7zq — the sign is part of the derivation).
     assert planned["bucket"] == "loan"
     with SessionLocal() as db:
         assert db.query(models.Transaction).count() == 0

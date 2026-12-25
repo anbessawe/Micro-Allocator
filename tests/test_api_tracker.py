@@ -1036,10 +1036,11 @@ def test_create_category_derives_bucket_from_sign_class(client: TestClient) -> N
 
 
 def test_seed_defaults_backfills_legacy_transaction_buckets(client: TestClient) -> None:
-    """§12.7zo: the backfill pass tags pre-existing rows — a transaction
-    committed BEFORE the bucket column existed lands on its bound
-    account's kind bucket (and an unbound row on its category's bucket) on
-    the next ``seed_defaults`` run. Manual entries stay null."""
+    """§12.7zo + §12.7zq: the backfill pass tags pre-existing rows — a
+    transaction committed BEFORE the bucket column existed lands on its
+    bound account's kind + the row's SIGN bucket (and an unbound row on
+    its category's bucket) on the next ``seed_defaults`` run. Manual
+    entries stay null."""
     from api.database import SessionLocal
 
     _login(client)
@@ -1085,11 +1086,13 @@ def test_seed_defaults_backfills_legacy_transaction_buckets(client: TestClient) 
         seed_defaults(db)
         db.commit()
         tx = db.query(models.Transaction).filter_by(description="Manual grocery run").one()
-        assert tx.bucket == "deposit"
+        # §12.7zq: the savings account + the row's SIGN — a negative row
+        # tags payment (the backfill shares the commit's sign_bucket).
+        assert tx.bucket == "payment"
         # Idempotent: a second run never rewrites the tag.
         seed_defaults(db)
         db.commit()
-        assert tx.bucket == "deposit"
+        assert tx.bucket == "payment"
 
 
 def test_create_category_honors_an_explicit_bucket(client: TestClient) -> None:

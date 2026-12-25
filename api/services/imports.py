@@ -53,7 +53,6 @@ from api.schemas import (
     MerchantRuleCreate,
     MerchantRuleResponse,
     MerchantRuleUpdate,
-    ProcessedInputRow,
     ProcessedRow,
     RerunRuleEngineResult,
 )
@@ -1161,53 +1160,34 @@ def _match_preview_account(
     return AccountResponse.model_validate(match) if match is not None else None
 
 
-#: §12.7zo: the generic export-label → transaction-bucket map. The user's
-#: 2026-12-24 rule keys the import tag off the STATEMENT KIND, not the
-#: bound account: a ``Debit`` export is the user's bank account (money
-#: coming in and out), so its rows tag ``deposit`` even though the label
-#: binds to a checking-kind account; a ``Credit Card`` export tags
-#: ``payment``; a ``Mortgage`` export tags ``loan``. NAMED accounts fall
-#: back to :data:`api.seed.KIND_BUCKETS` (checking spends → payment).
-_LABEL_BUCKETS: Dict[str, str] = {
-    "debit": "deposit",
-    "checking": "payment",
-    "credit": "payment",
-    "credit card": "payment",
-    "savings": "deposit",
-    "mortgage": "loan",
-    "investment": "deposit",
-    "employer": "deposit",
-}
-
-
 def _transaction_bucket(
-    db: Session,
-    account_label: str,
     account: Optional[Account],
+    amount: Decimal,
     category_bucket: Optional[str],
 ) -> Optional[str]:
-    """The import-time bucket tag for one committed transaction (§12.7zo).
+    """The import-time bucket tag for one committed transaction (§12.7zq).
 
     Deterministic and fail-safe:
 
-    1. A bound account's ``kind`` maps through
-       :data:`api.seed.KIND_BUCKETS` (savings/employer/investment →
-       deposit, checking/credit → payment, mortgage → loan).
-    2. Unbound: the statement's generic label maps through
-       :data:`_LABEL_BUCKETS` (``Debit`` → deposit — the user's rule —,
-       ``Credit Card`` → payment, ``Mortgage`` → loan).
-    3. Failing that, the category's own bucket.
-    4. ``None`` when nothing identifies a bucket (the tag stays null).
+    1. A bound account: its kind's world + the row's sign decide the
+       bucket through :func:`api.seed.sign_bucket` (``SIGN_BUCKET`` —
+       deposit = money coming in, payment = money going out, loan = the
+       mortgage world; the tag is direction-truthful, the account binding
+       is the world identification).
+    2. Unbound: the category's own bucket.
+    3. ``None`` when nothing identifies a bucket (the tag stays null).
+
+    Pure — no session: the two inputs the derivation needs (the resolved
+    account row + the committed amount) arrive already resolved by the
+    caller. ``sign_bucket`` is imported lazily — ``api.seed`` imports this
+    module (``category_alias_key``), so a top-level import would cycle.
     """
-    from api.seed import KIND_BUCKETS
+    from api.seed import sign_bucket
 
     if account is not None:
-        bucket = KIND_BUCKETS.get(account.kind)
+        bucket = sign_bucket(account.kind, amount)
         if bucket is not None:
             return bucket
-    label_bucket = _LABEL_BUCKETS.get(account_label.strip().lower())
-    if label_bucket is not None:
-        return label_bucket
     return category_bucket
 
 
@@ -1356,9 +1336,8 @@ def _plan_import(
             # commit path's rows never had one (the plan defaults it).
             category_source=getattr(row, "category_source", "fallback"),
             bucket=_transaction_bucket(
-                db,
-                payload.account,
                 row_account,
+                amount,
                 category_buckets.get(row.category.strip()),
             ),
             leg=None,
