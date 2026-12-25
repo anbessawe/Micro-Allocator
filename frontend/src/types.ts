@@ -1027,6 +1027,12 @@ export interface ImportPreviewRow {
   category_source: ImportCategorySource;
   /** The bank's own category label (trimmed) when the CSV had one; else null. */
   bank_category: string | null;
+  /** §12.7zs: the derive stage's bucket tag (null = untagged). */
+  bucket: string | null;
+  /** §12.7zs: the derive stage's transfer leg (null = no leg). */
+  leg: "outflow" | "inflow" | "transfer" | null;
+  /** §12.7zs: the partner line of this row's transfer pair (null = unpaired). */
+  leg_partner_line: number | null;
   duplicate: boolean;
   errors: string[];
 }

@@ -186,7 +186,6 @@ export function IncomesReportTab() {
       id: "category",
       header: "Category",
       accessor: (row) => row.category,
-      filterable: true,
       ...(data !== null
         ? {
             edit: {
@@ -201,7 +200,6 @@ export function IncomesReportTab() {
       header: "Subcategory",
       accessor: (row) => row.subcategory,
       cell: (row) => (row.subcategory === "" ? "—" : row.subcategory),
-      filterable: true,
       ...(data !== null
         ? {
             edit: {
@@ -255,7 +253,6 @@ export function IncomesReportTab() {
     {
       id: "edit",
       header: "",
-      filterable: false,
       width: "sm",
       cell: (row) => (
         <EditActionCell
@@ -268,7 +265,6 @@ export function IncomesReportTab() {
     {
       id: "delete",
       header: "",
-      filterable: false,
       width: "sm",
       cell: (row) => (
         <DeleteActionCell

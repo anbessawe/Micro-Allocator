@@ -636,6 +636,17 @@ class ImportPreviewRow(BaseModel):
     #: a category column and the cell was non-empty; ``None`` otherwise. The
     #: UI groups "new" rows by this value to offer create/map decisions.
     bank_category: Optional[str] = None
+    #: §12.7zs: the bucket the derive stage would tag the row with (the
+    #: matched account's kind → sign, else the category's own bucket);
+    #: null when nothing identifies a bucket.
+    bucket: Optional[str] = None
+    #: §12.7zs: the transfer leg the derive stage would stamp (``outflow``
+    #: / ``inflow`` for a completed pair leg, ``transfer`` for an unpaired
+    #: transfer leg); null for non-transfer rows.
+    leg: Optional[Literal["outflow", "inflow", "transfer"]] = None
+    #: The partner line of this row's transfer pair (both legs carry each
+    #: other's line); null for unpaired rows.
+    leg_partner_line: Optional[int] = None
     duplicate: bool
     errors: List[str]
 

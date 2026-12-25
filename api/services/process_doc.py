@@ -48,7 +48,8 @@ from api.schemas import (
     ProcessedInputRow,
     ProcessedRow,
 )
-from api.services import imports as imports_service
+from api.services import derive
+from api.services import process_csv as process_csv_service
 
 logger = logging.getLogger(__name__)
 
@@ -814,7 +815,7 @@ def bank_warnings(fields: BankStatementFields) -> List[str]:
         except (ValueError, AttributeError):
             warnings.append(f"Row '{label}': date '{row.date}' could not be parsed.")
         try:
-            amount = imports_service._parse_amount(row.amount)
+            amount = process_csv_service._parse_amount(row.amount)
         except Exception:
             amount = None
         if amount is None:
@@ -931,7 +932,7 @@ def _fields_payload(
 
     For ``bank_statement`` the payload additionally carries a ``rows_status``
     list aligned 1:1 with ``fields.rows``: the per-row ``duplicate`` flag and
-    ``errors`` list computed by the *same* :func:`imports_service.preview_import`
+    ``errors`` list computed by the *same* :func:`process_csv_service.preview_import`
     bridge that ``_commit_bank`` runs at commit time (without committing), so
     the preview grid can show duplicate/error status before the commit. Rows
     are bridged per effective account (a combined multi-account statement
@@ -943,7 +944,15 @@ def _fields_payload(
     payload = fields_model.model_dump(mode="json")
     if kind == "bank_statement" and isinstance(payload.get("rows"), list):
         rows_count = len(payload["rows"])
-        empty_status = {"duplicate": False, "errors": []}
+        empty_status = {
+            "duplicate": False,
+            "errors": [],
+            # §12.7zs: the derive stage's per-row tags (the preview grid
+            # shows the derived bucket + transfer leg before commit).
+            "bucket": None,
+            "leg": None,
+            "leg_partner_line": None,
+        }
         statuses: List[Dict[str, Any]] = [
             dict(empty_status) for _ in range(rows_count)
         ]
@@ -951,7 +960,7 @@ def _fields_payload(
             assert isinstance(fields_model, BankStatementFields)
             for account, group in _bank_account_groups(fields_model):
                 group_rows = [row for _index, row in group]
-                bridge = imports_service.preview_import(
+                bridge = process_csv_service.preview_import(
                     db,
                     ImportPreviewRequest(
                         csv_text=_bank_bridge_csv(group_rows), account=account
@@ -963,6 +972,9 @@ def _fields_payload(
                     statuses[index] = {
                         "duplicate": bool(bridged.duplicate),
                         "errors": list(bridged.errors),
+                        "bucket": bridged.bucket,
+                        "leg": bridged.leg,
+                        "leg_partner_line": bridged.leg_partner_line,
                     }
         except Exception as exc:
             logger.warning(
@@ -1515,7 +1527,7 @@ def _bank_bridge_csv(rows: List[BankRow]) -> str:
     Shared by the preview path (:func:`_fields_payload`, which surfaces the
     bridge's per-row duplicate/error flags) and the commit path
     (:func:`_commit_bank`), so both always run the exact same rows through
-    :func:`imports_service.preview_import`. The caller passes one effective-
+    :func:`process_csv_service.preview_import`. The caller passes one effective-
     account group's rows (already capped at ``MAX_BANK_ROWS`` by
     :func:`_bank_account_groups`).
 
@@ -1722,14 +1734,14 @@ def _commit_bank_group(
     group actually inserted rows: a fully-duplicate group must NOT trigger
     the silent auto-create (its rows already exist under another commit).
     """
-    result = imports_service.commit_import(
+    result = process_csv_service.commit_import(
         db,
         ImportCommitRequest(
             account=account,
             account_id=account_id,
             filename=filename,
             rows=commit_rows,
-            source=imports_service.STATEMENT_IMPORT_SOURCE,
+            source=process_csv_service.STATEMENT_IMPORT_SOURCE,
         ),
         commit=False,
     )
@@ -1894,7 +1906,7 @@ def _commit_bank(
 
     accumulator = _BankCommitAccumulator()
     group_account_ids = _resolve_group_account_ids(db, fields, account_ids, warnings)
-    transfer_names = imports_service._transfer_categories(db)
+    transfer_names = process_csv_service._transfer_categories(db)
     # §12.7ze: the statement's own ending-balance summary line (BOA carries
     # the balance ONLY here — its rows have no running-balance column).
     # Single-account statements: one balance for the whole statement.
@@ -1906,7 +1918,7 @@ def _commit_bank(
     bound_accounts: List[CommittedAccountLabel] = []
     for index, (account, group) in enumerate(_bank_account_groups(fields)):
         group_rows = [row for _index, row in group]
-        preview = imports_service.preview_import(
+        preview = process_csv_service.preview_import(
             db,
             ImportPreviewRequest(
                 csv_text=_bank_bridge_csv(group_rows), account=account
@@ -2010,7 +2022,7 @@ def _commit_bank(
         if leg is not None and leg.category in transfer_names
     ]
     if transfer_legs:
-        imports_service.pair_legs(db, transfer_legs)
+        process_csv_service.pair_legs(db, transfer_legs)
     return (
         accumulator.imported,
         accumulator.skipped_duplicates,
@@ -2208,7 +2220,7 @@ def process_bank(
 ) -> ImportProcessResponse:
     """§12.7zp: the bank statement's processing dry run — no DB writes.
 
-    The statement analogue of :func:`api.services.imports.process_import`:
+    The statement analogue of :func:`api.services.process_csv.process_import`:
     the review UI sends a bank statement to processing and gets back every
     row's FINAL shape (resolved category, bucket, account, transfer legs)
     before committing. The derivation chain mirrors ``_commit_bank`` so the
@@ -2244,7 +2256,7 @@ def process_bank(
     group_account_ids = _resolve_group_account_ids(
         db, fields_model, payload.account_ids, warnings
     )
-    transfer_names = imports_service._transfer_categories(db)
+    transfer_names = process_csv_service._transfer_categories(db)
 
     planned_rows: List[ProcessedRow] = []
     importable = 0
@@ -2262,7 +2274,7 @@ def process_bank(
         # so they collide across groups; each planned row is keyed by the
         # statement-level row index instead (``group``'s index, 0-based,
         # over ``fields.rows``).
-        bridge = imports_service.preview_import(
+        bridge = process_csv_service.preview_import(
             db,
             ImportPreviewRequest(
                 csv_text=_bank_bridge_csv(group_rows), account=account
@@ -2312,7 +2324,7 @@ def process_bank(
             for preview_row in bridge.rows
             if not preview_row.errors
         ]
-        response = imports_service.process_import(
+        response = process_csv_service.process_import(
             db,
             ImportProcessRequest(
                 account=account,
@@ -2378,7 +2390,9 @@ def process_bank(
     # ``pair_legs``-equivalent across groups: a ``(date, abs(amount))`` key
     # with exactly two legs becomes one pair (the negative leg first = the
     # outflow/from leg); a surplus leg (odd count) stays unpaired, exactly
-    # like the commit's cross-group pairing.
+    # like the commit's cross-group pairing. ``derive.plan_pairs`` (the
+    # same-sign variant) + ``derive.stamp_pairs`` run the SAME shared
+    # algorithm the CSV plan runs — no third hand-synced copy here.
     grouped: Dict[
         Tuple[date, Decimal], List[Tuple[ProcessedRow, Decimal, int]]
     ] = {}
@@ -2392,27 +2406,19 @@ def process_bank(
     for (_day, _amount), members in grouped.items():
         if len(members) != 2:
             continue
+        # Negative leg first = money leaves = outflow; the shared stamp
+        # keeps a user-seeded leg and complements the unseeded partner.
         members.sort(key=lambda member: 0 if member[1] < Decimal("0") else 1)
-        first, second = members
-        # The group plan already stamped its own pair's legs; re-stamp
-        # both with the cross-group pair's outcome and count it. §12.7zr:
-        # a row whose leg came from the USER's explicit override
-        # (``leg_seeded``) KEEPS it and the UNSEEDED partner receives the
-        # pair's complement (the user's choice decides which side is
-        # outflow vs inflow); a group-plan stamp is NOT the user's and
-        # gets the derived stamp (the negative leg first = outflow).
-        first_complement = (
-            _bank_leg_complement(second[0].leg) if second[0].leg_seeded else None
-        )
-        second_complement = (
-            _bank_leg_complement(first[0].leg) if first[0].leg_seeded else None
-        )
-        if not first[0].leg_seeded:
-            first[0].leg = first_complement if first_complement is not None else "outflow"
-        if not second[0].leg_seeded:
-            second[0].leg = second_complement if second_complement is not None else "inflow"
-        first[0].leg_partner_line = second[2]
-        second[0].leg_partner_line = first[2]
+        row_list = [member[0] for member in members]
+        amount_list = [member[1] for member in members]
+        pair = derive.plan_pairs(row_list, amount_list, transfer_names, same_sign=True)
+        if not pair:
+            continue
+        partner_by_index = derive.stamp_pairs(row_list, pair, transfer_names)
+        for index, member in enumerate(members):
+            partner = partner_by_index.get(index)
+            if partner is not None:
+                member[0].leg_partner_line = members[partner][2]
         transfers_created += 1
     return ImportProcessResponse(
         rows=planned_rows,
@@ -2421,22 +2427,6 @@ def process_bank(
         transfers_created=transfers_created,
         warnings=warnings,
     )
-
-
-def _bank_leg_complement(leg: Optional[str]) -> Optional[str]:
-    """The paired direction for the other leg when ``leg`` is the user's.
-
-    §12.7zr mirror of :func:`api.services.imports._pair_complement` — the
-    cross-group pairing keeps a user's explicit leg and stamps the
-    unseeded partner to the complement. ``"transfer"`` has no complement
-    (an unpaired leg's partner is unpaired too), so it returns None and
-    the caller stamps the derived value instead.
-    """
-    if leg == "outflow":
-        return "inflow"
-    if leg == "inflow":
-        return "outflow"
-    return None
 
 
 def _group_row_index(group: List[Tuple[int, "BankRow"]], bridge_line: int) -> int:

@@ -236,6 +236,10 @@ describe("bankRows", () => {
         account: "checking",
         duplicate: false,
         errors: [],
+        // §12.7zs: no rows_status → the derive tags default to null.
+        bucket: null,
+        leg: null,
+        legPartnerLine: null,
       },
       {
         date: "2026-01-16",
@@ -244,6 +248,9 @@ describe("bankRows", () => {
         account: "checking",
         duplicate: false,
         errors: [],
+        bucket: null,
+        leg: null,
+        legPartnerLine: null,
       },
     ]);
   });
@@ -338,6 +345,9 @@ describe("bankRows", () => {
         account: "—",
         duplicate: false,
         errors: [],
+        bucket: null,
+        leg: null,
+        legPartnerLine: null,
       },
     ]);
     expect(bankRows({})).toEqual([]);

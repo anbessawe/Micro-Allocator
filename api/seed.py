@@ -8,7 +8,7 @@ from typing import Dict, Optional
 from sqlalchemy.orm import Session
 
 from api.models import Account, FinancialCategory, KVState, MerchantRule, Transaction
-from api.services.imports import category_alias_key
+from api.services.process_csv import category_alias_key
 
 #: KVState key holding the bank-category alias map (shared with the
 #: imports service so the seed and the resolution table agree).
@@ -213,7 +213,7 @@ def sign_bucket(kind: str, amount: Decimal) -> Optional[str]:
     decide the bucket (``SIGN_BUCKET``); an unknown kind falls through to
     ``None`` (the caller applies its own fallback — the category's bucket
     for unbound rows, null when nothing identifies a bucket). Shared by the
-    import-time tag (:func:`api.services.imports._transaction_bucket`) and
+    import-time tag (:func:`api.services.process_csv._transaction_bucket`) and
     the ``seed_defaults`` legacy-row backfill so the two can never drift.
     """
     world = SIGN_BUCKET.get(kind)

@@ -25,7 +25,7 @@ from api.schemas import (
     MortgageSuggestionResponse,
     TaxDocumentResponse,
 )
-from api.services import documents as documents_service
+from api.services import process_doc as process_doc_service
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 
@@ -37,9 +37,9 @@ def preview_document(
     _user: str = Depends(require_user),
 ) -> DocumentPreview:
     """Run the LLM extraction and return a review preview (no DB writes)."""
-    raw = documents_service.decode_raw_base64(payload.raw_base64)
+    raw = process_doc_service.decode_raw_base64(payload.raw_base64)
     try:
-        return documents_service.preview_document(
+        return process_doc_service.preview_document(
             db,
             filename=payload.filename,
             content_type=payload.content_type,
@@ -67,8 +67,8 @@ def commit_document(
     object; invalid edited fields map to 422, pipeline errors to 400.
     """
     try:
-        return documents_service.commit_document(db, payload)
-    except documents_service.EditedFieldsError as exc:
+        return process_doc_service.commit_document(db, payload)
+    except process_doc_service.EditedFieldsError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
@@ -92,8 +92,8 @@ def process_document(
     the commit path.
     """
     try:
-        return documents_service.process_bank(db, payload)
-    except documents_service.EditedFieldsError as exc:
+        return process_doc_service.process_bank(db, payload)
+    except process_doc_service.EditedFieldsError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
@@ -109,7 +109,7 @@ def list_documents(
     """Audit/history rows for every committed document upload."""
     return [
         DocumentImportResponse.model_validate(row)
-        for row in documents_service.list_documents(db)
+        for row in process_doc_service.list_documents(db)
     ]
 
 
@@ -121,7 +121,7 @@ def list_tax_documents(
     """Committed W-2/1099 tax records, newest tax year first (Tax Center feed)."""
     return [
         TaxDocumentResponse.model_validate(row)
-        for row in documents_service.list_tax_documents(db)
+        for row in process_doc_service.list_tax_documents(db)
     ]
 
 
@@ -133,7 +133,7 @@ def list_mortgage_statements(
     """Committed mortgage statements, newest first (Payments summary feed)."""
     return [
         MortgageStatementResponse.model_validate(row)
-        for row in documents_service.list_mortgage_statements(db)
+        for row in process_doc_service.list_mortgage_statements(db)
     ]
 
 
@@ -146,7 +146,7 @@ def delete_mortgage_statement_route(
     """§12.7zg: delete one mortgage statement row (the table was
     insert-only — the audit-row delete kept it alive forever). 404 when
     the statement is missing."""
-    if not documents_service.delete_mortgage_statement(db, statement_id):
+    if not process_doc_service.delete_mortgage_statement(db, statement_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Mortgage statement not found",
@@ -173,7 +173,7 @@ def mortgage_schedule_suggestion_route(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Mortgage statement not found"
         )
-    suggestion = documents_service.mortgage_schedule_suggestion(db, statement)
+    suggestion = process_doc_service.mortgage_schedule_suggestion(db, statement)
     if suggestion is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -214,7 +214,7 @@ def mortgage_planner(
                 detail="extra_principal must be a decimal string.",
             ) from exc
     try:
-        plan = documents_service.mortgage_payoff_plan(
+        plan = process_doc_service.mortgage_payoff_plan(
             statement, extra_principal=extra, months=months
         )
     except ValueError as exc:
@@ -232,7 +232,7 @@ def delete_document(
     _user: str = Depends(require_user),
 ) -> dict:
     """Delete the audit row (tax_documents / mortgage rows are kept)."""
-    if not documents_service.delete_document(db, document_id):
+    if not process_doc_service.delete_document(db, document_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
         )

@@ -32,7 +32,7 @@ from api.schemas import (
     MerchantRuleUpdate,
     RerunRuleEngineResult,
 )
-from api.services import imports as imports_service
+from api.services import process_csv as process_csv_service
 from api.models import MerchantRule
 
 router = APIRouter(prefix="/api/imports", tags=["imports"])
@@ -52,7 +52,7 @@ def preview_import(
 ) -> ImportPreviewResponse:
     """Parse a statement CSV into reviewed rows with categories and dup flags."""
     try:
-        return imports_service.preview_import(db, payload)
+        return process_csv_service.preview_import(db, payload)
     except ValueError as exc:
         raise bad_request(exc) from exc
 
@@ -69,7 +69,7 @@ def commit_import(
 ) -> ImportCommitResult:
     """Insert approved statement rows in one transaction, skipping duplicates."""
     try:
-        return imports_service.commit_import(db, payload)
+        return process_csv_service.commit_import(db, payload)
     except ValueError as exc:
         raise bad_request(exc) from exc
 
@@ -88,7 +88,7 @@ def process_import(
     plan, so what the processed grid shows is exactly what lands.
     """
     try:
-        return imports_service.process_import(db, payload)
+        return process_csv_service.process_import(db, payload)
     except ValueError as exc:
         raise bad_request(exc) from exc
 
@@ -103,7 +103,7 @@ def list_import_batches(
     Each row carries its ``unbound_count`` so the Banking-settings
     bind-batch card can offer a bulk bind for the still-unbound rows.
     """
-    unbound = imports_service.unbound_counts_by_batch(db)
+    unbound = process_csv_service.unbound_counts_by_batch(db)
     return [
         ImportBatchResponse(
             **{
@@ -111,7 +111,7 @@ def list_import_batches(
                 "unbound_count": unbound.get(batch.id, 0),
             }
         )
-        for batch in imports_service.list_import_batches(db)
+        for batch in process_csv_service.list_import_batches(db)
     ]
 
 
@@ -125,7 +125,7 @@ def purge_reverted_batches(
     409 when there is nothing to purge (no reverted batches). Active
     batches are untouched.
     """
-    purged = imports_service.purge_reverted_batches(db)
+    purged = process_csv_service.purge_reverted_batches(db)
     if purged == 0:
         raise bad_request("No reverted batches to remove")
     return ImportBatchPurgeResult(purged=purged)
@@ -142,7 +142,7 @@ def revert_import_batch(
     404 when the batch is missing; 400 when it was already reverted.
     """
     try:
-        reverted = imports_service.revert_import_batch(db, batch_id)
+        reverted = process_csv_service.revert_import_batch(db, batch_id)
     except ValueError as exc:
         if str(exc) == "Import batch not found":
             raise HTTPException(
@@ -159,7 +159,7 @@ def list_rules(
 ) -> List[MerchantRuleResponse]:
     return [
         MerchantRuleResponse.model_validate(rule)
-        for rule in imports_service.list_rules(db)
+        for rule in process_csv_service.list_rules(db)
     ]
 
 
@@ -174,8 +174,8 @@ def create_rule(
     _user: str = Depends(require_user),
 ) -> MerchantRuleResponse:
     try:
-        rule = imports_service.create_rule(db, payload)
-    except imports_service.RuleConflictError as exc:
+        rule = process_csv_service.create_rule(db, payload)
+    except process_csv_service.RuleConflictError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
         ) from exc
@@ -192,8 +192,8 @@ def update_rule(
     _user: str = Depends(require_user),
 ) -> MerchantRuleResponse:
     try:
-        rule = imports_service.update_rule(db, rule_id, payload)
-    except imports_service.RuleConflictError as exc:
+        rule = process_csv_service.update_rule(db, rule_id, payload)
+    except process_csv_service.RuleConflictError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
         ) from exc
@@ -212,7 +212,7 @@ def delete_rule(
     db: Session = Depends(get_db),
     _user: str = Depends(require_user),
 ) -> dict:
-    if not imports_service.delete_rule(db, rule_id):
+    if not process_csv_service.delete_rule(db, rule_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Merchant rule not found"
         )
@@ -233,7 +233,7 @@ def rerun_rules(
     only asserts rule matches (plus re-tagging rows whose category was
     deleted).
     """
-    return imports_service.rerun_rule_engine(db)
+    return process_csv_service.rerun_rule_engine(db)
 
 
 @router.post("/rules/suggest", response_model=AiCategorySuggestionResponse)
@@ -251,7 +251,7 @@ def suggest_category_rules(
     category set before surfacing; a gate failure returns an empty list
     with the fail-safe error (the UI degrades to the manual path).
     """
-    return imports_service.propose_category_suggestion(db, payload)
+    return process_csv_service.propose_category_suggestion(db, payload)
 
 
 @router.post(
@@ -272,7 +272,7 @@ def accept_category_suggestion(
     in a catchall that the new rule claims are re-categorized.
     """
     try:
-        return imports_service.accept_category_suggestion(db, payload)
+        return process_csv_service.accept_category_suggestion(db, payload)
     except ValueError as exc:
         raise bad_request(exc) from exc
 
@@ -293,7 +293,7 @@ def rerun_rule(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Merchant rule not found"
         )
-    return imports_service.rerun_rule_engine(db, only_rule_id=rule_id)
+    return process_csv_service.rerun_rule_engine(db, only_rule_id=rule_id)
 
 
 @router.get("/aliases", response_model=ImportAliasesResponse)
@@ -302,7 +302,7 @@ def list_aliases(
     _user: str = Depends(require_user),
 ) -> ImportAliasesResponse:
     """Persisted bank-category mappings, sorted by bank category."""
-    return _aliases_response(imports_service.list_category_aliases(db))
+    return _aliases_response(process_csv_service.list_category_aliases(db))
 
 
 @router.post("/aliases", response_model=ImportAliasesResponse)
@@ -316,7 +316,7 @@ def create_alias(
     400 when either side is blank or the target category does not exist.
     """
     try:
-        entries = imports_service.set_category_alias(
+        entries = process_csv_service.set_category_alias(
             db, payload.bank_category, payload.category
         )
     except ValueError as exc:
@@ -331,7 +331,7 @@ def delete_alias(
     _user: str = Depends(require_user),
 ) -> dict:
     """Remove one alias by key; 404 when the alias is missing."""
-    if not imports_service.delete_category_alias(db, key):
+    if not process_csv_service.delete_category_alias(db, key):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Bank category alias not found",

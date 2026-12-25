@@ -18,6 +18,9 @@ function row(overrides: Partial<ImportPreviewRow> = {}): ImportPreviewRow {
     category: "Merchandise",
     category_source: "new",
     bank_category: "Merchandise",
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
     duplicate: false,
     errors: [],
     ...overrides,
@@ -230,6 +233,9 @@ describe("CategoryMappingPanel — new bank categories (§12.1)", () => {
         category: "Other Expenses",
         category_source: "fallback",
         bank_category: null,
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
       }),
     ]);
     renderPanel({ preview: source });
@@ -423,6 +429,9 @@ describe("CategoryMappingPanel — typed create + sign-filtered overrides", () =
           category: "Other Expenses",
           category_source: "fallback",
           bank_category: null,
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
         }),
       ]),
     });

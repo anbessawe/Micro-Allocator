@@ -19,8 +19,8 @@ from api.database import SessionLocal, init_db
 from api.routers import (
     accounts,
     dashboard,
-    documents,
-    imports,
+    process_csv,
+    process_doc,
     incomes,
     scenarios,
     sections,
@@ -65,9 +65,9 @@ def create_app() -> FastAPI:
     app.include_router(accounts.router)
     app.include_router(dashboard.router)
     app.include_router(scenarios.router)
-    app.include_router(imports.router)
+    app.include_router(process_csv.router)
     app.include_router(incomes.router)
-    app.include_router(documents.router)
+    app.include_router(process_doc.router)
     app.include_router(sections.router)
     app.include_router(tracker.router)
 

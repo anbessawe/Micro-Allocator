@@ -10,6 +10,7 @@ import { formatDate, formatSignedMoney } from "@/lib/format";
 import {
   categorySourceBadgeVariant,
   categorySourceLabel,
+  legLabel,
 } from "@/lib/imports";
 import { accountDisplayName } from "@/lib/accounts";
 import type { Account, IncomeSource, ProcessedRow } from "@/types";
@@ -49,13 +50,6 @@ export interface ProcessedGridProps {
   rowKeyOf: (row: ProcessedRow) => number;
   /** The grid's height (the body scrolls). */
   height?: number;
-}
-
-function legLabel(leg: ProcessedRow["leg"]): string | null {
-  if (leg === "outflow") return "Outflow";
-  if (leg === "inflow") return "Inflow";
-  if (leg === "transfer") return "Transfer (unpaired)";
-  return null;
 }
 
 /**
@@ -116,7 +110,6 @@ export function ProcessedGrid({
     {
       id: "category_source",
       header: "Category source",
-      filterable: false,
       width: "sm",
       cell: (row) => (
         <Badge variant={categorySourceBadgeVariant(row.category_source)}>
@@ -128,7 +121,6 @@ export function ProcessedGrid({
       id: "bucket",
       header: "Bucket",
       accessor: (row) => row.bucket ?? "",
-      filterable: false,
       width: "sm",
       cell: (row) =>
         row.bucket === null ? (
@@ -141,7 +133,6 @@ export function ProcessedGrid({
       id: "account",
       header: "Account",
       accessor: (row) => row.account?.label ?? "",
-      filterable: false,
       width: "sm",
       cell: (row) =>
         row.account === null ? (
@@ -154,7 +145,6 @@ export function ProcessedGrid({
       id: "leg",
       header: "Leg",
       accessor: (row) => legLabel(row.leg) ?? "",
-      filterable: false,
       width: "sm",
       cell: (row) => {
         const label = legLabel(row.leg);
@@ -173,7 +163,6 @@ export function ProcessedGrid({
     {
       id: "status",
       header: "Status",
-      filterable: false,
       width: "sm",
       cell: (row) => {
         if (row.errors.length > 0) {

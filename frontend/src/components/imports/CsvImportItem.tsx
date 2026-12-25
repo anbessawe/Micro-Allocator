@@ -35,6 +35,7 @@ import {
   categorySourceLabel,
   importSummary,
   invalidRows,
+  legLabel,
   newCategoryRows,
   rowStatus,
   rowStatusLabel,
@@ -116,7 +117,6 @@ function makePreviewColumns(
         const value = overridden ? overrides[row.line] : row.category;
         return value === null || value === "" ? "—" : value;
       },
-      filterable: true,
       edit: {
         kind: "select",
         options: [
@@ -138,7 +138,6 @@ function makePreviewColumns(
         return sourceNames.find((option) => option.value === String(id))
           ?.label ?? "";
       },
-      filterable: false,
       width: "sm",
       edit: {
         kind: "select",
@@ -155,7 +154,6 @@ function makePreviewColumns(
     {
       id: "category_source",
       header: "Category source",
-      filterable: false,
       width: "sm",
       cell: (row) => (
         <Badge variant={categorySourceBadgeVariant(row.category_source)}>
@@ -164,9 +162,41 @@ function makePreviewColumns(
       ),
     },
     {
+      // §12.7zs: the derive stage's tags — the preview shows the bucket +
+      // transfer leg the commit will apply, before the user processes.
+      id: "bucket",
+      header: "Bucket",
+      accessor: (row) => row.bucket ?? "",
+      width: "sm",
+      cell: (row) =>
+        row.bucket === null ? (
+          <span className="text-muted-foreground">untagged</span>
+        ) : (
+          <Badge variant="secondary">{row.bucket}</Badge>
+        ),
+    },
+    {
+      id: "leg",
+      header: "Leg",
+      accessor: (row) => legLabel(row.leg) ?? "",
+      width: "sm",
+      cell: (row) => {
+        const label = legLabel(row.leg);
+        if (label === null) {
+          return row.leg_partner_line !== null
+            ? `↔ line ${row.leg_partner_line}`
+            : "—";
+        }
+        return (
+          <Badge variant={row.leg === "transfer" ? "warning" : "outline"}>
+            {label}
+          </Badge>
+        );
+      },
+    },
+    {
       id: "status",
       header: "Status",
-      filterable: false,
       width: "sm",
       cell: (row) => {
         const overridden = overrides[row.line] !== undefined;

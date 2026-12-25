@@ -37,8 +37,8 @@ import ai.extract as ai_extract  # noqa: E402
 from api import models  # noqa: E402,F401  (register ORM models)
 from api.database import Base, engine, init_db  # noqa: E402
 from api.main import app  # noqa: E402
-from api.services import documents as documents_service  # noqa: E402
-from api.services.documents import (  # noqa: E402
+from api.services import process_doc as process_doc_service  # noqa: E402
+from api.services.process_doc import (  # noqa: E402
     BankRow,
     BankStatementFields,
     MortgageFields,
@@ -47,8 +47,8 @@ from api.services.documents import (  # noqa: E402
 )
 from api.database import SessionLocal  # noqa: E402
 from api.models import MortgageStatement  # noqa: E402
-from api.services.documents import mortgage_payoff_plan  # noqa: E402
-from api.services.documents import suggest_account_label  # noqa: E402
+from api.services.process_doc import mortgage_payoff_plan  # noqa: E402
+from api.services.process_doc import suggest_account_label  # noqa: E402
 
 W2_TEXT = (
     "Form W-2 Wage and Earned Statement\n"
@@ -196,7 +196,7 @@ def test_preview_pdf_without_text_layer_errors(client: TestClient, monkeypatch) 
     _login(client)
     # No text layer and OCR produced nothing: the upload 400s with the
     # OCR-attempted message rather than crashing.
-    monkeypatch.setattr(documents_service, "ocr_pdf_pages", lambda raw: ([], []))
+    monkeypatch.setattr(process_doc_service, "ocr_pdf_pages", lambda raw: ([], []))
     response = client.post(
         "/api/documents/preview",
         json={"filename": "scan.pdf", "content_type": "application/pdf"},
@@ -209,7 +209,7 @@ def test_preview_scanned_pdf_falls_back_to_ocr(client: TestClient, monkeypatch) 
     """A PDF with no text layer is OCR'd; the preview flags it for review."""
     _login(client)
     monkeypatch.setattr(
-        documents_service, "ocr_pdf_pages", lambda raw: (["scanned page text"], [None])
+        process_doc_service, "ocr_pdf_pages", lambda raw: (["scanned page text"], [None])
     )
     monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(_good_w2()))
     response = client.post(
@@ -245,7 +245,7 @@ def _w2_tsv(words) -> str:
 
 def test_ocr_pdf_pages_handles_junk_bytes() -> None:
     """Junk input (or a missing tesseract binary) degrades to ([], []) — never raise."""
-    assert documents_service.ocr_pdf_pages(b"junk bytes, not a pdf") == ([], [])
+    assert process_doc_service.ocr_pdf_pages(b"junk bytes, not a pdf") == ([], [])
 
 
 def test_parse_tesseract_tsv_confidence_means_word_rows(tmp_path) -> None:
@@ -264,11 +264,11 @@ def test_parse_tesseract_tsv_confidence_means_word_rows(tmp_path) -> None:
         "5\t1\t1\t1\t1\t3\t110\t10\t50\t20\t-1\t\n",
         encoding="utf-8",
     )
-    assert documents_service._parse_tesseract_tsv_confidence(
+    assert process_doc_service._parse_tesseract_tsv_confidence(
         str(tsv_path)
     ) == pytest.approx(85.0)
     # A missing file and a layout-only page both degrade to None.
-    assert documents_service._parse_tesseract_tsv_confidence(
+    assert process_doc_service._parse_tesseract_tsv_confidence(
         str(tmp_path / "absent.tsv")
     ) is None
     layout_only = tmp_path / "layout-only.tsv"
@@ -279,7 +279,7 @@ def test_parse_tesseract_tsv_confidence_means_word_rows(tmp_path) -> None:
         "4\t1\t1\t1\t1\t1\t10\t10\t50\t20\t-1\t\n",
         encoding="utf-8",
     )
-    assert documents_service._parse_tesseract_tsv_confidence(str(layout_only)) is None
+    assert process_doc_service._parse_tesseract_tsv_confidence(str(layout_only)) is None
 
 
 def _fake_gs_tesseract(monkeypatch, page_count: int, page_means: dict) -> None:
@@ -311,13 +311,13 @@ def _fake_gs_tesseract(monkeypatch, page_count: int, page_means: dict) -> None:
                 tsv_file.write(_w2_tsv([("WORD", mean), ("OTHER", mean)]))
         return subprocess.CompletedProcess(args=args, returncode=0)
 
-    monkeypatch.setattr(documents_service.subprocess, "run", _fake_run)
+    monkeypatch.setattr(process_doc_service.subprocess, "run", _fake_run)
 
 
 def test_ocr_pdf_pages_rasterizes_and_parses_tesseract(monkeypatch) -> None:
     """The gs+tesseract pipeline returns page-aligned texts and mean confidences."""
     _fake_gs_tesseract(monkeypatch, 2, page_means={1: 85.0, 2: 50.0})
-    texts, confidences = documents_service.ocr_pdf_pages(b"fake pdf")
+    texts, confidences = process_doc_service.ocr_pdf_pages(b"fake pdf")
     assert len(texts) == 2
     assert texts[0] == "scanned text from page 1"
     assert texts[1] == "scanned text from page 2"
@@ -332,14 +332,14 @@ def test_ocr_pdf_pages_degrades_when_binaries_fail(monkeypatch) -> None:
     def _missing(args, **kwargs):
         raise FileNotFoundError(2, "No such file or directory", args[0])
 
-    monkeypatch.setattr(documents_service.subprocess, "run", _missing)
-    assert documents_service.ocr_pdf_pages(b"fake pdf") == ([], [])
+    monkeypatch.setattr(process_doc_service.subprocess, "run", _missing)
+    assert process_doc_service.ocr_pdf_pages(b"fake pdf") == ([], [])
 
     def _gs_fails(args, **kwargs):
         raise subprocess.CalledProcessError(1, "gs")
 
-    monkeypatch.setattr(documents_service.subprocess, "run", _gs_fails)
-    assert documents_service.ocr_pdf_pages(b"fake pdf") == ([], [])
+    monkeypatch.setattr(process_doc_service.subprocess, "run", _gs_fails)
+    assert process_doc_service.ocr_pdf_pages(b"fake pdf") == ([], [])
 
 
 def test_ocr_pdf_pages_enforces_page_cap(monkeypatch) -> None:
@@ -351,14 +351,14 @@ def test_ocr_pdf_pages_enforces_page_cap(monkeypatch) -> None:
         if args[0] == "gs":
             output_arg = next(a for a in args if a.startswith("-sOutputFile="))
             directory = os.path.dirname(output_arg.split("=", 1)[1])
-            for page in range(1, documents_service.MAX_PDF_PAGES + 2):
+            for page in range(1, process_doc_service.MAX_PDF_PAGES + 2):
                 png_path = os.path.join(directory, f"page-{page:04d}.png")
                 with open(png_path, "wb") as png_file:
                     png_file.write(b"\x89PNG fake")
         return subprocess.CompletedProcess(args=args, returncode=0)
 
-    monkeypatch.setattr(documents_service.subprocess, "run", _fake_run)
-    assert documents_service.ocr_pdf_pages(b"fake pdf") == ([], [])
+    monkeypatch.setattr(process_doc_service.subprocess, "run", _fake_run)
+    assert process_doc_service.ocr_pdf_pages(b"fake pdf") == ([], [])
     # The cap fires after rasterizing; tesseract must never be invoked.
     assert calls == ["gs"]
 
@@ -366,12 +366,12 @@ def test_ocr_pdf_pages_enforces_page_cap(monkeypatch) -> None:
 def test_prepare_document_text_rejects_pdf_over_page_cap(monkeypatch) -> None:
     """pypdf reports one entry per page, so oversized PDFs are capped too."""
     monkeypatch.setattr(
-        documents_service,
+        process_doc_service,
         "extract_pdf_text",
-        lambda raw: [""] * (documents_service.MAX_PDF_PAGES + 1),
+        lambda raw: [""] * (process_doc_service.MAX_PDF_PAGES + 1),
     )
     with pytest.raises(ValueError, match="page limit"):
-        documents_service.prepare_document_text(
+        process_doc_service.prepare_document_text(
             filename="big.pdf",
             content_type="application/pdf",
             raw=b"%PDF-1.4",
@@ -392,10 +392,10 @@ def test_extract_fields_passes_configured_model_and_timeout(monkeypatch) -> None
         return ai_extract.ExtractResult(_good_w2(), None)
 
     monkeypatch.setattr(ai_extract, "extract_structured", _capture)
-    documents_service._extract_fields("w2", W2_TEXT)
+    process_doc_service._extract_fields("w2", W2_TEXT)
     assert captured["model"] == "custom-model"
     assert captured["timeout"] == 12.5
-    assert captured["schema_model"] is documents_service.W2Fields
+    assert captured["schema_model"] is process_doc_service.W2Fields
 
 
 def test_extract_fields_warns_on_unparseable_mortgage_statement_date(
@@ -414,7 +414,7 @@ def test_extract_fields_warns_on_unparseable_mortgage_statement_date(
     monkeypatch.setattr(
         ai_extract, "extract_structured", _fake_extract(bad_date)
     )
-    coerced, warnings = documents_service._extract_fields("mortgage", "stmt text")
+    coerced, warnings = process_doc_service._extract_fields("mortgage", "stmt text")
     assert isinstance(coerced, MortgageFields)
     assert coerced.statement_date is None
     assert warnings
@@ -428,25 +428,25 @@ def test_bank_warnings_flags_rows_over_cap() -> None:
         account="Checking",
         rows=[
             BankRow(date="2026-01-15", description="STORE", amount="-1.00")
-            for _ in range(documents_service.MAX_BANK_ROWS + 1)
+            for _ in range(process_doc_service.MAX_BANK_ROWS + 1)
         ],
     )
-    warnings = documents_service.bank_warnings(over_cap)
+    warnings = process_doc_service.bank_warnings(over_cap)
     cap_warnings = [
         warning for warning in warnings if "are imported" in warning
     ]
     assert len(cap_warnings) == 1
-    assert str(documents_service.MAX_BANK_ROWS) in cap_warnings[0]
+    assert str(process_doc_service.MAX_BANK_ROWS) in cap_warnings[0]
 
     at_cap = BankStatementFields(
         account="Checking",
         rows=[
             BankRow(date="2026-01-15", description="STORE", amount="-1.00")
-            for _ in range(documents_service.MAX_BANK_ROWS)
+            for _ in range(process_doc_service.MAX_BANK_ROWS)
         ],
     )
     cap_warnings = [
-        warning for warning in documents_service.bank_warnings(at_cap)
+        warning for warning in process_doc_service.bank_warnings(at_cap)
         if "are imported" in warning
     ]
     assert cap_warnings == []
@@ -458,7 +458,7 @@ def test_preview_ocr_low_confidence_warns_and_exposes_minimum(
     """Low-confidence OCR pages flag warnings + the minimum ocr_confidence."""
     _login(client)
     monkeypatch.setattr(
-        documents_service, "ocr_pdf_pages", lambda raw: (["blurry page"], [42.0])
+        process_doc_service, "ocr_pdf_pages", lambda raw: (["blurry page"], [42.0])
     )
     monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(_good_w2()))
     response = client.post(
@@ -485,7 +485,7 @@ def test_preview_ocr_missing_tsv_confidence_is_null(
     """OCR returned no confidence for the page → ocr_confidence null, no low warning."""
     _login(client)
     monkeypatch.setattr(
-        documents_service, "ocr_pdf_pages", lambda raw: (["scanned page"], [None])
+        process_doc_service, "ocr_pdf_pages", lambda raw: (["scanned page"], [None])
     )
     monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(_good_w2()))
     response = client.post(
@@ -707,7 +707,7 @@ def test_commit_bank_rolls_back_when_the_audit_row_fails(
         ],
     )
     monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
-    real_document_import = documents_service.DocumentImport
+    real_document_import = process_doc_service.DocumentImport
     real_init = real_document_import.__init__
 
     def _raising_init(self: object, **kwargs: object) -> None:
@@ -768,7 +768,16 @@ def test_bank_preview_surfaces_rows_status_aligned_with_rows(
     assert first_preview.status_code == 200, first_preview.text
     fields = first_preview.json()["fields"]
     assert len(fields["rows_status"]) == len(fields["rows"])
-    assert fields["rows_status"][0] == {"duplicate": False, "errors": []}
+    assert fields["rows_status"][0] == {
+        "duplicate": False,
+        "errors": [],
+        # §12.7zs: the derive stage's tags ride the bridge status too —
+        # an unbound checking row with a positive payroll amount tags
+        # ``deposit``; no leg (not a transfer row).
+        "bucket": "deposit",
+        "leg": None,
+        "leg_partner_line": None,
+    }
 
     # Commit the row, then re-preview: the same row is now a duplicate.
     committed = client.post("/api/documents/commit", json=_bank_preview_body(bank))
@@ -805,7 +814,13 @@ def test_bank_preview_rows_status_flags_unparseable_rows(
     fields = response.json()["fields"]
     statuses = fields["rows_status"]
     assert len(statuses) == len(fields["rows"]) == 2
-    assert statuses[0] == {"duplicate": False, "errors": []}
+    assert statuses[0] == {
+        "duplicate": False,
+        "errors": [],
+        "bucket": "deposit",
+        "leg": None,
+        "leg_partner_line": None,
+    }
     assert statuses[1]["errors"] == ["Amount could not be parsed"]
     assert statuses[1]["duplicate"] is False
 
@@ -851,7 +866,13 @@ def test_bank_preview_survives_a_null_amount_row(
     body = response.json()
     fields = body["fields"]
     assert len(fields["rows"]) == 2
-    assert fields["rows_status"][0] == {"duplicate": False, "errors": []}
+    assert fields["rows_status"][0] == {
+        "duplicate": False,
+        "errors": [],
+        "bucket": "deposit",
+        "leg": None,
+        "leg_partner_line": None,
+    }
     assert fields["rows_status"][1]["errors"]
     assert any(
         "Beginning Balance" in warning and "amount" in warning
@@ -1088,8 +1109,25 @@ def test_bank_preview_rows_status_is_per_account(
     )
     assert preview.status_code == 200, preview.text
     statuses = preview.json()["fields"]["rows_status"]
-    assert statuses[0] == {"duplicate": True, "errors": []}
-    assert statuses[1] == {"duplicate": False, "errors": []}
+    # §12.7zs: the derive stage stamps the unpaired transfer leg with the
+    # neutral "transfer" direction (the preview shows it before commit).
+    assert statuses[0] == {
+        "duplicate": True,
+        "errors": [],
+        "bucket": "deposit",
+        "leg": "transfer",
+        "leg_partner_line": None,
+    }
+    assert statuses[1] == {
+        "duplicate": False,
+        "errors": [],
+        # The savings-labelled row matches no existing account (only the
+        # checking one was committed) → unbound → the Transfers category's
+        # own bucket (§12.7zs: the derive stage's unbound fallback).
+        "bucket": "payment",
+        "leg": "transfer",
+        "leg_partner_line": None,
+    }
 
 
 def test_commit_edited_fields_accept_null_optional_text(
@@ -1452,8 +1490,8 @@ def _commit_1099(
 
 
 def test_sniff_pdf_detects_1099_kinds() -> None:
-    assert documents_service.sniff_pdf([TAX_1099_INT_TEXT]) == "tax_1099"
-    assert documents_service.sniff_pdf([TAX_1099_DIV_TEXT]) == "tax_1099"
+    assert process_doc_service.sniff_pdf([TAX_1099_INT_TEXT]) == "tax_1099"
+    assert process_doc_service.sniff_pdf([TAX_1099_DIV_TEXT]) == "tax_1099"
 
 
 def test_sniff_pdf_accepts_joined_string_form() -> None:
@@ -1466,11 +1504,11 @@ def test_sniff_pdf_accepts_joined_string_form() -> None:
     """
     mortgage_text = "MORTGAGE STATEMENT\nAccount 0580112914\nEscrow analysis\nLoan Number 8050512014"
     joined = "\n\n".join(mortgage_text.split("\n"))
-    assert documents_service.sniff_pdf(mortgage_text) == "mortgage"
-    assert documents_service.sniff_pdf([mortgage_text]) == "mortgage"
-    assert documents_service.sniff_pdf(joined) == "mortgage"
-    assert documents_service.sniff_pdf("Bank of America checking statement") == "bank_statement"
-    assert documents_service.sniff_pdf(["form w-2", "wage and earnings"]) == "w2"
+    assert process_doc_service.sniff_pdf(mortgage_text) == "mortgage"
+    assert process_doc_service.sniff_pdf([mortgage_text]) == "mortgage"
+    assert process_doc_service.sniff_pdf(joined) == "mortgage"
+    assert process_doc_service.sniff_pdf("Bank of America checking statement") == "bank_statement"
+    assert process_doc_service.sniff_pdf(["form w-2", "wage and earnings"]) == "w2"
 
 
 def test_preview_tax_1099_extracts_and_quantizes(
@@ -2138,7 +2176,7 @@ def test_preview_rejects_oversized_text(client: TestClient) -> None:
         "/api/documents/preview",
         json={
             "filename": "big.txt",
-            "text": "x" * (documents_service.MAX_TEXT_CHARS + 1),
+            "text": "x" * (process_doc_service.MAX_TEXT_CHARS + 1),
         },
     )
     assert response.status_code == 422, response.text
@@ -2543,7 +2581,7 @@ def test_suggest_account_label_truncates_to_eighty_chars() -> None:
     label = suggest_account_label(
         "n.pdf", "Account Number: " + "9" * 200 + "\n"
     )
-    assert len(label) == documents_service.ACCOUNT_LABEL_MAX_CHARS == 80
+    assert len(label) == process_doc_service.ACCOUNT_LABEL_MAX_CHARS == 80
     stem = suggest_account_label("x" * 200 + ".pdf", "")
     assert len(stem) == 80
 
@@ -2555,7 +2593,7 @@ def test_suggest_account_label_empty_everything_returns_empty_string() -> None:
 
 def test_bank_prompt_documents_credit_card_sign_convention() -> None:
     """Credit-card guidance: purchases negative, payments positive."""
-    prompt = documents_service.bank_prompt()
+    prompt = process_doc_service.bank_prompt()
     assert "NEGATIVE" in prompt
     assert "POSITIVE" in prompt
     assert "Purchases and Adjustments" in prompt
@@ -2565,7 +2603,7 @@ def test_bank_prompt_pins_ending_balance_and_account_type() -> None:
     """§12.7ze/§12.7zf: the prompt asks for the statement's ending-balance
     summary field and its product/type hint (the BOA balance lives ONLY in
     the summary; the digits-only label carries no kind keyword)."""
-    prompt = documents_service.bank_prompt()
+    prompt = process_doc_service.bank_prompt()
     assert "ending_balance" in prompt
     assert "ending_balance_date" in prompt
     assert "account_type" in prompt
@@ -2695,7 +2733,16 @@ def test_preview_bank_blank_account_falls_back_to_number_line(
     assert fields["account"] == "Account Number: 3340 2895 5110"
     # The filled account flows through the bridge identically: the row
     # status is computed for the same statement the commit will run.
-    assert fields["rows_status"] == [{"duplicate": False, "errors": []}]
+    # §12.7zs: the derive stage's tags ride the status too.
+    assert fields["rows_status"] == [
+        {
+            "duplicate": False,
+            "errors": [],
+            "bucket": "deposit",
+            "leg": None,
+            "leg_partner_line": None,
+        }
+    ]
 
 
 def test_preview_bank_blank_account_keyword_fallback(

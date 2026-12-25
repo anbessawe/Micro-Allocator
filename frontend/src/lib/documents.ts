@@ -101,6 +101,12 @@ export interface BankRow {
   duplicate: boolean;
   /** Per-row parse/validation errors from the preview's imports-bridge status. */
   errors: string[];
+  /** §12.7zs: the derive stage's bucket tag (null = untagged). */
+  bucket: string | null;
+  /** §12.7zs: the derive stage's transfer leg (null = no leg). */
+  leg: "outflow" | "inflow" | "transfer" | null;
+  /** §12.7zs: the partner line of this row's transfer pair (null = unpaired). */
+  legPartnerLine: number | null;
 }
 
 /** W-2 display rows: Employer, EIN, Tax year, State, Box 1 … Box 17. */
@@ -277,6 +283,27 @@ export function bankRows(fields: Record<string, unknown>): BankRow[] {
             (error): error is string => typeof error === "string",
           )
         : [];
+    // §12.7zs: the derive stage's per-row tags ride the bridge status —
+    // the preview grid shows the derived bucket + transfer leg before the
+    // commit.
+    const bucket =
+      statusRecord !== undefined &&
+      typeof statusRecord["bucket"] === "string" &&
+      statusRecord["bucket"] !== ""
+        ? statusRecord["bucket"]
+        : null;
+    const leg =
+      statusRecord !== undefined &&
+      (statusRecord["leg"] === "outflow" ||
+        statusRecord["leg"] === "inflow" ||
+        statusRecord["leg"] === "transfer")
+        ? statusRecord["leg"]
+        : null;
+    const legPartnerLine =
+      statusRecord !== undefined &&
+      typeof statusRecord["leg_partner_line"] === "number"
+        ? statusRecord["leg_partner_line"]
+        : null;
     rows.push({
       date: date || "—",
       description: description || "—",
@@ -284,6 +311,9 @@ export function bankRows(fields: Record<string, unknown>): BankRow[] {
       account: rowAccount || statementAccount || "—",
       duplicate,
       errors,
+      bucket,
+      leg,
+      legPartnerLine,
     });
   }
   return rows;

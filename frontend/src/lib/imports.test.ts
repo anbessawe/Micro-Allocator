@@ -40,6 +40,9 @@ function previewRow(
     category: "Coffee",
     category_source: "bank",
     bank_category: null,
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
     duplicate: false,
     errors: [],
     ...overrides,
@@ -410,6 +413,9 @@ describe("buildCommitRows with new categories (§12.1)", () => {
         category: "Merchandise",
         category_source: "new",
         bank_category: "Merchandise",
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
       }),
     ];
     const committed = buildCommitRows(preview(rows), {});
@@ -424,6 +430,9 @@ describe("buildCommitRows with new categories (§12.1)", () => {
         category: "Merchandise",
         category_source: "new",
         bank_category: "Merchandise",
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
       }),
     ];
     const committed = buildCommitRows(preview(rows), { 3: "Food & Dining" });
@@ -441,6 +450,9 @@ describe("newCategoryRows / newCategoryGroups", () => {
         category: "Merchandise",
         category_source: "new",
         bank_category: "Merchandise",
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
       }),
       previewRow({
         line: 3,
@@ -470,6 +482,9 @@ describe("newCategoryRows / newCategoryGroups", () => {
         amount: "-105.82",
         category_source: "new",
         bank_category: "Merchandise",
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
       }),
       previewRow({
         line: 2,
@@ -477,6 +492,9 @@ describe("newCategoryRows / newCategoryGroups", () => {
         amount: "-9.99",
         category_source: "new",
         bank_category: "Merchandise",
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
       }),
       previewRow({
         line: 3,
@@ -484,6 +502,9 @@ describe("newCategoryRows / newCategoryGroups", () => {
         amount: "3500.00",
         category_source: "new",
         bank_category: "Merchandise",
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
       }),
       previewRow({
         line: 4,
@@ -582,12 +603,18 @@ describe("importSummary with new categories", () => {
         category: "Merchandise",
         category_source: "new",
         bank_category: "Merchandise",
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
       }),
       previewRow({
         line: 3,
         category: "Merchandise",
         category_source: "new",
         bank_category: "Merchandise",
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
         duplicate: true,
       }),
     ];

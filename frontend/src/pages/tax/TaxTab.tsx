@@ -177,7 +177,6 @@ export function TaxTab() {
     {
       id: "next",
       header: "",
-      filterable: false,
       width: "sm",
       accessor: (row) => (row.due_date === nextDue ? "Next" : ""),
       cell: (row) =>

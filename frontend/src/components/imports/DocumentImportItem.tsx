@@ -54,6 +54,7 @@ import {
   UNBOUND_VALUE,
 } from "@/lib/accounts";
 import { formatPercent } from "@/lib/format";
+import { legLabel } from "@/lib/imports";
 import type { DocumentQueueItem } from "@/lib/importQueue";
 import { queueStatusLabel } from "@/lib/importQueue";
 import type {
@@ -346,7 +347,6 @@ function makeBankPreviewColumns(options: {
         const value = overridden ? options.overrides[bankRowKey(row)] : "";
         return value === "" ? "— suggested —" : value;
       },
-      filterable: true,
       edit: {
         kind: "select",
         options: [
@@ -367,7 +367,6 @@ function makeBankPreviewColumns(options: {
         return sourceNames.find((option) => option.value === String(id))
           ?.label ?? "";
       },
-      filterable: false,
       width: "sm",
       edit: {
         kind: "select",
@@ -384,9 +383,41 @@ function makeBankPreviewColumns(options: {
       },
     },
     {
+      // §12.7zs: the derive stage's tags — the preview shows the bucket +
+      // transfer leg the commit will apply, before the user processes.
+      id: "bucket",
+      header: "Bucket",
+      accessor: (row) => row.bucket ?? "",
+      width: "sm",
+      cell: (row) =>
+        row.bucket === null ? (
+          <span className="text-muted-foreground">untagged</span>
+        ) : (
+          <Badge variant="secondary">{row.bucket}</Badge>
+        ),
+    },
+    {
+      id: "leg",
+      header: "Leg",
+      accessor: (row) => legLabel(row.leg) ?? "",
+      width: "sm",
+      cell: (row) => {
+        const label = legLabel(row.leg);
+        if (label === null) {
+          return row.legPartnerLine !== null
+            ? `↔ line ${row.legPartnerLine}`
+            : "—";
+        }
+        return (
+          <Badge variant={row.leg === "transfer" ? "warning" : "outline"}>
+            {label}
+          </Badge>
+        );
+      },
+    },
+    {
       id: "status",
       header: "Status",
-      filterable: false,
       width: "sm",
       cell: (row) => {
         const status = bankRowStatus(row);

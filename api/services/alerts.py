@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
 from api.models import DocumentImport
-from api.services import documents as documents_service
+from api.services import process_doc as process_doc_service
 from api.services import sections as sections_service
 from api.services import tracker as tracker_service
 
@@ -191,7 +191,7 @@ def _drift_alerts(db: Session, cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
 def _ocr_alerts(db: Session) -> List[Dict[str, Any]]:
     """Committed documents whose audit warnings flag low OCR confidence."""
     alerts: List[Dict[str, Any]] = []
-    for row in documents_service.list_documents(db):
+    for row in process_doc_service.list_documents(db):
         if row.status != "committed":
             continue
         warnings = (row.warnings or "").split("\n")

@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
 from api.models import Account, ImportBatch, Transaction, Transfer
-from api.services import imports as imports_service
+from api.services import process_csv as process_csv_service
 from api.schemas import (
     AccountActivityPoint,
     AccountActivityResponse,
@@ -741,7 +741,7 @@ def purge_orphan_transfers(db: Session) -> int:
     Banking-settings backfill can never complete it. Returns the number
     of Transfer rows removed.
     """
-    return imports_service.purge_orphan_transfers(db)
+    return process_csv_service.purge_orphan_transfers(db)
 
 
 def transfers_ledger(db: Session) -> TransfersResponse:

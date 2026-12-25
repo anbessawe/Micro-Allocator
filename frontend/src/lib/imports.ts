@@ -210,6 +210,15 @@ export function rowStatusLabel(status: RowStatus): string {
   return status;
 }
 
+/** Human-readable label for a transfer-leg badge (§12.7zs: shared by the
+ *  preview grids and the processed grid). */
+export function legLabel(leg: "outflow" | "inflow" | "transfer" | null): string | null {
+  if (leg === "outflow") return "Outflow";
+  if (leg === "inflow") return "Inflow";
+  if (leg === "transfer") return "Transfer (unpaired)";
+  return null;
+}
+
 /**
  * Trim → collapse internal whitespace → lowercase, mirroring the server's
  * `create_category` duplicate rule (the 409 backstop).

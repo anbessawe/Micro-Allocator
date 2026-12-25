@@ -66,6 +66,9 @@ function row(overrides: Partial<ImportPreviewRow> = {}): ImportPreviewRow {
     category: "Food & Dining",
     category_source: "bank",
     bank_category: "Coffee",
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
     duplicate: false,
     errors: [],
     ...overrides,
@@ -240,6 +243,9 @@ describe("CsvImportItem — preview body", () => {
         category: "Other Expenses",
         category_source: "fallback",
         bank_category: null,
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
       }),
     ]);
     expect(screen.getByText("Total: 4")).toBeInTheDocument();
@@ -288,6 +294,9 @@ describe("CsvImportItem — preview body", () => {
         category: "Merchandise",
         category_source: "new",
         bank_category: "Merchandise",
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
       }),
     ]);
     expect(
@@ -304,6 +313,9 @@ describe("CsvImportItem — preview body", () => {
         category: "Other Expenses",
         category_source: "fallback",
         bank_category: null,
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
       }),
     ]);
     fireEvent.click(
@@ -385,6 +397,9 @@ describe("CsvImportItem — preview body", () => {
         category: "Merchandise",
         category_source: "new",
         bank_category: "Merchandise",
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
       }),
     ]);
     vi.mocked(api.post).mockResolvedValue({ id: 9, name: "Merchandise" });
@@ -407,6 +422,9 @@ describe("CsvImportItem — preview body", () => {
         category: "Merchandise",
         category_source: "new",
         bank_category: "Merchandise",
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
       }),
     ]);
     vi.mocked(api.post).mockResolvedValue({ id: 9, name: "Merchandise" });
@@ -423,6 +441,9 @@ describe("CsvImportItem — preview body", () => {
         category: "Merchandise",
         category_source: "new",
         bank_category: "Merchandise",
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
       }),
     ]);
     vi.mocked(api.post).mockResolvedValue({ id: 9, name: "Shopping" });
@@ -449,6 +470,9 @@ describe("CsvImportItem — preview body", () => {
         category: "Merchandise",
         category_source: "new",
         bank_category: "Merchandise",
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
       }),
     ]);
     vi.mocked(api.post).mockResolvedValue({
@@ -683,6 +707,9 @@ describe("CsvImportItem — AI suggestions (§12.7y-next)", () => {
             category_source: "fallback",
             category: "Other Expenses",
             bank_category: null,
+    bucket: null,
+    leg: null,
+    leg_partner_line: null,
           }),
         ]),
       }),

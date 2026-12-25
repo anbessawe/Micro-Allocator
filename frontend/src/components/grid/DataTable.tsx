@@ -2,12 +2,12 @@
  * §12.7zn — the ONE table template for every table in the app.
  *
  * A headless TanStack Table v9 grid rendered with the app's own shadcn-style
- * primitives: a select-all/row-checkbox selection column, a filter row (per
- * column + a global search, with enum columns offering the DISTINCT values
- * present in the data), sortable headers, client-side pagination (10/25/50),
- * and — on `editable` grids — in-place cell editing (click a cell → a dropdown
- * of the column's options) plus a bulk-apply action bar ("{n} selected ·
- * [Apply …] · Clear").
+ * primitives: a select-all/row-checkbox selection column, the GLOBAL search
+ * box (the only filter — §12.7zs removed the per-column filter Inputs: with
+ * a search present they were redundant), sortable headers, client-side
+ * pagination (10/25/50), and — on `editable` grids — in-place cell editing
+ * (click a cell → a dropdown of the column's options) plus a bulk-apply
+ * action bar ("{n} selected · [Apply …] · Clear").
  *
  * The contract mirrors the retired AG Grid `DataGrid` (data/columns/getRowId/
  * height/loading/emptyMessage) so call sites migrated 1:1; money stays a
@@ -133,8 +133,6 @@ export interface DataTableColumn<T extends RowData> {
    * descending, which reads backwards for Line/Amount).
    */
   sortType?: "number" | "text";
-  /** Hide from the filter row (action columns etc.). Default: true when no accessor. */
-  filterable?: boolean;
   /** Widen this column's cell (a rough flex weight; the grid is table-auto). */
   width?: "sm" | "md" | "lg";
 }
@@ -220,36 +218,17 @@ function internalColumns<T extends RowData>(
   ) as ColumnDef<DataTableFeatures, InternalRow, any>[];
 }
 
-/** The distinct values present in the data for an enum-ish column. */
-function distinctValues<T extends RowData>(
-  data: T[],
-  column: DataTableColumn<T>,
-): string[] {
-  if (column.accessor === undefined) return [];
-  const values = new Set<string>();
-  for (const row of data) {
-    const value = column.accessor(row);
-    if (value === null || value === undefined || value === "") continue;
-    values.add(String(value));
-  }
-  return [...values].sort((left, right) => left.localeCompare(right));
-}
-
 /** One sortable header cell — the toggle handler lives on the column.
- *  §12.7zr: an optional filter Input rides the header cell (the user's
- *  rule: the filter belongs ON the column header, not on a crowded
- *  filter-row line above the grid — the filter row above the body is
- *  gone). The Input's width matches the column's cell class so the
- *  header stays aligned with the body. */
+ *  §12.7zs: the per-column filter Inputs are gone (the global search box
+ *  on its own line covers filtering — the user's 2026-12-25 call: with a
+ *  search present the column filters were redundant). The header is
+ *  header-only now. */
 function SortableHeader<T extends RowData>({
   column,
   table,
-  filterInput,
 }: {
   column: DataTableColumn<T>;
   table: TanStackTable<DataTableFeatures, InternalRow>;
-  /** The header's filter control (null = no filter for this column). */
-  filterInput: React.ReactNode;
 }) {
   const internal = table.getColumn(column.id);
   const sorted = internal?.getIsSorted() ?? false;
@@ -281,7 +260,6 @@ function SortableHeader<T extends RowData>({
       ) : (
         column.header
       )}
-      {filterInput !== null && <div className="mt-1">{filterInput}</div>}
     </th>
   );
 }
@@ -385,9 +363,6 @@ export function DataTable<T extends RowData>({
 }: DataTableProps<T>) {
   const [pageIndex, setPageIndex] = useState(0);
   const [pageSize, setPageSize] = useState<number>(10);
-  const [columnFilters, setColumnFilters] = useState<
-    { id: string; value: unknown }[]
-  >([]);
   const [globalFilter, setGlobalFilter] = useState("");
   const [rowSelection, setRowSelection] = useState<Record<string, true>>({});
   const [sorting, setSorting] = useState<{ id: string; desc: boolean }[]>([]);
@@ -402,7 +377,6 @@ export function DataTable<T extends RowData>({
     getRowId: (row: InternalRow) => getRowId(row as T),
     state: {
       pagination: { pageIndex, pageSize },
-      columnFilters,
       globalFilter,
       rowSelection,
       sorting,
@@ -414,11 +388,6 @@ export function DataTable<T extends RowData>({
           : updater;
       setPageIndex(next.pageIndex);
       setPageSize(next.pageSize);
-    },
-    onColumnFiltersChange: (updater) => {
-      setColumnFilters(
-        typeof updater === "function" ? updater(columnFilters) : updater,
-      );
     },
     onGlobalFilterChange: setGlobalFilter,
     onRowSelectionChange: (updater) => {
@@ -496,11 +465,11 @@ export function DataTable<T extends RowData>({
       )}
       {!loading && (
         <>
-          {/* Search + bulk-action line — the GLOBAL search stays here (it is
-              grid-wide, not column-bound); the PER-COLUMN filters moved into
-              the column headers (§12.7zr: the filter row above the body was
-              over-crowded). The bulk bar appears only once a row is
-              selected (user, 2026-12-24: the always-on bar ate the box). */}
+          {/* Search + bulk-action line — the GLOBAL search is the ONLY
+              filter (§12.7zs: the per-column filters are gone — with a
+              search present they were redundant). The bulk bar appears
+              only once a row is selected (user, 2026-12-24: the
+              always-on bar ate the box). */}
           <div className="flex flex-wrap items-center gap-1.5">
             <div className="min-w-36 flex-1">
               <Input
@@ -551,8 +520,8 @@ export function DataTable<T extends RowData>({
           </div>
 
           {/* The grid body — scrolls inside the fixed height. §12.7zr: the
-              chrome (headers + filters + pagination) stays rendered when the
-              FILTERS match zero rows — only the body swaps to the empty
+              chrome (headers + search + pagination) stays rendered when the
+              SEARCH matches zero rows — only the body swaps to the empty
               message — so a search that hides every row never takes the
               search box (and its Clear affordance) with it. The chrome
               disappears entirely ONLY when the data itself is empty. */}
@@ -579,61 +548,13 @@ export function DataTable<T extends RowData>({
                       }
                     />
                   )}
-                  {columns.map((column) => {
-                    const filterable =
-                      column.filterable ?? column.accessor !== undefined;
-                    if (!filterable) {
-                      return (
-                        <SortableHeader
-                          key={column.id}
-                          column={column}
-                          table={table}
-                          filterInput={null}
-                        />
-                      );
-                    }
-                    const values = distinctValues(data, column);
-                    const current =
-                      columnFilters.find(
-                        (filter) => filter.id === column.id,
-                      )?.value ?? "";
-                    return (
-                      <SortableHeader
-                        key={column.id}
-                        column={column}
-                        table={table}
-                        filterInput={
-                          <>
-                            <Input
-                              aria-label={`Filter ${column.header}`}
-                              placeholder={column.header}
-                              value={String(current)}
-                              list={values.length > 0 ? `dtl-${column.id}` : undefined}
-                              onChange={(event) => {
-                                const next = event.target.value;
-                                setColumnFilters((prev) => {
-                                  const rest = prev.filter(
-                                    (filter) => filter.id !== column.id,
-                                  );
-                                  return next === ""
-                                    ? rest
-                                    : [...rest, { id: column.id, value: next }];
-                                });
-                              }}
-                              className="h-7"
-                            />
-                            {values.length > 0 && (
-                              <datalist id={`dtl-${column.id}`}>
-                                {values.map((value) => (
-                                  <option key={value} value={value} />
-                                ))}
-                              </datalist>
-                            )}
-                          </>
-                        }
-                      />
-                    );
-                  })}
+                  {columns.map((column) => (
+                    <SortableHeader
+                      key={column.id}
+                      column={column}
+                      table={table}
+                    />
+                  ))}
                 </tr>
               </thead>
               <tbody>

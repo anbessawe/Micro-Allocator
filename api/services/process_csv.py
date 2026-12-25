@@ -56,13 +56,14 @@ from api.schemas import (
     ProcessedRow,
     RerunRuleEngineResult,
 )
+from api.services import derive
 from api.services.incomes import delete_allocations_for_transaction as _delete_allocations
 
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
 IMPORT_SOURCE = "CSV Import"
 #: Source label for transactions committed through the bank-statement
-#: document path (``api.services.documents._commit_bank``), which shares the
+#: document path (``api.services.process_doc._commit_bank``), which shares the
 #: CSV importer's preview/commit plumbing but must stay distinguishable.
 STATEMENT_IMPORT_SOURCE = "Statement Import"
 
@@ -932,6 +933,17 @@ class _PreviewDraft:
     row_hash: Optional[str]
     errors: List[str] = field(default_factory=list)
     duplicate: bool = False
+    #: §12.7zs: the derive stage's bucket tag (null = untagged).
+    bucket: Optional[str] = None
+    #: §12.7zs: the derive stage's transfer leg (null = no leg).
+    leg: Optional[str] = None
+    #: §12.7zs: the derive stage's leg_seeded marker — the preview rows
+    #: never carry a user override (the Edit-Selected dialog lives in the
+    #: processing stage), so the pairing's derived stamp always applies.
+    leg_seeded: bool = False
+    #: §12.7zs: the partner line of this row's transfer pair (both legs
+    #: carry each other's line); null for unpaired rows.
+    leg_partner_line: Optional[int] = None
 
 
 def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewResponse:
@@ -1008,6 +1020,39 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
 
     existing = _existing_hash_counts(db, hashes)
     seen: Counter[str] = Counter()
+    # §12.7zs: the derive stage runs over the preview rows too — the same
+    # bucket tag + transfer-leg algorithm the commit/plan run (one
+    # implementation, ``api.services.derive``), so the preview grid shows
+    # the derived bucket + leg BEFORE the user processes anything. The
+    # matched account (the preview's own resolution) feeds the bucket tag;
+    # the pairing only needs the transfer-category rows.
+    preview_account = _match_preview_account(db, payload.account)
+    category_buckets = _category_bucket_map(db)
+    for draft in drafts:
+        if draft.errors or draft.row_hash is None:
+            continue
+        draft.bucket = derive.bucket_for(
+            preview_account,
+            parse_decimal(draft.amount, field="amount"),
+            category_buckets.get((draft.category or "").strip()),
+        )
+    # The pairing runs over the valid rows only (a row with errors or a
+    # missing amount never pairs).
+    pair_rows: List[_PreviewDraft] = [
+        draft for draft in drafts if not draft.errors and draft.row_hash is not None
+    ]
+    pair_amounts = [
+        parse_decimal(draft.amount, field="amount") for draft in pair_rows
+    ]
+    pair_plans = derive.plan_pairs(pair_rows, pair_amounts, transfers)
+    # ``_PreviewDraft`` satisfies the derive.LegRow protocol through its
+    # ``category``/``date``/``leg``/``leg_seeded`` fields; the stamp writes
+    # the legs + the partner map back onto the drafts.
+    partner_by_index = derive.stamp_pairs(pair_rows, pair_plans, transfers)
+    for index, draft in enumerate(pair_rows):
+        partner = partner_by_index.get(index)
+        if partner is not None:
+            draft.leg_partner_line = pair_rows[partner].line
     rows: List[ImportPreviewRow] = []
     for draft in drafts:
         if not draft.errors and draft.row_hash is not None:
@@ -1022,6 +1067,9 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
                 category=draft.category,
                 category_source=draft.category_source,
                 bank_category=draft.bank_category,
+                bucket=draft.bucket,
+                leg=draft.leg,
+                leg_partner_line=draft.leg_partner_line,
                 duplicate=draft.duplicate,
                 errors=draft.errors,
             )
@@ -1167,28 +1215,12 @@ def _transaction_bucket(
 ) -> Optional[str]:
     """The import-time bucket tag for one committed transaction (§12.7zq).
 
-    Deterministic and fail-safe:
-
-    1. A bound account: its kind's world + the row's sign decide the
-       bucket through :func:`api.seed.sign_bucket` (``SIGN_BUCKET`` —
-       deposit = money coming in, payment = money going out, loan = the
-       mortgage world; the tag is direction-truthful, the account binding
-       is the world identification).
-    2. Unbound: the category's own bucket.
-    3. ``None`` when nothing identifies a bucket (the tag stays null).
-
-    Pure — no session: the two inputs the derivation needs (the resolved
-    account row + the committed amount) arrive already resolved by the
-    caller. ``sign_bucket`` is imported lazily — ``api.seed`` imports this
-    module (``category_alias_key``), so a top-level import would cycle.
+    Delegates to :func:`api.services.derive.bucket_for` — the pure,
+    shared derive stage (the document pipeline tags through the same
+    function). Kept as a thin alias so the call sites and the seed's
+    docstring reference stay stable.
     """
-    from api.seed import sign_bucket
-
-    if account is not None:
-        bucket = sign_bucket(account.kind, amount)
-        if bucket is not None:
-            return bucket
-    return category_bucket
+    return derive.bucket_for(account, amount, category_bucket)
 
 
 def _collapse_label(value: str) -> str:
@@ -1231,6 +1263,22 @@ class _PlannedRow:
     #: The partner row's line in this pair; null for unpaired rows.
     leg_partner_line: Optional[int]
 
+    # --- the derive.LegRow protocol view ---------------------------------
+    # ``derive.stamp_pairs`` reads ``category``/``date``/``leg``/
+    # ``leg_seeded`` off the row directly; these properties expose the
+    # plan row's own fields (the category + date live on ``.row``) so the
+    # SAME shared algorithm runs on the plan rows.
+
+    @property
+    def category(self) -> Optional[str]:
+        """The row's category name (the pairing reads this)."""
+        return self.row.category
+
+    @property
+    def date(self) -> date:
+        """The row's date (the pairing's grouping key)."""
+        return self.row.date
+
 
 @dataclass
 class _ImportPlan:
@@ -1241,7 +1289,7 @@ class _ImportPlan:
     #: The dedupe-skipped lines (already recorded).
     skipped_lines: List[int]
     #: The completed transfer pairs (indexes into ``insertable``).
-    pair_plans: List[Tuple[int, int]]
+    pair_plans: List[derive.PairPlan]
     #: The insertable rows (subset of ``planned`` rows, payload order).
     insertable: List[_PlannedRow]
     #: Per-row validation errors (a row with errors never inserts; the
@@ -1362,48 +1410,25 @@ def _plan_import(
             continue
         seen[row_hash] += 1
         insertable.append(planned_row)
-    pair_plans = _plan_transfer_pairs(
-        [(item.row, item.amount, item.row_hash) for item in insertable],
+    pair_plans = derive.plan_pairs(
+        insertable,
+        [item.amount for item in insertable],
         transfer_names,
     )
     # Stamp the pair legs (both directions + each leg's partner line) onto
-    # the insertable rows, then the surplus unpaired legs. §12.7zr: an
-    # explicit ``leg`` (the user's, ``leg_seeded``) keeps its direction and
-    # the UNSEEDED partner receives the pair's complement — the explicit
-    # choice decides which side of the pair is outflow vs inflow (the pair
-    # still forms; the Transfer row still links). Both legs unseeded → the
-    # derived stamp (the negative leg is the outflow). Both seeded → each
-    # keeps its own.
-    partner_by_index: Dict[int, int] = {}
-    for outflow_index, inflow_index in pair_plans:
-        out_row = insertable[outflow_index]
-        in_row = insertable[inflow_index]
-        out_complement = (
-            _pair_complement(in_row.leg) if in_row.leg_seeded else None
-        )
-        in_complement = (
-            _pair_complement(out_row.leg) if out_row.leg_seeded else None
-        )
-        if not out_row.leg_seeded:
-            out_row.leg = (
-                out_complement if out_complement is not None else "outflow"
-            )
-        if not in_row.leg_seeded:
-            in_row.leg = in_complement if in_complement is not None else "inflow"
-        partner_by_index[outflow_index] = inflow_index
-        partner_by_index[inflow_index] = outflow_index
+    # the insertable rows, then the surplus unpaired legs — the §12.7zr
+    # algorithm, now ONE shared implementation (``derive.stamp_pairs``):
+    # an explicit ``leg`` (the user's, ``leg_seeded``) keeps its direction
+    # and the UNSEEDED partner receives the pair's complement (the
+    # explicit choice decides which side of the pair is outflow vs
+    # inflow — the pair still forms; the Transfer row still links); both
+    # legs unseeded → the derived stamp (the negative leg is the
+    # outflow); both seeded → each keeps its own.
+    partner_by_index = derive.stamp_pairs(insertable, pair_plans, transfer_names)
     for index, item in enumerate(insertable):
-        if item.row.category not in transfer_names:
-            continue
         partner = partner_by_index.get(index)
-        if partner is None:
-            if item.leg is None:
-                item.leg = "transfer"
-        else:
+        if partner is not None:
             item.leg_partner_line = insertable[partner].row.line
-    for index, partner in partner_by_index.items():
-        # The reverse direction carries the partner's line too.
-        insertable[index].leg_partner_line = insertable[partner].row.line
     return _ImportPlan(
         planned=planned,
         skipped_lines=skipped_lines,
@@ -1592,37 +1617,17 @@ def commit_import(
         )
         db.add(transaction)
         created.append(transaction)
-    for outflow_index, inflow_index in pair_plans:
-        # The derived stamp — but an explicit leg on EITHER side (the
-        # user's) re-stamps the unseeded partner to the pair's
-        # complement, so the user's choice decides which side is
-        # outflow vs inflow (§12.7zr).
-        out_row = plan.insertable[outflow_index]
-        in_row = plan.insertable[inflow_index]
-        out_complement = (
-            _pair_complement(in_row.leg) if in_row.leg_seeded else None
-        )
-        in_complement = (
-            _pair_complement(out_row.leg) if out_row.leg_seeded else None
-        )
-        created[outflow_index].direction = (
-            out_complement if out_complement is not None else "outflow"
-        )
-        created[inflow_index].direction = (
-            in_complement if in_complement is not None else "inflow"
-        )
-    # §12.7zr: the row-level leg override (the Edit Selected dialog's Leg
-    # select) wins the stamped direction — but ONLY the seeded rows (the
-    # user's own choice); the pair's derived stamp is already applied
-    # above and must survive (an unseeded leg's stamp is the plan's, not
-    # the user's). The pairing math ran regardless — the Transfer row
-    # still forms from the pair.
     for index, item in enumerate(plan.insertable):
-        if item.leg_seeded:
-            created[index].direction = item.leg  # type: ignore[assignment]
+        # The plan already ran the §12.7zr stamp algorithm
+        # (``derive.stamp_pairs``): the seeded row keeps the user's leg,
+        # the unseeded partner received the pair's complement, the
+        # surplus unpaired legs took the neutral ``transfer`` stamp. The
+        # commit just copies the plan's legs onto the transactions —
+        # one algorithm, no second hand-synced copy here.
+        created[index].direction = item.leg  # type: ignore[assignment]
     try:
         db.flush()
-        pair_ids = _link_transfer_pairs(
+        pair_ids = derive.link_pairs(
             db, created, pair_plans, _transfer_categories(db)
         )
         transaction_ids = [transaction.id for transaction in created]
@@ -1641,69 +1646,13 @@ def commit_import(
     )
 
 
-def _pair_complement(leg: str) -> Optional[str]:
-    """The paired direction for a leg whose partner carries ``leg``.
-
-    §12.7zr: when one leg of a pair carries the user's explicit leg, the
-    unseeded partner gets the COMPLEMENT (the user's outflow → the
-    partner is the inflow), so the explicit choice decides which side of
-    the pair is outflow vs inflow. ``"transfer"`` has no complement — the
-    partner is unpaired, so it keeps its own stamp (or gains one from the
-    surplus pass).
-    """
-    if leg == "outflow":
-        return "inflow"
-    if leg == "inflow":
-        return "outflow"
-    return None
-
-
-def _plan_transfer_pairs(
-    insertable: Sequence[Tuple[ImportCommitRow, Decimal, str]],
-    transfer_names: frozenset,
-) -> List[Tuple[int, int]]:
-    """Pair same-date, opposite-sign, equal-amount transfer legs (S2).
-
-    Returns ``[(outflow_index, inflow_index), ...]`` into ``insertable``
-    (the negative/money-leaves leg first) for every completed pair. Rows
-    are grouped by ``(date, abs(amount))`` among transfer-category rows
-    only, and a negative leg consumes one positive leg of the same key
-    (first match by line number), so the pairing is deterministic.
-    Unpaired transfer rows appear in no pair; :func:`_link_transfer_pairs`
-    stamps them ``direction="transfer"`` after the flush.
-    """
-    positives: Dict[Tuple[date, Decimal], List[int]] = defaultdict(list)
-    negatives: Dict[Tuple[date, Decimal], List[int]] = defaultdict(list)
-    for index, (row, amount, _row_hash) in enumerate(insertable):
-        if row.category not in transfer_names:
-            continue
-        key = (row.date, abs(amount))
-        if amount > ZERO:
-            positives[key].append(index)
-        elif amount < ZERO:
-            negatives[key].append(index)
-    pairs: List[Tuple[int, int]] = []
-    for key in sorted(negatives, key=lambda item: (item[0], item[1])):
-        negative_indexes = sorted(
-            negatives[key], key=lambda index: insertable[index][0].line
-        )
-        positive_indexes = sorted(
-            positives.get(key, []),
-            key=lambda index: insertable[index][0].line,
-        )
-        for order, negative_index in enumerate(negative_indexes):
-            if order < len(positive_indexes):
-                pairs.append((negative_index, positive_indexes[order]))
-    return pairs
-
-
 def pair_legs(
     db: Session,
     legs: Sequence[Transaction],
 ) -> List[int]:
     """Pair transfer legs into Transfer rows, whichever commit made them.
 
-    Cross-group variant of :func:`_link_transfer_pairs`'s body (S2): the
+    Cross-group variant of :func:`derive.link_pairs`'s body (S2): the
     leg transactions are already flushed and may come from SEPARATE
     commits (e.g. one NFCU combined statement splits its checking/savings
     legs into one batch per account). Legs are grouped by
@@ -1747,55 +1696,9 @@ def pair_legs(
         db.flush()
         outflow_leg.transfer_pair_id = transfer.id
         inflow_leg.transfer_pair_id = transfer.id
-        outflow_leg.direction = "outflow"
-        inflow_leg.direction = "inflow"
+        outflow_leg.direction = derive.LEG_OUTFLOW
+        inflow_leg.direction = derive.LEG_INFLOW
         transfer_ids.append(transfer.id)
-    return transfer_ids
-
-
-def _link_transfer_pairs(
-    db: Session,
-    created: Sequence[Transaction],
-    pair_plans: Sequence[Tuple[int, int]],
-    transfer_names: frozenset,
-) -> List[int]:
-    """Create one Transfer row per completed pair and stamp the legs (S2).
-
-    Runs after the leg transactions are flushed (so their ids exist) and
-    before the caller commits. ``pair_plans`` indexes ``created`` 1:1
-    (``commit_import`` builds both in the same order). A key with a
-    surplus leg (odd count) leaves the surplus unpaired. Unpaired transfer
-    legs are stamped ``direction="transfer"`` so the Banking-settings
-    backfill can complete them later. Returns the created Transfer ids.
-    """
-    transfer_ids: List[int] = []
-    paired_ids: set[int] = set()
-    for outflow_index, inflow_index in pair_plans:
-        outflow_leg = created[outflow_index]
-        inflow_leg = created[inflow_index]
-        paired_ids.add(outflow_leg.id)
-        paired_ids.add(inflow_leg.id)
-        amount = parse_decimal(outflow_leg.amount, field="transactions.amount")
-        transfer = Transfer(
-            from_account_id=outflow_leg.account_id,
-            to_account_id=inflow_leg.account_id,
-            amount=abs(money(amount, field="transactions.amount")),
-            transfer_date=outflow_leg.date,
-            note=outflow_leg.description,
-        )
-        db.add(transfer)
-        db.flush()
-        outflow_leg.transfer_pair_id = transfer.id
-        inflow_leg.transfer_pair_id = transfer.id
-        transfer_ids.append(transfer.id)
-    # Unpaired transfer legs get the neutral ``transfer`` direction.
-    for transaction in created:
-        if (
-            transaction.category in transfer_names
-            and transaction.direction is None
-            and transaction.id not in paired_ids
-        ):
-            transaction.direction = "transfer"
     return transfer_ids
 
 

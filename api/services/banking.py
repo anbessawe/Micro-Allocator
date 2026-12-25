@@ -192,7 +192,7 @@ def _statement_principal(row: MortgageStatement) -> Decimal:
 
 
 def _debt_plan(
-    documents_service: Any, statement: MortgageStatement
+    process_doc_service: Any, statement: MortgageStatement
 ) -> Optional[Dict[str, Any]]:
     """The planner's amortization for the LATEST statement, or None.
 
@@ -201,7 +201,7 @@ def _debt_plan(
     breaks because the planner cannot run.
     """
     try:
-        plan = documents_service.mortgage_payoff_plan(statement, months=_DEBT_PLANNER_MONTHS)
+        plan = process_doc_service.mortgage_payoff_plan(statement, months=_DEBT_PLANNER_MONTHS)
     except ValueError:
         return None
     return plan
@@ -234,7 +234,7 @@ def debt_summary(db: Session) -> Dict[str, Any]:
     - ``percent_paid`` — principal paid over the reconstructed original,
       quantized to one decimal place (None without an original balance).
     """
-    from api.services import documents as documents_service
+    from api.services import process_doc as process_doc_service
 
     statements = list(
         db.scalars(
@@ -335,7 +335,7 @@ def debt_summary(db: Session) -> Dict[str, Any]:
         interest_remaining: Optional[Decimal] = None
         payoff_month: Optional[str] = None
         if balance is not None and payment is not None:
-            plan = _debt_plan(documents_service, statement)
+            plan = _debt_plan(process_doc_service, statement)
             if plan is not None:
                 payoff = plan.get("payoff_month")
                 if payoff is not None:

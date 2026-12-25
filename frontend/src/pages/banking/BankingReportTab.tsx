@@ -60,7 +60,6 @@ const transferColumnsFor = (
   {
     id: "edit",
     header: "",
-    filterable: false,
     width: "sm",
     cell: (row) => (
       <EditTransferActionCell
@@ -109,7 +108,6 @@ const transferReconciliationColumnsFor = (
   {
     id: "edit",
     header: "",
-    filterable: false,
     width: "sm",
     cell: (row) => (
       <EditTransferActionCell

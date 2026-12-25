@@ -892,7 +892,7 @@ def test_batch_unbound_count_reflects_the_bind_state(client: TestClient) -> None
 # ---------------------------------------------------------------------------
 
 
-from api.services.imports import (  # noqa: E402
+from api.services.process_csv import (  # noqa: E402
     category_alias_key,
     normalize_category_label,
     squash_label,

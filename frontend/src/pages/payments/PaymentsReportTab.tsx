@@ -74,7 +74,6 @@ const budgetColumns: DataTableColumn<BudgetStatusRow>[] = [
     id: "status",
     header: "Status",
     accessor: (row) => (row.over ? "Over budget" : "On track"),
-    filterable: false,
     width: "sm",
   },
 ];
@@ -251,7 +250,6 @@ export function PaymentsReportTab() {
       id: "category",
       header: "Category",
       accessor: (row) => row.category,
-      filterable: true,
       ...(data !== null
         ? {
             edit: {
@@ -266,7 +264,6 @@ export function PaymentsReportTab() {
       header: "Subcategory",
       accessor: (row) => row.subcategory,
       cell: (row) => (row.subcategory === "" ? "—" : row.subcategory),
-      filterable: true,
       ...(data !== null
         ? {
             edit: {
@@ -320,7 +317,6 @@ export function PaymentsReportTab() {
     {
       id: "edit",
       header: "",
-      filterable: false,
       width: "sm",
       cell: (row) => (
         <EditActionCell
@@ -333,7 +329,6 @@ export function PaymentsReportTab() {
     {
       id: "delete",
       header: "",
-      filterable: false,
       width: "sm",
       cell: (row) => (
         <DeleteActionCell

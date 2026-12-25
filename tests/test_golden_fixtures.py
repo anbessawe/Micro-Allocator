@@ -33,8 +33,8 @@ from tests.support import login as _login
 
 import ai.extract as ai_extract  # noqa: E402
 from api.database import SessionLocal  # noqa: E402
-from api.services import documents as documents_service  # noqa: E402
-from api.services.documents import (  # noqa: E402
+from api.services import process_doc as process_doc_service  # noqa: E402
+from api.services.process_doc import (  # noqa: E402
     BankRow,
     BankStatementFields,
     MortgageFields,
@@ -678,8 +678,8 @@ def test_newrez_mortgage_shape(client: TestClient, monkeypatch) -> None:
         remaining_balance="123169.96",
         interest_rate_percent="3.7500",
     )
-    coerced = documents_service._coerce_mortgage(mismatched)
-    warnings = documents_service.mortgage_warnings(coerced)
+    coerced = process_doc_service._coerce_mortgage(mismatched)
+    warnings = process_doc_service.mortgage_warnings(coerced)
     assert any(
         "does not equal the total payment" in warning for warning in warnings
     )
@@ -1144,7 +1144,7 @@ def test_bank_prompt_pins_credit_card_sign_convention() -> None:
     """The credit-card shape's sign convention is pinned in the prompt:
     purchases NEGATIVE, payments POSITIVE, statement-printed signs
     overridden (D8)."""
-    prompt = documents_service.bank_prompt()
+    prompt = process_doc_service.bank_prompt()
     assert "NEGATIVE" in prompt
     assert "POSITIVE" in prompt
     assert "Purchases and Adjustments" in prompt

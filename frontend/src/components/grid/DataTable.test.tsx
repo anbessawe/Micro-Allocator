@@ -68,21 +68,14 @@ describe("DataTable", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Loading…");
   });
 
-  it("filters rows through the per-column input (case-insensitive contains)", () => {
+  it("filters rows through the global search (case-insensitive contains)", () => {
+    // §12.7zs: the global search is the ONLY filter — the per-column
+    // filter Inputs are gone.
     renderTable();
-    fireEvent.change(screen.getByLabelText("Filter Category"), {
+    fireEvent.change(screen.getByLabelText("Search all columns"), {
       target: { value: "bonus" },
     });
     expect(screen.getByText("Linus")).toBeInTheDocument();
-    expect(screen.queryByText("Ada")).not.toBeInTheDocument();
-  });
-
-  it("filters rows through the global search", () => {
-    renderTable();
-    fireEvent.change(screen.getByLabelText("Search all columns"), {
-      target: { value: "grace" },
-    });
-    expect(screen.getByText("Grace")).toBeInTheDocument();
     expect(screen.queryByText("Ada")).not.toBeInTheDocument();
   });
 
