@@ -1062,6 +1062,10 @@ export interface ImportCommitRow {
    *  Selected dialog's per-row re-link). When set it wins over the
    *  request-level bind. */
   account_id?: number | null;
+  /** §12.7zr: the row-level transfer-leg override (Edit Selected dialog).
+   *  When set it WINS over the plan's auto-pair stamp — the pairing math
+   *  still runs; only this row's direction is the user's. */
+  leg?: "outflow" | "inflow" | "transfer" | null;
 }
 
 /** §12.7zp: one reviewed row going INTO the processing stage (the dry-run
@@ -1081,6 +1085,9 @@ export interface ProcessedInputRow {
   /** The Edit-Selected dialog's per-row re-link (null = the request-level
    *  bind applies). */
   account_id: number | null;
+  /** §12.7zr: the row-level transfer-leg override (Edit Selected dialog;
+   *  null = the plan's auto-pair derivation applies). */
+  leg: "outflow" | "inflow" | "transfer" | null;
 }
 
 /** §12.7zp: one row as the PROCESSING stage would commit it — every

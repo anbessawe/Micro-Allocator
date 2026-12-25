@@ -192,7 +192,10 @@ describe("PaymentsReportTab", () => {
       .find((row) => within(row).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
     const categoryCell = within(dataRow)
       .getAllByRole("cell")[3] as HTMLElement;
-    fireEvent.click(categoryCell);
+    // §12.7zr: the pencil opens the editor (a bare cell click no longer does).
+    fireEvent.click(
+      within(categoryCell).getByRole("button", { name: /Edit Category/ }),
+    );
     fireEvent.click(screen.getByLabelText("Edit Category"));
     fireEvent.click(screen.getAllByText("Transfers").at(-1) as HTMLElement);
     await waitFor(() => {

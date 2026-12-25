@@ -703,6 +703,37 @@ describe("commitFieldsFor", () => {
     });
   });
 
+  it("patches a per-row leg override onto the rows (§12.7zr)", () => {
+    const previewFields = {
+      account: "BOA Checking",
+      rows: [
+        { date: "2026-01-15", description: "Transfer From Shares", amount: "6087.02" },
+        { date: "2026-01-16", description: "DILLARDS", amount: "-88.00" },
+      ],
+    };
+    const fields = commitFieldsFor(
+      "bank_statement",
+      { account: "BOA Checking" },
+      previewFields,
+      {},
+      {},
+      {},
+      { "2026-01-15|Transfer From Shares": "inflow" },
+    );
+    expect(fields).toEqual({
+      account: "BOA Checking",
+      rows: [
+        {
+          date: "2026-01-15",
+          description: "Transfer From Shares",
+          amount: "6087.02",
+          leg: "inflow",
+        },
+        { date: "2026-01-16", description: "DILLARDS", amount: "-88.00" },
+      ],
+    });
+  });
+
   it("carries the preview's ending-balance summary fields verbatim (§12.7ze)", () => {
     const previewFields = {
       account: "3340 2895 5110",

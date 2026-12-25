@@ -2558,6 +2558,63 @@ def test_commit_writes_review_selected_source_id(client: TestClient) -> None:
     assert by_description["COFFEE SHOP"]["source_id"] is None
 
 
+def test_commit_respects_the_row_level_leg_override(client: TestClient) -> None:
+    """§12.7zr: ``ImportCommitRow.leg`` (the Edit Selected dialog's Leg
+    select) wins the committed transaction's ``direction`` — the pairing
+    math still ran (the Transfer row forms, ``transfers_created`` counts
+    it) but the user's leg is the stamped direction, and the unseeded
+    partner receives the pair's complement."""
+    from api.database import SessionLocal
+
+    _login(client)
+    checking = _create_account(client, "checking", "Leg Checking")
+    savings = _create_account(client, "savings", "Leg Savings")
+    preview = _preview(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-03-10,Transfer From Shares,6087.02,Transfers\n"
+        "2026-03-10,Transfer To Checking,-6087.02,Transfers\n",
+        account="checking",
+    )
+    rows = []
+    for row in preview["rows"]:
+        entry = {
+            "line": row["line"],
+            "date": row["date"],
+            "description": row["description"],
+            "amount": row["amount"],
+            "category": row["category"],
+        }
+        if row["description"] == "Transfer From Shares":
+            # The user's explicit leg: the POSITIVE leg is the outflow.
+            entry["leg"] = "outflow"
+        rows.append(entry)
+    response = client.post(
+        "/api/imports/commit",
+        json={
+            "account": "checking",
+            "account_id": checking["id"],
+            "filename": "leg.csv",
+            "rows": rows,
+        },
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["transfers_created"] == 1
+    with SessionLocal() as db:
+        transfers = db.query(models.Transfer).all()
+        assert len(transfers) == 1
+        txs = {
+            tx.description: tx
+            for tx in db.query(models.Transaction).all()
+        }
+        # The user's leg is the outflow (money leaves); the unseeded
+        # partner receives the complement (the inflow).
+        assert txs["Transfer From Shares"].direction == "outflow"
+        assert txs["Transfer To Checking"].direction == "inflow"
+        assert txs["Transfer From Shares"].account_id == checking["id"]
+
+
 def test_commit_rejects_an_unknown_source_id(client: TestClient) -> None:
     """A bad source id fails the whole commit with a 400 — not a silent
     unbound row."""
@@ -2780,6 +2837,47 @@ def test_process_pairs_transfer_legs_and_stamps_the_partner_line(
     assert first["leg"] == "inflow"
     assert first["leg_partner_line"] == 3
     assert second["leg"] == "outflow"
+    assert second["leg_partner_line"] == 2
+
+
+def test_process_respects_the_row_level_leg_override(
+    client: TestClient,
+) -> None:
+    """§12.7zr: a row carrying an explicit ``leg`` (the Edit Selected
+    dialog's Leg select) keeps it — the pairing math still runs (the pair
+    forms, ``transfers_created`` counts it, the partner lines stamp),
+    only the stamped direction is the user's."""
+    _login(client)
+    body = _process_rows(
+        client,
+        [
+            {
+                "line": 2,
+                "date": "2026-03-10",
+                "description": "Transfer From Shares",
+                "amount": "6087.02",
+                "category": "Transfers",
+                # The user's explicit override wins the stamp.
+                "leg": "outflow",
+            },
+            {
+                "line": 3,
+                "date": "2026-03-10",
+                "description": "Transfer To Checking",
+                "amount": "-6087.02",
+                "category": "Transfers",
+            },
+        ],
+    )
+    assert body["transfers_created"] == 1
+    assert body["importable"] == 2
+    first, second = body["rows"]
+    # The override decides the DIRECTION: the positive leg is the user's
+    # outflow (not the pair's derived inflow); the partner line still
+    # stamps both legs.
+    assert first["leg"] == "outflow"
+    assert first["leg_partner_line"] == 3
+    assert second["leg"] == "inflow"
     assert second["leg_partner_line"] == 2
 
 

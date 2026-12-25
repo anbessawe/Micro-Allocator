@@ -209,6 +209,12 @@ export interface CsvImportItemProps {
   /** §12.7zp: the Edit-Selected dialog's per-line account re-link (null =
    *  the request-level bind applies). */
   onAccountOverride?: (line: number, accountId: number | null) => void;
+  /** §12.7zr: the Edit-Selected dialog's per-line transfer-leg override
+   *  (the explicit leg wins the plan's auto-pair stamp). */
+  onLegOverride?: (
+    line: number,
+    leg: "outflow" | "inflow" | "transfer" | null,
+  ) => void;
   /** Commits the resolved rows via the parent's runner. */
   onCommit: () => void;
   /** Removes the item from the queue (pre-commit only). */
@@ -242,6 +248,7 @@ export function CsvImportItem({
   onCategoryCreated,
   onAccountCreated,
   onAccountOverride,
+  onLegOverride,
   onCommit,
   onRemove,
   onRetry,
@@ -262,7 +269,12 @@ export function CsvImportItem({
   const pendingNewRows = preview ? newCategoryRows(preview) : [];
   const badRows = preview ? invalidRows(preview) : [];
   const commitRows = preview
-    ? buildCommitRows(preview, item.overrides, item.sourceOverrides ?? {})
+    ? buildCommitRows(
+        preview,
+        item.overrides,
+        item.sourceOverrides ?? {},
+        item.legOverrides ?? {},
+      )
     : [];
   const previewAgain =
     preview !== null && accountDraft.trim() !== item.account.trim();
@@ -411,7 +423,12 @@ export function CsvImportItem({
    *  refreshes with the re-linked rows). */
   function applyProcessedEdit(
     lines: number[],
-    choice: { category: string | null; accountId: number | null; sourceId: number | null },
+    choice: {
+      category: string | null;
+      accountId: number | null;
+      sourceId: number | null;
+      leg: "outflow" | "inflow" | "transfer" | null;
+    },
   ) {
     for (const line of lines) {
       if (choice.category !== null) onOverride(line, choice.category);
@@ -419,6 +436,9 @@ export function CsvImportItem({
         onSourceOverride?.(line, choice.sourceId);
       if (choice.accountId !== undefined)
         onAccountOverride?.(line, choice.accountId);
+      // §12.7zr: the leg override rides the same path (null = keep each
+      // row's own derived leg).
+      if (choice.leg !== undefined) onLegOverride?.(line, choice.leg);
     }
   }
 

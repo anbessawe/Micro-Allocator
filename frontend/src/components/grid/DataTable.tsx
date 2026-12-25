@@ -30,6 +30,7 @@ import {
   rowSortingFeature,
   columnFilteringFeature,
   columnFacetingFeature,
+  constructSortFn,
   sortFn_text,
   tableFeatures,
   useTable,
@@ -38,6 +39,7 @@ import {
   type Table as TanStackTable,
   type Row,
 } from "@tanstack/react-table";
+import { Pencil } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -55,6 +57,25 @@ import { cn } from "@/lib/utils";
 /* Feature registry (one shared module — see the spec §2)                       */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * §12.7zr: the numeric sort — parses the accessor's value with ``Number``;
+ * an unparseable value sorts LAST (NaN last, ascending order otherwise).
+ * The built-in registry has no number strategy, so this is constructed
+ * through the same ``constructSortFn`` contract the built-ins use.
+ */
+const sortFn_number = constructSortFn({
+  resolveDataValue: (value: unknown): number => {
+    const parsed = typeof value === "number" ? value : Number(value);
+    return Number.isFinite(parsed) ? parsed : Number.NaN;
+  },
+  sort: (left: number, right: number): number => {
+    if (Number.isNaN(left) && Number.isNaN(right)) return 0;
+    if (Number.isNaN(left)) return 1;
+    if (Number.isNaN(right)) return -1;
+    return left === right ? 0 : left > right ? 1 : -1;
+  },
+});
+
 export const dataTableFeatures = tableFeatures({
   columnFilteringFeature,
   columnFacetingFeature,
@@ -66,7 +87,7 @@ export const dataTableFeatures = tableFeatures({
   paginatedRowModel: createPaginatedRowModel(),
   sortedRowModel: createSortedRowModel(),
   filterFns: { includesString: filterFn_includesString },
-  sortFns: { text: sortFn_text },
+  sortFns: { text: sortFn_text, number: sortFn_number },
 });
 
 export type DataTableFeatures = typeof dataTableFeatures;
@@ -93,7 +114,9 @@ export interface DataTableColumn<T extends RowData> {
   /**
    * In-place editor. A `select` cell renders a dropdown of `options` on
    * click; committing calls the column's `onCommit` (or the grid's
-   * `onCellEdit`). Money cells stay read-only displays.
+   * `onCellEdit`). Money cells stay read-only displays. The editor opens
+   * from the cell's pencil affordance (not a bare row click — §12.7zr:
+   * the row click must stay free for selection/row handlers).
    */
   edit?: {
     kind: "select" | "text";
@@ -102,6 +125,14 @@ export interface DataTableColumn<T extends RowData> {
   };
   /** Column-level default sort direction (the header toggle flips it). */
   sortDesc?: boolean;
+  /**
+   * §12.7zr: the column's value semantics for sorting. `"number"` parses
+   * the accessor's value as a number (missing/unparseable → sorted last);
+   * the default is the text sort. Numeric columns also start ASCENDING on
+   * the first click (the TanStack auto-sample starts non-string columns
+   * descending, which reads backwards for Line/Amount).
+   */
+  sortType?: "number" | "text";
   /** Hide from the filter row (action columns etc.). Default: true when no accessor. */
   filterable?: boolean;
   /** Widen this column's cell (a rough flex weight; the grid is table-auto). */
@@ -158,7 +189,14 @@ function internalColumns<T extends RowData>(
           {
             id: column.id,
             header: column.header,
-            sortFn: "text",
+            // §12.7zr: the column's declared value semantics — a numeric
+            // column sorts numerically and starts ASCENDING on the first
+            // click (the TanStack auto-sample starts non-string columns
+            // descending, which reads backwards for Line/Amount); text
+            // keeps the old behaviour.
+            sortFn: column.sortType === "number" ? "number" : "text",
+            ...(column.sortType === "number" ? { sortDescFirst: false } : {}),
+            ...(column.sortDesc === true ? { sortDescFirst: true } : {}),
             ...(cell !== undefined
               ? {
                   cell: ({ row }: { row: Row<DataTableFeatures, InternalRow> }) =>
@@ -197,13 +235,21 @@ function distinctValues<T extends RowData>(
   return [...values].sort((left, right) => left.localeCompare(right));
 }
 
-/** One sortable header cell — the toggle handler lives on the column. */
+/** One sortable header cell — the toggle handler lives on the column.
+ *  §12.7zr: an optional filter Input rides the header cell (the user's
+ *  rule: the filter belongs ON the column header, not on a crowded
+ *  filter-row line above the grid — the filter row above the body is
+ *  gone). The Input's width matches the column's cell class so the
+ *  header stays aligned with the body. */
 function SortableHeader<T extends RowData>({
   column,
   table,
+  filterInput,
 }: {
   column: DataTableColumn<T>;
   table: TanStackTable<DataTableFeatures, InternalRow>;
+  /** The header's filter control (null = no filter for this column). */
+  filterInput: React.ReactNode;
 }) {
   const internal = table.getColumn(column.id);
   const sorted = internal?.getIsSorted() ?? false;
@@ -212,7 +258,11 @@ function SortableHeader<T extends RowData>({
   return (
     <th
       scope="col"
-      className="px-2 py-1.5 text-left text-xs font-semibold text-muted-foreground"
+      className={cn(
+        "px-2 py-1.5 text-left text-xs font-semibold text-muted-foreground",
+        column.width === "sm" && "max-w-28",
+        column.width === "lg" && "min-w-48",
+      )}
       aria-sort={
         sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : "none"
       }
@@ -231,6 +281,7 @@ function SortableHeader<T extends RowData>({
       ) : (
         column.header
       )}
+      {filterInput !== null && <div className="mt-1">{filterInput}</div>}
     </th>
   );
 }
@@ -394,10 +445,6 @@ export function DataTable<T extends RowData>({
   const someSelected = rows.some((row) => row.getIsSelected());
   const pageCount = Math.max(1, table.getPageCount());
 
-  const filterableColumns = columns.filter(
-    (column) => (column.filterable ?? column.accessor !== undefined),
-  );
-
   /** §12.7zp: report the selection to the parent on every change (the
    *  processed grid's "Edit Selected" dialog feeds off it). The effect
    *  compares the selected ids so a no-op state update never fires a
@@ -447,15 +494,13 @@ export function DataTable<T extends RowData>({
           Loading…
         </p>
       )}
-      {!loading && rows.length === 0 && (
-        <p className="px-1 py-6 text-center text-sm text-muted-foreground">
-          {emptyMessage}
-        </p>
-      )}
-      {!loading && rows.length > 0 && (
+      {!loading && (
         <>
-          {/* Filter row: global search + per-column inputs / enum selects —
-              ONE compact line (h-7 inputs) so the rows keep the box. */}
+          {/* Search + bulk-action line — the GLOBAL search stays here (it is
+              grid-wide, not column-bound); the PER-COLUMN filters moved into
+              the column headers (§12.7zr: the filter row above the body was
+              over-crowded). The bulk bar appears only once a row is
+              selected (user, 2026-12-24: the always-on bar ate the box). */}
           <div className="flex flex-wrap items-center gap-1.5">
             <div className="min-w-36 flex-1">
               <Input
@@ -466,84 +511,51 @@ export function DataTable<T extends RowData>({
                 className="h-7"
               />
             </div>
-            {filterableColumns.map((column) => {
-              const values = distinctValues(data, column);
-              const current =
-                columnFilters.find((filter) => filter.id === column.id)?.value ?? "";
-              return (
-                <div key={column.id} className="w-32">
-                  <Input
-                    aria-label={`Filter ${column.header}`}
-                    placeholder={column.header}
-                    value={String(current)}
-                    list={values.length > 0 ? `dtl-${column.id}` : undefined}
-                    onChange={(event) => {
-                      const next = event.target.value;
-                      setColumnFilters((prev) => {
-                        const rest = prev.filter(
-                          (filter) => filter.id !== column.id,
-                        );
-                        return next === ""
-                          ? rest
-                          : [...rest, { id: column.id, value: next }];
-                      });
-                    }}
-                    className="h-7"
-                  />
-                  {values.length > 0 && (
-                    <datalist id={`dtl-${column.id}`}>
-                      {values.map((value) => (
-                        <option key={value} value={value} />
+            {editable && selectedRows.length > 0 && (
+              <>
+                <span className="text-xs text-muted-foreground">
+                  {selectedRows.length} of {rows.length} selected
+                </span>
+                {bulkColumns.map((column) => (
+                  <Select
+                    key={column.id}
+                    value=""
+                    onValueChange={(value) => void applyBulk(column.id, value)}
+                  >
+                    <SelectTrigger
+                      className="h-7 w-40"
+                      aria-label={`Apply ${column.header} to selected`}
+                    >
+                      <SelectValue placeholder={`Apply ${column.header}…`} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(column.edit?.options ?? []).map((option) => (
+                        <SelectItem key={option.value} value={option.value}>
+                          {option.label}
+                        </SelectItem>
                       ))}
-                    </datalist>
-                  )}
-                </div>
-              );
-            })}
+                    </SelectContent>
+                  </Select>
+                ))}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7"
+                  onClick={() => setRowSelection({})}
+                >
+                  Clear
+                </Button>
+              </>
+            )}
           </div>
 
-          {/* Bulk action bar (editable grids only) — appears ONLY once a
-              row is selected, so an untouched grid spends zero vertical
-              space on it (user, 2026-12-24: the always-on bar ate the box). */}
-          {editable && selectedRows.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 rounded-md border bg-muted/40 px-2 py-1">
-              <span className="text-xs text-muted-foreground">
-                {selectedRows.length} of {rows.length} selected
-              </span>
-              {bulkColumns.map((column) => (
-                <Select
-                  key={column.id}
-                  value=""
-                  onValueChange={(value) => void applyBulk(column.id, value)}
-                >
-                  <SelectTrigger
-                    className="h-7 w-40"
-                    aria-label={`Apply ${column.header} to selected`}
-                  >
-                    <SelectValue placeholder={`Apply ${column.header}…`} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(column.edit?.options ?? []).map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              ))}
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-7"
-                onClick={() => setRowSelection({})}
-              >
-                Clear
-              </Button>
-            </div>
-          )}
-
-          {/* The grid body — scrolls inside the fixed height. */}
+          {/* The grid body — scrolls inside the fixed height. §12.7zr: the
+              chrome (headers + filters + pagination) stays rendered when the
+              FILTERS match zero rows — only the body swaps to the empty
+              message — so a search that hides every row never takes the
+              search box (and its Clear affordance) with it. The chrome
+              disappears entirely ONLY when the data itself is empty. */}
           <div
             className="overflow-auto rounded-md border"
             style={{ maxHeight: height }}
@@ -567,94 +579,187 @@ export function DataTable<T extends RowData>({
                       }
                     />
                   )}
-                  {columns.map((column) => (
-                    <SortableHeader key={column.id} column={column} table={table} />
-                  ))}
+                  {columns.map((column) => {
+                    const filterable =
+                      column.filterable ?? column.accessor !== undefined;
+                    if (!filterable) {
+                      return (
+                        <SortableHeader
+                          key={column.id}
+                          column={column}
+                          table={table}
+                          filterInput={null}
+                        />
+                      );
+                    }
+                    const values = distinctValues(data, column);
+                    const current =
+                      columnFilters.find(
+                        (filter) => filter.id === column.id,
+                      )?.value ?? "";
+                    return (
+                      <SortableHeader
+                        key={column.id}
+                        column={column}
+                        table={table}
+                        filterInput={
+                          <>
+                            <Input
+                              aria-label={`Filter ${column.header}`}
+                              placeholder={column.header}
+                              value={String(current)}
+                              list={values.length > 0 ? `dtl-${column.id}` : undefined}
+                              onChange={(event) => {
+                                const next = event.target.value;
+                                setColumnFilters((prev) => {
+                                  const rest = prev.filter(
+                                    (filter) => filter.id !== column.id,
+                                  );
+                                  return next === ""
+                                    ? rest
+                                    : [...rest, { id: column.id, value: next }];
+                                });
+                              }}
+                              className="h-7"
+                            />
+                            {values.length > 0 && (
+                              <datalist id={`dtl-${column.id}`}>
+                                {values.map((value) => (
+                                  <option key={value} value={value} />
+                                ))}
+                              </datalist>
+                            )}
+                          </>
+                        }
+                      />
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row, rowIndex) => {
-                  const original = row.original as T;
-                  return (
-                    <tr
-                      key={row.id}
-                      className={cn(
-                        "border-t",
-                        // Zebra striping + hover — the AG Grid theme's
-                        // reading aid (user, 2026-12-24: the table's
-                        // background should match the grid's).
-                        rowIndex % 2 === 1 && "bg-muted/30",
-                        "hover:bg-muted/50",
-                        row.getIsSelected() && "bg-muted/60",
-                        onRowClicked !== undefined && "cursor-pointer",
-                      )}
-                      onClick={
-                        onRowClicked === undefined
-                          ? undefined
-                          : () => onRowClicked(original)
-                      }
+                {rows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={columns.length + (editable ? 1 : 0)}
+                      className="px-2 py-6 text-center text-sm text-muted-foreground"
                     >
-                      {editable && (
-                        <td className="w-8 px-2 py-1">
-                          <input
-                            type="checkbox"
-                            aria-label={`Select row ${row.id}`}
-                            checked={row.getIsSelected()}
-                            onChange={() => row.toggleSelected()}
-                            className="size-3.5"
-                          />
-                        </td>
-                      )}
-                      {columns.map((column) => {
-                        const cellKey = `${row.id}:${column.id}`;
-                        const isEditing = editable && editingCell === cellKey;
-                        const rawValue =
-                          column.accessor !== undefined
-                            ? column.accessor(original)
-                            : undefined;
-                        const value =
-                          rawValue === null || rawValue === undefined
-                            ? ""
-                            : String(rawValue);
-                        return (
-                          <td
-                            key={column.id}
-                            className={cn(
-                              "px-2 py-1 align-middle",
-                              column.width === "sm" && "max-w-28",
-                              column.width === "lg" && "min-w-48",
-                            )}
-                            onClick={
-                              column.edit !== undefined && !isEditing
-                                ? () => setEditingCell(cellKey)
-                                : undefined
-                            }
-                          >
-                            {isEditing && column.edit !== undefined ? (
-                              <CellEditor
-                                column={column}
-                                value={value}
-                                onCommit={(next) => void commitCell(original, column, next)}
-                                onCancel={() => setEditingCell(null)}
-                              />
-                            ) : column.cell !== undefined ? (
-                              column.cell(original)
-                            ) : (
-                              <span className={value === "" ? "text-muted-foreground" : undefined}>
-                                {value === "" ? "—" : value}
-                              </span>
-                            )}
+                      {emptyMessage}
+                    </td>
+                  </tr>
+                ) : (
+                  rows.map((row, rowIndex) => {
+                    const original = row.original as T;
+                    return (
+                      <tr
+                        key={row.id}
+                        className={cn(
+                          "border-t",
+                          // Zebra striping + hover — the AG Grid theme's
+                          // reading aid (user, 2026-12-24: the table's
+                          // background should match the grid's).
+                          rowIndex % 2 === 1 && "bg-muted/30",
+                          "hover:bg-muted/50",
+                          row.getIsSelected() && "bg-muted/60",
+                          onRowClicked !== undefined && "cursor-pointer",
+                        )}
+                        onClick={
+                          onRowClicked === undefined
+                            ? undefined
+                            : () => onRowClicked(original)
+                        }
+                      >
+                        {editable && (
+                          <td className="w-8 px-2 py-1">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select row ${row.id}`}
+                              checked={row.getIsSelected()}
+                              onChange={() => row.toggleSelected()}
+                              className="size-3.5"
+                            />
                           </td>
-                        );
-                      })}
-                    </tr>
-                  );
-                })}
+                        )}
+                        {columns.map((column) => {
+                          const cellKey = `${row.id}:${column.id}`;
+                          const isEditing = editable && editingCell === cellKey;
+                          const rawValue =
+                            column.accessor !== undefined
+                              ? column.accessor(original)
+                              : undefined;
+                          const value =
+                            rawValue === null || rawValue === undefined
+                              ? ""
+                              : String(rawValue);
+                          return (
+                            <td
+                              key={column.id}
+                              className={cn(
+                                "px-2 py-1 align-middle",
+                                column.width === "sm" && "max-w-28",
+                                column.width === "lg" && "min-w-48",
+                              )}
+                            >
+                              {isEditing && column.edit !== undefined ? (
+                                <CellEditor
+                                  column={column}
+                                  value={value}
+                                  onCommit={(next) => void commitCell(original, column, next)}
+                                  onCancel={() => setEditingCell(null)}
+                                />
+                              ) : (
+                                <div className="flex items-center gap-1">
+                                  <div className="min-w-0 flex-1">
+                                    {column.cell !== undefined ? (
+                                      column.cell(original)
+                                    ) : (
+                                      <span
+                                        className={
+                                          value === ""
+                                            ? "text-muted-foreground"
+                                            : undefined
+                                        }
+                                      >
+                                        {value === "" ? "—" : value}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {/* §12.7zr: the pencil affordance — the
+                                      in-place editor opens from HERE (a bare
+                                      cell click no longer edits, so the row
+                                      click stays free for selection and row
+                                      handlers; single-row editing only — the
+                                      multi-row path is the Edit Selected
+                                      dialog). */}
+                                  {editable &&
+                                    column.edit !== undefined &&
+                                    !isEditing && (
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        className="h-6 shrink-0 px-1.5"
+                                        aria-label={`Edit ${column.header} for row ${row.id}`}
+                                        onClick={() => setEditingCell(cellKey)}
+                                      >
+                                        <Pencil className="size-3" />
+                                      </Button>
+                                    )}
+                                </div>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
 
-          {/* Pagination footer. */}
+          {/* Pagination footer — rendered while the grid has chrome (even a
+              filtered-empty body keeps it, so the search box stays
+              reachable). */}
           <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
             <span>
               {rows.length} of {data.length} rows · page {pageIndex + 1} of{" "}

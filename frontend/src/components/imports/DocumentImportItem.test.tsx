@@ -1199,7 +1199,10 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       .getAllByRole("row")
       .find((row) => within(row).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
     const categoryCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
-    fireEvent.click(categoryCell);
+    // §12.7zr: the pencil opens the editor (a bare cell click no longer does).
+    fireEvent.click(
+      within(categoryCell).getByRole("button", { name: /Edit Category/ }),
+    );
     expect(screen.getByLabelText("Edit Category")).toBeInTheDocument();
   });
 
@@ -1216,7 +1219,9 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       .getAllByRole("row")
       .find((row) => within(row).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
     const categoryCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
-    fireEvent.click(categoryCell);
+    fireEvent.click(
+      within(categoryCell).getByRole("button", { name: /Edit Category/ }),
+    );
     fireEvent.click(screen.getByLabelText("Edit Category"));
     fireEvent.click(screen.getAllByText("Food & Dining").at(-1) as HTMLElement);
     expect(onRowCategoryOverride).toHaveBeenCalledWith(
@@ -1377,7 +1382,9 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       .getAllByRole("row")
       .find((candidate) => within(candidate).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
     const sourceCell = within(dataRow).getAllByRole("cell")[6] as HTMLElement;
-    fireEvent.click(sourceCell);
+    fireEvent.click(
+      within(sourceCell).getByRole("button", { name: /Edit Source/ }),
+    );
     fireEvent.click(screen.getByLabelText("Edit Source"));
     fireEvent.click(screen.getByText("ACME ROBOTICS"));
     expect(onRowSourceOverride).toHaveBeenCalledWith(

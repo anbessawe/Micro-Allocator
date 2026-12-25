@@ -3304,3 +3304,48 @@ def test_process_bank_pairs_within_a_single_account_statement(
     assert first["leg_partner_line"] == 3
     assert second["leg"] == "outflow"
     assert second["leg_partner_line"] == 2
+
+
+def test_process_bank_respects_the_row_level_leg_override(
+    client: TestClient,
+) -> None:
+    """§12.7zr: a bank row carrying an explicit ``leg`` (the Edit Selected
+    dialog's Leg select) keeps it through the cross-group pairing — the
+    pair still forms (``transfers_created`` counts it) and the unseeded
+    partner receives the pair's complement."""
+    _login(client)
+    checking = "EveryDay Checking - 7077096985"
+    savings = "Membership Savings - 3097190072"
+    response = _process_bank(
+        client,
+        fields={
+            "account": "Navy Federal Checking + Savings",
+            "rows": [
+                {
+                    "date": "2025-12-15",
+                    "description": "Transfer From Shares",
+                    "amount": "6087.02",
+                    "account": checking,
+                    # The user's explicit leg: the positive leg is the
+                    # outflow (money leaves THIS account's view).
+                    "leg": "outflow",
+                },
+                {
+                    "date": "2025-12-15",
+                    "description": "Transfer To Checking",
+                    "amount": "-6087.02",
+                    "account": savings,
+                },
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["transfers_created"] == 1
+    first, second = body["rows"]
+    # The user's leg wins the direction; the partner receives the
+    # complement. The partner lines still stamp both legs.
+    assert first["leg"] == "outflow"
+    assert first["leg_partner_line"] == 3
+    assert second["leg"] == "inflow"
+    assert second["leg_partner_line"] == 2

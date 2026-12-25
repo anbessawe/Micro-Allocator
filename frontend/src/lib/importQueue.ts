@@ -122,6 +122,11 @@ export interface DocumentQueueItem extends QueueItemBase {
    *  binding applies). Optional so local test fixtures stay valid; the
    *  queue always initializes it. */
   rowAccountOverrides?: Record<string, number | null>;
+  /** §12.7zr: per-row transfer-leg overrides from the Edit Selected dialog
+   *  (row key ``date|description`` → the row's leg; absent or null = the
+   *  plan's auto-pair derivation applies). Optional so local test fixtures
+   *  stay valid; the queue always initializes it. */
+  rowLegOverrides?: Record<string, "outflow" | "inflow" | "transfer" | null>;
   /** §12.7zp: the processed plan (the POST /api/imports/process result) —
    *  the per-row bucket/account/leg derivations the commit will apply.
    *  null until the user sends the item to processing; the processed grid
@@ -160,6 +165,11 @@ export interface CsvQueueItem extends QueueItemBase {
    *  Optional so local test fixtures stay valid; the queue always
    *  initializes it. */
   accountOverrides?: Record<number, number | null>;
+  /** §12.7zr: per-line transfer-leg overrides from the Edit Selected
+   *  dialog (line → the row's leg; absent or null = the plan's auto-pair
+   *  derivation applies). Optional so local test fixtures stay valid; the
+   *  queue always initializes it. */
+  legOverrides?: Record<number, "outflow" | "inflow" | "transfer" | null>;
   /** §12.7zp: the processed plan (the POST /api/imports/process result) —
    *  the per-row bucket/account/leg derivations the commit will apply.
    *  null until the user sends the item to processing; the processed grid

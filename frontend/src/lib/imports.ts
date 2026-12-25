@@ -27,6 +27,7 @@ export function buildCommitRows(
   preview: ImportPreview,
   overrides: Record<number, string>,
   sourceOverrides: Record<number, number | null> = {},
+  legOverrides: Record<number, "outflow" | "inflow" | "transfer" | null> = {},
 ): ImportCommitRow[] {
   const rows: ImportCommitRow[] = [];
   for (const row of preview.rows) {
@@ -36,6 +37,7 @@ export function buildCommitRows(
     const category = override ?? row.category ?? "";
     if (category === "") continue;
     const sourceId = sourceOverrides[row.line] ?? null;
+    const leg = legOverrides[row.line] ?? null;
     rows.push({
       line: row.line,
       date: row.date,
@@ -43,6 +45,7 @@ export function buildCommitRows(
       amount: row.amount,
       category,
       ...(sourceId !== null ? { source_id: sourceId } : {}),
+      ...(leg !== null ? { leg } : {}),
     });
   }
   return rows;
@@ -74,6 +77,7 @@ export function buildProcessRows(
   overrides: Record<number, string>,
   sourceOverrides: Record<number, number | null> = {},
   accountOverrides: Record<number, number | null> = {},
+  legOverrides: Record<number, "outflow" | "inflow" | "transfer" | null> = {},
 ): ProcessedInputRow[] {
   const rows: ProcessedInputRow[] = [];
   for (const row of preview.rows) {
@@ -84,6 +88,7 @@ export function buildProcessRows(
     if (category === "") continue;
     const sourceId = sourceOverrides[row.line] ?? null;
     const accountId = accountOverrides[row.line] ?? null;
+    const leg = legOverrides[row.line] ?? null;
     rows.push({
       line: row.line,
       date: row.date,
@@ -93,6 +98,7 @@ export function buildProcessRows(
       category_source: row.category_source,
       source_id: sourceId,
       account_id: accountId,
+      leg,
     });
   }
   return rows;

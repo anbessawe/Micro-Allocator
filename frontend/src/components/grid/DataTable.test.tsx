@@ -99,6 +99,38 @@ describe("DataTable", () => {
     expect(names[0]).toBe("Ada");
   });
 
+  it("sorts a numeric column NUMERICALLY, ascending on the first click", () => {
+    // §12.7zr: the amounts are strings; the text sort would order them
+    // lexicographically ("1.00" before "2500.00") and the auto-sample would
+    // start the non-string column DESCENDING. sortType: "number" fixes both.
+    const columns: DataTableColumn<Person>[] = [
+      { id: "name", header: "Name", accessor: (row) => row.name },
+      { id: "amount", header: "Amount", accessor: (row) => row.amount, sortType: "number" },
+    ];
+    render(<DataTable data={PEOPLE} columns={columns} getRowId={(row) => String(row.id)} />);
+    const header = screen.getByRole("button", { name: /Amount/ });
+    fireEvent.click(header);
+    expect(header.closest("th")).toHaveAttribute("aria-sort", "ascending");
+    const amounts = screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => within(row).getAllByRole("cell")[1]?.textContent ?? "");
+    expect(amounts).toEqual(["500.00", "2500.00", "3000.00"]);
+  });
+
+  it("keeps the chrome + an in-body empty message when a filter matches nothing", () => {
+    // §12.7zr: a search that hides every row must not remove the search box
+    // (the chrome stays; only the body swaps to the empty message).
+    renderTable();
+    fireEvent.change(screen.getByLabelText("Search all columns"), {
+      target: { value: "nobody-here" },
+    });
+    expect(screen.getByText("No records found.")).toBeInTheDocument();
+    // The search box itself is still there — the user can clear the filter.
+    expect(screen.getByLabelText("Search all columns")).toHaveValue("nobody-here");
+    expect(screen.getByRole("button", { name: /Name/ })).toBeInTheDocument();
+  });
+
   it("paginates: only the first page renders until Next is clicked", () => {
     const many: Person[] = Array.from({ length: 25 }, (_, index) => ({
       id: index + 1,
@@ -198,14 +230,16 @@ describe("DataTable", () => {
         onCellEdit={onCellEdit}
       />,
     );
-    // The first row's Category cell opens the editor on click. Cell index 2
-    // because the editable grid leads with the selection checkbox cell.
+    // §12.7zr: the editor opens from the cell's PENCIL affordance (a bare
+    // cell click no longer edits — the row click stays free for selection).
+    // Cell index 2 because the editable grid leads with the selection
+    // checkbox cell.
     const categoryCell = screen
       .getAllByRole("row")
       .slice(1)
       .map((row) => within(row).getAllByRole("cell")[2])
       .find((cell) => cell !== undefined) as HTMLElement;
-    fireEvent.click(categoryCell);
+    fireEvent.click(within(categoryCell).getByRole("button", { name: /Edit Category/ }));
     fireEvent.click(screen.getByLabelText("Edit Category"));
     fireEvent.click(screen.getAllByText("Bonus").at(-1) as HTMLElement);
     expect(onCellEdit).toHaveBeenCalledWith(PEOPLE[0], "category", "Bonus");

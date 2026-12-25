@@ -683,6 +683,12 @@ class ImportCommitRow(BaseModel):
     #: derivation; ``None`` falls back to the request-level bind (the
     #: commit validates the id exists).
     account_id: Optional[int] = None
+    #: §12.7zr: the row-level transfer-leg override (the Edit Selected
+    #: dialog's Leg select). When set it WINS over the plan's auto-pair
+    #: stamp — the pairing math still runs (the Transfer row still forms
+    #: from the pair); the explicit leg decides this row's stamped
+    #: direction. ``None`` = the plan's derived leg applies.
+    leg: Optional[Literal["outflow", "inflow", "transfer"]] = None
 
     @field_validator("amount", mode="before")
     @classmethod
@@ -765,6 +771,11 @@ class ProcessedRow(BaseModel):
     #: unpaired transfer leg (the commit stamps it, the Banking backfill
     #: completes it later), null for non-transfer rows.
     leg: Optional[Literal["outflow", "inflow", "transfer"]] = None
+    #: §12.7zr: whether ``leg`` is the USER's explicit override (the Edit
+    #: Selected dialog) rather than the plan's pairing stamp — the
+    #: cross-group pairing pass keeps a seeded leg instead of re-stamping
+    #: it. Internal bookkeeping; excluded from the response payload.
+    leg_seeded: bool = Field(default=False, exclude=True)
     #: The partner line of this row's transfer pair (both legs carry each
     #: other's line); null for unpaired rows.
     leg_partner_line: Optional[int] = None
@@ -792,6 +803,9 @@ class ProcessedInputRow(BaseModel):
     #: The row-level account re-link (Edit Selected dialog); None = the
     #: request-level bind applies.
     account_id: Optional[int] = None
+    #: §12.7zr: the row-level transfer-leg override (Edit Selected
+    #: dialog); None = the plan's auto-pair derivation applies.
+    leg: Optional[Literal["outflow", "inflow", "transfer"]] = None
 
     @field_validator("amount", mode="before")
     @classmethod

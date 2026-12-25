@@ -22,6 +22,9 @@ export interface ProcessedEditChoice {
   accountId: number | null;
   /** The income source the rows take (null = keep each row's own). */
   sourceId: number | null;
+  /** §12.7zr: the transfer leg the rows take (null = keep each row's own
+   *  — the plan's auto-pair derivation applies). */
+  leg: "outflow" | "inflow" | "transfer" | null;
 }
 
 /** The most common non-null value among the selected rows — the dialog's
@@ -81,6 +84,7 @@ export function ProcessedEditDialog({
   const initialCategory = commonValue(rows, (row) => row.category);
   const initialAccountId = commonValue(rows, (row) => row.account_id);
   const initialSourceId = commonValue(rows, (row) => row.source_id);
+  const initialLeg = commonValue(rows, (row) => row.leg);
   const [category, setCategory] = useState<string>(
     initialCategory ?? KEEP_VALUE,
   );
@@ -90,6 +94,9 @@ export function ProcessedEditDialog({
   const [sourceId, setSourceId] = useState<number | "keep">(
     initialSourceId ?? "keep",
   );
+  const [leg, setLeg] = useState<"outflow" | "inflow" | "transfer" | "keep">(
+    initialLeg ?? "keep",
+  );
   const [busy, setBusy] = useState(false);
 
   // Pre-fill on every open (the selection changes while the dialog is
@@ -98,6 +105,7 @@ export function ProcessedEditDialog({
     setCategory(initialCategory ?? KEEP_VALUE);
     setAccountId(initialAccountId ?? "keep");
     setSourceId(initialSourceId ?? "keep");
+    setLeg(initialLeg ?? "keep");
     setBusy(false);
     // The rows' common values are the form's seed; re-run when the rows
     // identity changes (the parent re-renders the dialog per selection).
@@ -118,6 +126,7 @@ export function ProcessedEditDialog({
       category: category === KEEP_VALUE ? null : category,
       accountId: accountId === "keep" ? null : accountId,
       sourceId: sourceId === "keep" ? null : sourceId,
+      leg: leg === "keep" ? null : leg,
     });
   }
 
@@ -213,6 +222,33 @@ export function ProcessedEditDialog({
                   {source.name}
                 </SelectItem>
               ))}
+            </SelectContent>
+          </Select>
+        </Field>
+
+        {/* §12.7zr: the transfer-leg override — the plan's auto-pair
+            derivation normally stamps this row; the explicit choice wins
+            (the pairing math still runs, the Transfer row still forms). */}
+        <Field label="Leg" htmlFor="process-edit-leg">
+          <Select
+            value={leg}
+            onValueChange={(value) =>
+              setLeg(
+                value === KEEP_VALUE
+                  ? "keep"
+                  : (value as "outflow" | "inflow" | "transfer"),
+              )
+            }
+            disabled={busy}
+          >
+            <SelectTrigger id="process-edit-leg" aria-label="Leg to apply">
+              <SelectValue placeholder="Keep each row's own" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={KEEP_VALUE}>Keep each row's own</SelectItem>
+              <SelectItem value="outflow">Outflow</SelectItem>
+              <SelectItem value="inflow">Inflow</SelectItem>
+              <SelectItem value="transfer">Transfer (unpaired)</SelectItem>
             </SelectContent>
           </Select>
         </Field>

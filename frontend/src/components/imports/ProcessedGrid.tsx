@@ -37,7 +37,12 @@ export interface ProcessedGridProps {
    *  processing so the plan refreshes). */
   onEdit: (
     rowKeys: number[],
-    choice: { category: string | null; accountId: number | null; sourceId: number | null },
+    choice: {
+      category: string | null;
+      accountId: number | null;
+      sourceId: number | null;
+      leg: "outflow" | "inflow" | "transfer" | null;
+    },
   ) => void;
   /** The per-row keys the grid's row checkboxes key on (the parent's
    *  override maps key these). */

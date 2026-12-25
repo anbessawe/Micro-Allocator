@@ -1223,6 +1223,11 @@ class _PlannedRow:
     #: ``"outflow"`` / ``"inflow"`` for a completed transfer pair leg,
     #: ``"transfer"`` for an unpaired transfer leg, null otherwise.
     leg: Optional[str]
+    #: §12.7zr: whether ``leg`` came from the row's OWN explicit override
+    #: (the Edit Selected dialog) rather than the plan's pairing stamp.
+    #: The cross-group pairing pass (process_bank) must not treat a
+    #: group-plan stamp ("outflow"/"inflow"/"transfer") as a user choice.
+    leg_seeded: bool
     #: The partner row's line in this pair; null for unpaired rows.
     leg_partner_line: Optional[int]
 
@@ -1340,7 +1345,14 @@ def _plan_import(
                 amount,
                 category_buckets.get(row.category.strip()),
             ),
-            leg=None,
+            # §12.7zr: the row-level leg override (the Edit Selected
+            # dialog) seeds the row's leg BEFORE the pairing stamp — the
+            # explicit leg wins; an unset one stays null and the pair
+            # pass below stamps it. ``leg_seeded`` records that the value
+            # is the USER's (not a later pairing stamp), so the
+            # cross-group pairing pass can tell the two apart.
+            leg=row.leg,
+            leg_seeded=row.leg is not None,
             leg_partner_line=None,
         )
         planned.append(planned_row)
@@ -1355,11 +1367,29 @@ def _plan_import(
         transfer_names,
     )
     # Stamp the pair legs (both directions + each leg's partner line) onto
-    # the insertable rows, then the surplus unpaired legs.
+    # the insertable rows, then the surplus unpaired legs. §12.7zr: an
+    # explicit ``leg`` (the user's, ``leg_seeded``) keeps its direction and
+    # the UNSEEDED partner receives the pair's complement — the explicit
+    # choice decides which side of the pair is outflow vs inflow (the pair
+    # still forms; the Transfer row still links). Both legs unseeded → the
+    # derived stamp (the negative leg is the outflow). Both seeded → each
+    # keeps its own.
     partner_by_index: Dict[int, int] = {}
     for outflow_index, inflow_index in pair_plans:
-        insertable[outflow_index].leg = "outflow"
-        insertable[inflow_index].leg = "inflow"
+        out_row = insertable[outflow_index]
+        in_row = insertable[inflow_index]
+        out_complement = (
+            _pair_complement(in_row.leg) if in_row.leg_seeded else None
+        )
+        in_complement = (
+            _pair_complement(out_row.leg) if out_row.leg_seeded else None
+        )
+        if not out_row.leg_seeded:
+            out_row.leg = (
+                out_complement if out_complement is not None else "outflow"
+            )
+        if not in_row.leg_seeded:
+            in_row.leg = in_complement if in_complement is not None else "inflow"
         partner_by_index[outflow_index] = inflow_index
         partner_by_index[inflow_index] = outflow_index
     for index, item in enumerate(insertable):
@@ -1367,7 +1397,8 @@ def _plan_import(
             continue
         partner = partner_by_index.get(index)
         if partner is None:
-            item.leg = "transfer"
+            if item.leg is None:
+                item.leg = "transfer"
         else:
             item.leg_partner_line = insertable[partner].row.line
     for index, partner in partner_by_index.items():
@@ -1408,6 +1439,9 @@ def process_import(
                     category=row.category,
                     source_id=row.source_id,
                     account_id=row.account_id,
+                    # §12.7zr: the row-level leg override rides the plan
+                    # so the process response echoes the explicit leg.
+                    leg=row.leg,
                 )
                 for row in payload.rows
             ],
@@ -1456,6 +1490,7 @@ def process_import(
                 ),
                 source_id=item.row.source_id,
                 leg=item.leg,  # type: ignore[arg-type]
+                leg_seeded=item.leg_seeded,
                 leg_partner_line=item.leg_partner_line,
                 duplicate=duplicate,
                 errors=errors,
@@ -1558,8 +1593,33 @@ def commit_import(
         db.add(transaction)
         created.append(transaction)
     for outflow_index, inflow_index in pair_plans:
-        created[outflow_index].direction = "outflow"
-        created[inflow_index].direction = "inflow"
+        # The derived stamp — but an explicit leg on EITHER side (the
+        # user's) re-stamps the unseeded partner to the pair's
+        # complement, so the user's choice decides which side is
+        # outflow vs inflow (§12.7zr).
+        out_row = plan.insertable[outflow_index]
+        in_row = plan.insertable[inflow_index]
+        out_complement = (
+            _pair_complement(in_row.leg) if in_row.leg_seeded else None
+        )
+        in_complement = (
+            _pair_complement(out_row.leg) if out_row.leg_seeded else None
+        )
+        created[outflow_index].direction = (
+            out_complement if out_complement is not None else "outflow"
+        )
+        created[inflow_index].direction = (
+            in_complement if in_complement is not None else "inflow"
+        )
+    # §12.7zr: the row-level leg override (the Edit Selected dialog's Leg
+    # select) wins the stamped direction — but ONLY the seeded rows (the
+    # user's own choice); the pair's derived stamp is already applied
+    # above and must survive (an unseeded leg's stamp is the plan's, not
+    # the user's). The pairing math ran regardless — the Transfer row
+    # still forms from the pair.
+    for index, item in enumerate(plan.insertable):
+        if item.leg_seeded:
+            created[index].direction = item.leg  # type: ignore[assignment]
     try:
         db.flush()
         pair_ids = _link_transfer_pairs(
@@ -1579,6 +1639,23 @@ def commit_import(
         batch_id=batch.id if batch is not None else None,
         transfers_created=len(pair_ids),
     )
+
+
+def _pair_complement(leg: str) -> Optional[str]:
+    """The paired direction for a leg whose partner carries ``leg``.
+
+    §12.7zr: when one leg of a pair carries the user's explicit leg, the
+    unseeded partner gets the COMPLEMENT (the user's outflow → the
+    partner is the inflow), so the explicit choice decides which side of
+    the pair is outflow vs inflow. ``"transfer"`` has no complement — the
+    partner is unpaired, so it keeps its own stamp (or gains one from the
+    surplus pass).
+    """
+    if leg == "outflow":
+        return "inflow"
+    if leg == "inflow":
+        return "outflow"
+    return None
 
 
 def _plan_transfer_pairs(

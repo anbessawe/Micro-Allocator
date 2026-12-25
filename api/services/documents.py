@@ -554,6 +554,9 @@ class BankRow(BaseModel):
     #: the group's binding applies; a set id wins over the request-level
     #: bind (the commit validates the id against the accounts table).
     account_id: Optional[int] = None
+    #: §12.7zr: the row-level transfer-leg override (Edit Selected dialog).
+    #: Null = the plan's auto-pair derivation applies.
+    leg: Optional[Literal["outflow", "inflow", "transfer"]] = None
 
     @field_validator(
         "date", "description", "amount", "account", "category", mode="before"
@@ -1948,6 +1951,10 @@ def _commit_bank(
                         if source_row is not None
                         else None
                     ),
+                    # §12.7zr: the row-level leg override (Edit Selected
+                    # dialog) wins the stamped direction — the pairing math
+                    # still runs; only this row's direction is the user's.
+                    leg=source_row.leg if source_row is not None else None,
                 )
             )
         if not commit_rows:
@@ -2295,6 +2302,12 @@ def process_bank(
                     if preview_row.line in group_row_by_line
                     else None
                 ),
+                # §12.7zr: the row-level leg override rides the plan.
+                leg=(
+                    group_row_by_line[preview_row.line].leg
+                    if preview_row.line in group_row_by_line
+                    else None
+                ),
             )
             for preview_row in bridge.rows
             if not preview_row.errors
@@ -2382,10 +2395,22 @@ def process_bank(
         members.sort(key=lambda member: 0 if member[1] < Decimal("0") else 1)
         first, second = members
         # The group plan already stamped its own pair's legs; re-stamp
-        # both with the pair's partner lines (the cross-group pairing's
-        # outcome) and count it.
-        first[0].leg = "outflow"
-        second[0].leg = "inflow"
+        # both with the cross-group pair's outcome and count it. §12.7zr:
+        # a row whose leg came from the USER's explicit override
+        # (``leg_seeded``) KEEPS it and the UNSEEDED partner receives the
+        # pair's complement (the user's choice decides which side is
+        # outflow vs inflow); a group-plan stamp is NOT the user's and
+        # gets the derived stamp (the negative leg first = outflow).
+        first_complement = (
+            _bank_leg_complement(second[0].leg) if second[0].leg_seeded else None
+        )
+        second_complement = (
+            _bank_leg_complement(first[0].leg) if first[0].leg_seeded else None
+        )
+        if not first[0].leg_seeded:
+            first[0].leg = first_complement if first_complement is not None else "outflow"
+        if not second[0].leg_seeded:
+            second[0].leg = second_complement if second_complement is not None else "inflow"
         first[0].leg_partner_line = second[2]
         second[0].leg_partner_line = first[2]
         transfers_created += 1
@@ -2396,6 +2421,22 @@ def process_bank(
         transfers_created=transfers_created,
         warnings=warnings,
     )
+
+
+def _bank_leg_complement(leg: Optional[str]) -> Optional[str]:
+    """The paired direction for the other leg when ``leg`` is the user's.
+
+    §12.7zr mirror of :func:`api.services.imports._pair_complement` — the
+    cross-group pairing keeps a user's explicit leg and stamps the
+    unseeded partner to the complement. ``"transfer"`` has no complement
+    (an unpaired leg's partner is unpaired too), so it returns None and
+    the caller stamps the derived value instead.
+    """
+    if leg == "outflow":
+        return "inflow"
+    if leg == "inflow":
+        return "outflow"
+    return None
 
 
 def _group_row_index(group: List[Tuple[int, "BankRow"]], bridge_line: int) -> int:

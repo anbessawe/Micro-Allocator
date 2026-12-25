@@ -174,6 +174,27 @@ describe("ProcessedGrid (§12.7zp)", () => {
       category: "Food & Dining",
       accountId: null,
       sourceId: null,
+      leg: null,
+    });
+  });
+
+  it("applies a leg override through the dialog's Leg select (§12.7zr)", () => {
+    const { onEdit } = renderGrid([row(), row({ line: 3, description: "COFFEE" })]);
+    const checkboxes = screen.getAllByLabelText(/Select row/);
+    fireEvent.click(checkboxes[0] as HTMLElement);
+    fireEvent.click(checkboxes[1] as HTMLElement);
+    fireEvent.click(screen.getByRole("button", { name: /Edit selected \(2\)/ }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    // The Leg select rides the dialog next to Category/Account/Source.
+    fireEvent.click(screen.getByLabelText("Leg to apply"));
+    fireEvent.click(screen.getByRole("option", { name: "Inflow" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(onEdit).toHaveBeenCalledWith([2, 3], {
+      // The dialog pre-fills the rows' common value (both rows are Salary).
+      category: "Salary",
+      accountId: null,
+      sourceId: null,
+      leg: "inflow",
     });
   });
 

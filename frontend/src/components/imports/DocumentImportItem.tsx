@@ -441,6 +441,12 @@ export interface DocumentImportItemProps {
    *  ``date|description`` → accounts row id; null = the group's binding
    *  applies). */
   onRowAccountOverride?: (rowKey: string, accountId: number | null) => void;
+  /** §12.7zr: the Edit Selected dialog's per-row transfer-leg override
+   *  (row key → the row's leg; null = the plan's auto-pair derivation). */
+  onRowLegOverride?: (
+    rowKey: string,
+    leg: "outflow" | "inflow" | "transfer" | null,
+  ) => void;
   /** §12.7zh-next: ask the AI for category + rule proposals for the bank
    *  statement's unruled rows (the rows grid's rows + per-row category
    *  choices). Absent = the card is not offered. */
@@ -507,6 +513,7 @@ export function DocumentImportItem({
   onRowCategoryOverride,
   onRowSourceOverride,
   onRowAccountOverride,
+  onRowLegOverride,
   onSuggest,
   onAcceptSuggestion,
   createBusy = false,
@@ -959,6 +966,10 @@ export function DocumentImportItem({
                       onRowSourceOverride?.(rowKey, choice.sourceId);
                     if (choice.accountId !== undefined)
                       onRowAccountOverride?.(rowKey, choice.accountId);
+                    // §12.7zr: the leg override rides the same path
+                    // (null = keep each row's own derived leg).
+                    if (choice.leg !== undefined)
+                      onRowLegOverride?.(rowKey, choice.leg);
                   }
                   onProcess?.();
                 }}

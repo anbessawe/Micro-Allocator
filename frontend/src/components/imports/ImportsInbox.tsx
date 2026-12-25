@@ -341,6 +341,7 @@ export function ImportsInbox() {
           overrides: {},
           sourceOverrides: {},
           accountOverrides: {},
+          legOverrides: {},
           processed: null,
           commitResult: null,
         });
@@ -356,6 +357,7 @@ export function ImportsInbox() {
           rowCategoryOverrides: {},
           rowSourceOverrides: {},
           rowAccountOverrides: {},
+          rowLegOverrides: {},
           processed: null,
           tinRevealed: false,
           commitResult: null,
@@ -534,8 +536,9 @@ export function ImportsInbox() {
         rowSourceOverrides: {},
         // §12.7zp: a re-preview resets the processed plan + the Edit
         // Selected dialog's re-links (the plan derives from the fresh
-        // preview).
+        // preview). §12.7zr: the per-row leg overrides reset too.
         rowAccountOverrides: {},
+        rowLegOverrides: {},
         processed: null,
         commitResult: null,
         seedBusy: false,
@@ -602,6 +605,7 @@ export function ImportsInbox() {
       tinRevealed: false,
       // §12.7zp: a kind change resets the processed plan + re-links too.
       rowAccountOverrides: {},
+      rowLegOverrides: {},
       processed: null,
       commitResult: null,
       seedBusy: false,
@@ -666,8 +670,9 @@ export function ImportsInbox() {
         sourceOverrides: {},
         // §12.7zp: a re-preview resets the processed plan + the Edit
         // Selected dialog's re-links (the plan derives from the fresh
-        // preview).
+        // preview). §12.7zr: the per-line leg overrides reset too.
         accountOverrides: {},
+        legOverrides: {},
         processed: null,
         error: null,
       }));
@@ -679,6 +684,7 @@ export function ImportsInbox() {
         overrides: {},
         sourceOverrides: {},
         accountOverrides: {},
+        legOverrides: {},
         processed: null,
         error: safeErrorMessage(err),
       }));
@@ -730,6 +736,19 @@ export function ImportsInbox() {
     }));
   }
 
+  /** §12.7zr: a CSV's per-line transfer-leg override (Edit Selected
+   *  dialog; null = the plan's auto-pair derivation applies). */
+  function handleCsvLegOverride(
+    key: string,
+    line: number,
+    leg: "outflow" | "inflow" | "transfer" | null,
+  ): void {
+    patchCsvItem(key, (item) => ({
+      ...item,
+      legOverrides: { ...(item.legOverrides ?? {}), [line]: leg },
+    }));
+  }
+
   function handleEditedFieldChange(key: string, field: string, value: string): void {
     patchDocumentItem(key, (item) => ({
       ...item,
@@ -775,6 +794,22 @@ export function ImportsInbox() {
       rowAccountOverrides: {
         ...item.rowAccountOverrides,
         [rowKey]: accountId,
+      },
+    }));
+  }
+
+  /** §12.7zr: a bank statement's per-row transfer-leg override (Edit
+   *  Selected dialog; null = the plan's auto-pair derivation applies). */
+  function handleRowLegOverride(
+    key: string,
+    rowKey: string,
+    leg: "outflow" | "inflow" | "transfer" | null,
+  ): void {
+    patchDocumentItem(key, (item) => ({
+      ...item,
+      rowLegOverrides: {
+        ...(item.rowLegOverrides ?? {}),
+        [rowKey]: leg,
       },
     }));
   }
@@ -956,6 +991,7 @@ export function ImportsInbox() {
       item.rowCategoryOverrides,
       item.rowSourceOverrides,
       item.rowAccountOverrides ?? {},
+      item.rowLegOverrides ?? {},
     );
     if (fields === null) {
       patchDocumentItem(item.key, (entry) => ({
@@ -1028,6 +1064,7 @@ export function ImportsInbox() {
         entry.overrides,
         entry.sourceOverrides ?? {},
         entry.accountOverrides ?? {},
+        entry.legOverrides ?? {},
       );
       const result = await api.post<ImportProcessResult>(
         "/api/imports/process",
@@ -1071,6 +1108,7 @@ export function ImportsInbox() {
       item.rowCategoryOverrides,
       item.rowSourceOverrides,
       item.rowAccountOverrides ?? {},
+      item.rowLegOverrides ?? {},
     );
     if (fields === null) {
       patchDocumentItem(item.key, (entry) => ({
@@ -1126,6 +1164,7 @@ export function ImportsInbox() {
         item.preview,
         item.overrides,
         item.sourceOverrides ?? {},
+        item.legOverrides ?? {},
       );
       const result = await api.post<ImportCommitResult>("/api/imports/commit", {
         account: item.account.trim(),
@@ -1202,6 +1241,7 @@ export function ImportsInbox() {
         item.rowCategoryOverrides,
         item.rowSourceOverrides,
         item.rowAccountOverrides ?? {},
+        item.rowLegOverrides ?? {},
       );
       if (fields === null) {
         patchDocumentItem(item.key, (entry) => ({
@@ -1450,6 +1490,9 @@ export function ImportsInbox() {
                   onAccountOverride={(line, accountId) =>
                     handleCsvAccountOverride(item.key, line, accountId)
                   }
+                  onLegOverride={(line, leg) =>
+                    handleCsvLegOverride(item.key, line, leg)
+                  }
                   onCommit={() => void commitCsv(csvItem)}
                   onProcess={() => void processCsv(csvItem)}
                   onRemove={() => handleRemove(item.key)}
@@ -1480,6 +1523,9 @@ export function ImportsInbox() {
                 }
                 onRowAccountOverride={(rowKey, accountId) =>
                   handleRowAccountOverride(item.key, rowKey, accountId)
+                }
+                onRowLegOverride={(rowKey, leg) =>
+                  handleRowLegOverride(item.key, rowKey, leg)
                 }
                 onSuggest={
                   documentItem.kind === "bank_statement"

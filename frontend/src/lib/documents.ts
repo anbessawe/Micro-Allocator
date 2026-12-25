@@ -501,6 +501,7 @@ export function commitFieldsFor(
   rowOverrides: Record<string, string> = {},
   sourceOverrides: Record<string, number | null> = {},
   accountOverrides: Record<string, number | null> = {},
+  legOverrides: Record<string, "outflow" | "inflow" | "transfer" | null> = {},
 ): Record<string, unknown> | null {
   const out: Record<string, unknown> = {};
   const integerKeys = new Set(["tax_year", "due_day"]);
@@ -542,6 +543,10 @@ export function commitFieldsFor(
         // §12.7zp: the Edit Selected dialog's per-row account re-link.
         if (Object.prototype.hasOwnProperty.call(accountOverrides, key)) {
           patched = { ...patched, account_id: accountOverrides[key] };
+        }
+        // §12.7zr: the Edit Selected dialog's per-row transfer-leg override.
+        if (Object.prototype.hasOwnProperty.call(legOverrides, key)) {
+          patched = { ...patched, leg: legOverrides[key] };
         }
         return patched;
       });

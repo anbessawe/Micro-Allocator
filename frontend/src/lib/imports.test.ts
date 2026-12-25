@@ -112,6 +112,15 @@ describe("buildCommitRows", () => {
     expect(committed[0]).not.toHaveProperty("source_id");
   });
 
+  it("carries a per-line transfer-leg override on the commit rows (§12.7zr)", () => {
+    const rows = [previewRow({ line: 9 })];
+    const committed = buildCommitRows(preview(rows), {}, {}, { 9: "inflow" });
+    expect(committed[0]?.leg).toBe("inflow");
+    // Without an override the field is omitted (the plan derives it).
+    const plain = buildCommitRows(preview(rows), {});
+    expect(plain[0]).not.toHaveProperty("leg");
+  });
+
   it("includes clean, non-duplicate rows with their preview category", () => {
     const rows = [
       previewRow({ line: 2 }),
@@ -209,6 +218,7 @@ describe("buildProcessRows (§12.7zp)", () => {
         category_source: "rule",
         source_id: 7,
         account_id: 3,
+        leg: null,
       },
     ]);
   });
@@ -218,7 +228,23 @@ describe("buildProcessRows (§12.7zp)", () => {
     const processed = buildProcessRows(preview(rows), {});
     expect(processed[0]?.source_id).toBeNull();
     expect(processed[0]?.account_id).toBeNull();
+    expect(processed[0]?.leg).toBeNull();
     expect(processed[0]?.category_source).toBe("bank");
+  });
+
+  it("carries a per-line transfer-leg override (§12.7zr)", () => {
+    const rows = [previewRow({ line: 9 })];
+    const processed = buildProcessRows(
+      preview(rows),
+      {},
+      {},
+      {},
+      { 9: "inflow" },
+    );
+    expect(processed[0]?.leg).toBe("inflow");
+    // A null override keeps the plan's derivation.
+    const cleared = buildProcessRows(preview(rows), {}, {}, {}, { 9: null });
+    expect(cleared[0]?.leg).toBeNull();
   });
 
   it("filters out error/duplicate rows like buildCommitRows", () => {

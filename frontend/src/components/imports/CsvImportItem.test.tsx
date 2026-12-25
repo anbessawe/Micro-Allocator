@@ -339,7 +339,9 @@ describe("CsvImportItem — preview body", () => {
       .getAllByRole("row")
       .find((candidate) => within(candidate).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
     const categoryCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
-    fireEvent.click(categoryCell);
+    fireEvent.click(
+      within(categoryCell).getByRole("button", { name: /Edit Category/ }),
+    );
     fireEvent.click(screen.getByLabelText("Edit Category"));
     fireEvent.click(screen.getAllByText("Debt Payments").at(-1) as HTMLElement);
     expect(handlers.onOverride).toHaveBeenCalledWith(1, "Debt Payments");
@@ -369,7 +371,9 @@ describe("CsvImportItem — preview body", () => {
       .getAllByRole("row")
       .find((candidate) => within(candidate).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
     const sourceCell = within(dataRow).getAllByRole("cell")[6] as HTMLElement;
-    fireEvent.click(sourceCell);
+    fireEvent.click(
+      within(sourceCell).getByRole("button", { name: /Edit Source/ }),
+    );
     fireEvent.click(screen.getByLabelText("Edit Source"));
     fireEvent.click(screen.getByText("ACME ROBOTICS"));
     expect(handlers.onSourceOverride).toHaveBeenCalledWith(1, 7);
