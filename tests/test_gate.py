@@ -235,3 +235,39 @@ def test_category_gate_veto_on_connection_error(monkeypatch):
     result = gate.ask_category_gate("summary", timeout=1.0)
     assert result.ok is False
     assert "Fail-safe" in (result.error or "")
+
+
+# ---------------------------------------------------------------------------
+# §12.7zw — canonical items: the gate's schemas carry field descriptions
+# ---------------------------------------------------------------------------
+
+
+def test_gate_verdict_schema_describes_its_fields() -> None:
+    """§12.7zw: GateVerdict's field descriptions document the verdict
+    contract (the schema IS the prompt's format)."""
+    schema = gate.GateVerdict.model_json_schema()
+    properties = schema["properties"]
+    assert "description" in properties["decision"]
+    assert "description" in properties["reason"]
+    assert "description" in properties["suggested_amount"]
+
+
+def test_category_suggestion_schema_describes_its_fields() -> None:
+    """§12.7zw: CategorySuggestion's field descriptions carry the proposal
+    contract (pattern = substring, category = prefer existing, sign,
+    reason) — the LLM reads them from ``model_json_schema()``."""
+    schema = gate.CategorySuggestion.model_json_schema()
+    properties = schema["properties"]
+    assert "substring" in properties["pattern"]["description"].lower()
+    assert "existing" in properties["category"]["description"].lower()
+    assert "money in" in properties["is_income"]["description"].lower()
+    assert "description" in properties["reason"]
+
+
+def test_category_suggestion_result_schema_describes_its_fields() -> None:
+    """§12.7zw: CategorySuggestionResult's fields document the fail-safe
+    outcome (a possibly-empty proposal list or the error string)."""
+    schema = gate.CategorySuggestionResult.model_json_schema()
+    properties = schema["properties"]
+    assert "description" in properties["suggestions"]
+    assert "description" in properties["error"]

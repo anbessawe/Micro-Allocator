@@ -310,6 +310,38 @@ describe("CsvImportItem — preview body", () => {
     expect(await screen.findByText("Bank")).toBeInTheDocument();
   });
 
+  it("marks a suggested category cell in the preview grid (§12.7zw-next)", () => {
+    renderItemWithPreview([
+      row({ category: "Other Expenses", category_source: "fallback" }),
+    ]);
+    // The amber "Suggested" marker rides the derived category cell.
+    expect(screen.getAllByText("Suggested").length).toBeGreaterThan(0);
+  });
+
+  it("opens the row-end Edit dialog and routes its Apply (§12.7zw-next)", () => {
+    const handlers = renderItemWithPreview([
+      row({ category_source: "new" }),
+    ]);
+    // The row-end Edit button (destructive red) is the prominent
+    // affordance beside the per-cell double-click.
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    // The dialog pre-fills the row's own category ("new" source shows the
+    // current pick selected) — change it and Apply.
+    fireEvent.click(screen.getByLabelText("Category for this row"));
+    fireEvent.click(screen.getByRole("option", { name: "Debt Payments" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(handlers.onOverride).toHaveBeenCalledWith(1, "Debt Payments");
+  });
+
+  it("Cancel on the row-end Edit dialog closes without routing (§12.7zw-next)", () => {
+    const handlers = renderItemWithPreview([row()]);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(handlers.onOverride).not.toHaveBeenCalled();
+  });
+
   it("renders the invalid-rows block with the line errors", () => {
     renderItemWithPreview([
       row(),
@@ -393,9 +425,9 @@ describe("CsvImportItem — preview body", () => {
       .getAllByRole("row")
       .find((candidate) => within(candidate).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
     const categoryCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
-    fireEvent.click(
-      within(categoryCell).getByRole("button", { name: /Edit Category/ }),
-    );
+    // §12.7zw-next: the double-click opens the in-place editor (the pencil
+    // retired).
+    fireEvent.doubleClick(categoryCell);
     fireEvent.click(screen.getByLabelText("Edit Category"));
     fireEvent.click(screen.getAllByText("Debt Payments").at(-1) as HTMLElement);
     expect(handlers.onOverride).toHaveBeenCalledWith(1, "Debt Payments");
@@ -425,9 +457,9 @@ describe("CsvImportItem — preview body", () => {
       .getAllByRole("row")
       .find((candidate) => within(candidate).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
     const sourceCell = within(dataRow).getAllByRole("cell")[6] as HTMLElement;
-    fireEvent.click(
-      within(sourceCell).getByRole("button", { name: /Edit Source/ }),
-    );
+    // §12.7zw-next: the double-click opens the in-place editor (the pencil
+    // retired).
+    fireEvent.doubleClick(sourceCell);
     fireEvent.click(screen.getByLabelText("Edit Source"));
     fireEvent.click(screen.getByText("ACME ROBOTICS"));
     expect(handlers.onSourceOverride).toHaveBeenCalledWith(1, 7);

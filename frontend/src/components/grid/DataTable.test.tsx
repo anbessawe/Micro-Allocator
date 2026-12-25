@@ -111,6 +111,68 @@ describe("DataTable", () => {
     expect(amounts).toEqual(["500.00", "2500.00", "3000.00"]);
   });
 
+  it("auto-detects an UNDECLARED money column as numeric (§12.7zw-next)", () => {
+    // The report-tab grids never declare sortType — their money columns are
+    // decimal strings, so the text sort ordered "$88.00" above "$6,087.02"
+    // (the user's 2026-12-25 report: Payments-by-Category not sorting).
+    // The detector must parse plain decimals ascending on the FIRST click.
+    const columns: DataTableColumn<Person>[] = [
+      { id: "amount", header: "Amount", accessor: (row) => row.amount },
+    ];
+    render(<DataTable data={PEOPLE} columns={columns} getRowId={(row) => String(row.id)} />);
+    fireEvent.click(screen.getByRole("button", { name: /Amount/ }));
+    const amounts = screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => within(row).getAllByRole("cell")[0]?.textContent ?? "");
+    expect(amounts).toEqual(["500.00", "2500.00", "3000.00"]);
+  });
+
+  it("auto-detects formatted money ($, commas, parens negatives) as numeric", () => {
+    interface MoneyRow {
+      id: number;
+      amount: string;
+    }
+    const money: MoneyRow[] = [
+      { id: 1, amount: "$6,087.02" },
+      { id: 2, amount: "$88.00" },
+      { id: 3, amount: "($4.50)" },
+      { id: 4, amount: "-$32.10" },
+    ];
+    const columns: DataTableColumn<MoneyRow>[] = [
+      { id: "amount", header: "Amount", accessor: (row) => row.amount },
+    ];
+    render(
+      <DataTable data={money} columns={columns} getRowId={(row) => String(row.id)} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Amount/ }));
+    const amounts = screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => within(row).getAllByRole("cell")[0]?.textContent ?? "");
+    // Ascending numeric order: -32.10 < -4.50 < 88.00 < 6087.02.
+    expect(amounts).toEqual(["-$32.10", "($4.50)", "$88.00", "$6,087.02"]);
+  });
+
+  it("leaves a MIXED column on the text sort (§12.7zw-next)", () => {
+    // A column with any non-numeric value (dates, names, blanks) keeps the
+    // text sort — the detector only fires when EVERY value is numeric.
+    // "Bonus" makes the Category column mixed, so it sorts textually while
+    // the Amount column still auto-detects as numeric.
+    const columns: DataTableColumn<Person>[] = [
+      { id: "amount", header: "Amount", accessor: (row) => row.amount },
+      { id: "category", header: "Category", accessor: (row) => row.category },
+    ];
+    render(<DataTable data={PEOPLE} columns={columns} getRowId={(row) => String(row.id)} />);
+    fireEvent.click(screen.getByRole("button", { name: /Category/ }));
+    // The mixed column's text order: Bonus < Salary, so Linus (Bonus) first.
+    const categories = screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => within(row).getAllByRole("cell")[1]?.textContent ?? "");
+    expect(categories[0]).toBe("Bonus");
+  });
+
   it("keeps the chrome + an in-body empty message when a filter matches nothing", () => {
     // §12.7zr: a search that hides every row must not remove the search box
     // (the chrome stays; only the body swaps to the empty message).
@@ -223,8 +285,9 @@ describe("DataTable", () => {
         onCellEdit={onCellEdit}
       />,
     );
-    // §12.7zr: the editor opens from the cell's PENCIL affordance (a bare
-    // cell click no longer edits — the row click stays free for selection).
+    // §12.7zw-next: the editor opens from a DOUBLE-CLICK on the cell (the
+    // per-cell pencil retired — the row-end Edit button is the prominent
+    // affordance; a single click stays free for selection/row handlers).
     // Cell index 2 because the editable grid leads with the selection
     // checkbox cell.
     const categoryCell = screen
@@ -232,7 +295,7 @@ describe("DataTable", () => {
       .slice(1)
       .map((row) => within(row).getAllByRole("cell")[2])
       .find((cell) => cell !== undefined) as HTMLElement;
-    fireEvent.click(within(categoryCell).getByRole("button", { name: /Edit Category/ }));
+    fireEvent.doubleClick(categoryCell);
     fireEvent.click(screen.getByLabelText("Edit Category"));
     fireEvent.click(screen.getAllByText("Bonus").at(-1) as HTMLElement);
     expect(onCellEdit).toHaveBeenCalledWith(PEOPLE[0], "category", "Bonus");
@@ -269,7 +332,9 @@ describe("DataTable", () => {
       .slice(1)
       .map((row) => within(row).getAllByRole("cell")[2])
       .find((cell) => cell !== undefined) as HTMLElement;
-    fireEvent.click(within(categoryCell).getByRole("button", { name: /Edit Category/ }));
+    // §12.7zw-next: the double-click opens the in-place editor (the pencil
+    // retired).
+    fireEvent.doubleClick(categoryCell);
     fireEvent.click(screen.getByLabelText("Edit Category"));
     // §12.7zt: the Select is controlled — Escape (or a click away)
     // closes it WITHOUT a commit; the force-open Select used to stay
@@ -279,5 +344,28 @@ describe("DataTable", () => {
       expect(screen.queryByRole("option", { name: "Bonus" })).not.toBeInTheDocument();
     });
     expect(onCellEdit).not.toHaveBeenCalled();
+  });
+
+  it("renders the row-end Edit button and routes its click (§12.7zw-next)", () => {
+    // The user's 2026-12-25 call: a BIG RED "Edit" button at the end of the
+    // row (beside the per-cell double-click) — the prominent affordance.
+    const onRowEdit = vi.fn();
+    render(
+      <DataTable
+        data={PEOPLE}
+        columns={COLUMNS}
+        getRowId={(row) => String(row.id)}
+        onRowEdit={onRowEdit}
+      />,
+    );
+    const editButtons = screen.getAllByRole("button", { name: "Edit" });
+    expect(editButtons).toHaveLength(PEOPLE.length);
+    fireEvent.click(editButtons[0] as HTMLElement);
+    expect(onRowEdit).toHaveBeenCalledWith(PEOPLE[0]);
+  });
+
+  it("omits the row-end Edit column when onRowEdit is not set", () => {
+    renderTable();
+    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
   });
 });

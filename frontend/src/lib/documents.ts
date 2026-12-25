@@ -101,6 +101,14 @@ export interface BankRow {
   duplicate: boolean;
   /** Per-row parse/validation errors from the preview's imports-bridge status. */
   errors: string[];
+  /** §12.7zw-next: the bridge's DERIVED category (the rule-chain's resolved
+   *  suggestion — the grid shows it instead of a placeholder); null when
+   *  nothing could be derived. */
+  category: string | null;
+  /** §12.7zw-next: the derived category's source (the provenance vocabulary
+   *  ``bank``/``mapped``/``new``/``rule``/``fallback``); null when no
+   *  category was derived. */
+  categorySource: string | null;
   /** §12.7zs: the derive stage's bucket tag (null = untagged). */
   bucket: string | null;
   /** §12.7zs: the derive stage's transfer leg (null = no leg). */
@@ -287,6 +295,21 @@ export function bankRows(fields: Record<string, unknown>): BankRow[] {
             (error): error is string => typeof error === "string",
           )
         : [];
+    // §12.7zw-next: the bridge's derived category + its source ride the
+    // status — the preview grid shows the suggestion (e.g. "Rent" with a
+    // "Suggested" marker) instead of an empty "— suggested —" placeholder.
+    const category =
+      statusRecord !== undefined &&
+      typeof statusRecord["category"] === "string" &&
+      statusRecord["category"] !== ""
+        ? statusRecord["category"]
+        : null;
+    const categorySource =
+      statusRecord !== undefined &&
+      typeof statusRecord["category_source"] === "string" &&
+      statusRecord["category_source"] !== ""
+        ? statusRecord["category_source"]
+        : null;
     // §12.7zs: the derive stage's per-row tags ride the bridge status —
     // the preview grid shows the derived bucket + transfer leg before the
     // commit.
@@ -322,6 +345,8 @@ export function bankRows(fields: Record<string, unknown>): BankRow[] {
       account: rowAccount || statementAccount || "—",
       duplicate,
       errors,
+      category,
+      categorySource,
       bucket,
       leg,
       legPartnerLine,

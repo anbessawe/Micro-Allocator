@@ -256,6 +256,30 @@ describe("DocumentImportItem — warnings and review badges", () => {
     ).toBeInTheDocument();
   });
 
+  it("asks about the duplicate document with Keep/Discard (§12.7zw-next)", () => {
+    const { handlers } = renderReviewed({
+      duplicate: true,
+      duplicate_of: "w2-2024.pdf",
+    });
+    expect(screen.getByText("Duplicate document")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Extract anyway\?/),
+    ).toBeInTheDocument();
+    // Discard removes the item (the parent drops it from the queue).
+    fireEvent.click(screen.getByRole("button", { name: /Discard/ }));
+    expect(handlers.onRemove).toHaveBeenCalledTimes(1);
+  });
+
+  it("Keep & review hides the ask and keeps the commit available (§12.7zw-next)", () => {
+    const { handlers } = renderReviewed({ duplicate: true });
+    fireEvent.click(screen.getByRole("button", { name: /Keep & review/ }));
+    expect(screen.queryByText("Duplicate document")).not.toBeInTheDocument();
+    expect(handlers.onRemove).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: /^Commit$/i }),
+    ).toBeInTheDocument();
+  });
+
   it("shows the OCR confidence line and badge", () => {
     renderReviewed({ source: "pdf-ocr", ocr_confidence: 72.5 });
     expect(
@@ -944,7 +968,12 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       },
       { onAccountDraftChange },
     );
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    // The row-end Edit button shares the accessible name; the draft's Edit
+    // is the outline variant (the row-end one is destructive red).
+    const draftEdit = screen
+      .getAllByRole("button", { name: "Edit" })
+      .find((button) => button.className.includes("border")) as HTMLElement;
+    fireEvent.click(draftEdit);
     expect(onAccountDraftChange).toHaveBeenCalledWith(
       "EveryDay Checking - 7077096985",
       {
@@ -1037,7 +1066,9 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     );
     // A saved draft shows the bound-name caption + Edit, not the form.
     expect(screen.getByText(/New account:/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument();
+    expect(
+      screen.getAllByRole("button", { name: "Edit" }).length,
+    ).toBeGreaterThan(0);
     expect(screen.queryByLabelText("Institution")).toBeNull();
     // The card's contextual button says what the commit will do.
     expect(
@@ -1154,10 +1185,9 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       .getAllByRole("row")
       .find((row) => within(row).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
     const categoryCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
-    // §12.7zr: the pencil opens the editor (a bare cell click no longer does).
-    fireEvent.click(
-      within(categoryCell).getByRole("button", { name: /Edit Category/ }),
-    );
+    // §12.7zw-next: the double-click opens the in-place editor (the
+    // per-cell pencil retired).
+    fireEvent.doubleClick(categoryCell);
     expect(screen.getByLabelText("Edit Category")).toBeInTheDocument();
   });
 
@@ -1174,9 +1204,9 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       .getAllByRole("row")
       .find((row) => within(row).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
     const categoryCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
-    fireEvent.click(
-      within(categoryCell).getByRole("button", { name: /Edit Category/ }),
-    );
+    // §12.7zw-next: the double-click opens the in-place editor (the pencil
+    // retired).
+    fireEvent.doubleClick(categoryCell);
     fireEvent.click(screen.getByLabelText("Edit Category"));
     fireEvent.click(screen.getAllByText("Food & Dining").at(-1) as HTMLElement);
     expect(onRowCategoryOverride).toHaveBeenCalledWith(
@@ -1215,6 +1245,81 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       { timeout: 4000 },
     );
     expect(screen.getByLabelText("Select all rows")).toBeInTheDocument();
+  });
+
+  it("marks a derived suggested category cell (§12.7zw-next)", async () => {
+    renderBankItem(
+      {
+        preview: preview({
+          kind: "bank_statement",
+          fields: {
+            account: "Navy Federal Checking",
+            rows: [
+              {
+                date: "2026-01-05",
+                description: "COFFEE SHOP",
+                amount: "-4.50",
+              },
+            ],
+            rows_status: [
+              {
+                duplicate: false,
+                errors: [],
+                category: "Rent",
+                category_source: "fallback",
+              },
+            ],
+          },
+        }),
+      },
+      { categories: CATEGORIES },
+    );
+    await waitFor(
+      () => {
+        expect(screen.getByText("COFFEE SHOP")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    // The derived category renders ("Rent") with the amber Suggested marker
+    // — the "— suggested —" placeholder retired.
+    expect(screen.getByText("Rent")).toBeInTheDocument();
+    expect(screen.getAllByText("Suggested").length).toBeGreaterThan(0);
+  });
+
+  it("opens the row-end Edit dialog and routes its Apply (§12.7zw-next)", async () => {
+    const onRowCategoryOverride = vi.fn();
+    renderBankItem({}, { categories: CATEGORIES, onRowCategoryOverride });
+    await waitFor(
+      () => {
+        expect(screen.getByText("COFFEE SHOP")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    // The row-end Edit button (destructive red) — the prominent affordance.
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Category for this row"));
+    fireEvent.click(screen.getByRole("option", { name: "Entertainment" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(onRowCategoryOverride).toHaveBeenCalledWith(
+      "2026-01-05|COFFEE SHOP",
+      "Entertainment",
+    );
+  });
+
+  it("Cancel on the row-end Edit dialog closes without routing (§12.7zw-next)", async () => {
+    const onRowCategoryOverride = vi.fn();
+    renderBankItem({}, { categories: CATEGORIES, onRowCategoryOverride });
+    await waitFor(
+      () => {
+        expect(screen.getByText("COFFEE SHOP")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(onRowCategoryOverride).not.toHaveBeenCalled();
   });
 
   it("selects rows and bulk-applies a category during the import review (§12.7zn)", async () => {
@@ -1337,9 +1442,9 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       .getAllByRole("row")
       .find((candidate) => within(candidate).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
     const sourceCell = within(dataRow).getAllByRole("cell")[6] as HTMLElement;
-    fireEvent.click(
-      within(sourceCell).getByRole("button", { name: /Edit Source/ }),
-    );
+    // §12.7zw-next: the double-click opens the in-place editor (the pencil
+    // retired).
+    fireEvent.doubleClick(sourceCell);
     fireEvent.click(screen.getByLabelText("Edit Source"));
     fireEvent.click(screen.getByText("ACME ROBOTICS"));
     expect(onRowSourceOverride).toHaveBeenCalledWith(

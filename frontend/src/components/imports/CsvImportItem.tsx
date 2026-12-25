@@ -43,6 +43,10 @@ import {
 } from "@/lib/imports";
 import type { CsvQueueItem } from "@/lib/importQueue";
 import { queueStatusLabel } from "@/lib/importQueue";
+import {
+  PreviewRowEditDialog,
+  type PreviewRowEditChoice,
+} from "@/components/imports/PreviewRowEditDialog";
 import { formatDate, formatSignedMoney } from "@/lib/format";
 import type {
   AiCategorySuggestion,
@@ -107,13 +111,29 @@ function makePreviewColumns(
       width: "sm",
     },
     {
+      // §12.7zw-next: the Category cell shows the derived category with the
+      // override winning; a ``new``/``fallback`` source is a SUGGESTION and
+      // carries the amber "Suggested" marker (the same vocabulary the
+      // processed grid uses).
       id: "category",
       header: "Category",
       accessor: (row) => overrides[row.line] ?? row.category ?? "",
       cell: (row) => {
         const overridden = overrides[row.line] !== undefined;
         const value = overridden ? overrides[row.line] : row.category;
-        return value === null || value === "" ? "—" : value;
+        if (value === null || value === undefined || value === "") return "—";
+        const suggested = !overridden &&
+          (row.category_source === "new" || row.category_source === "fallback");
+        return (
+          <span className="inline-flex items-center gap-1">
+            <span>{value}</span>
+            {suggested && (
+              <Badge variant={categorySourceBadgeVariant(row.category_source)}>
+                Suggested
+              </Badge>
+            )}
+          </span>
+        );
       },
       edit: {
         kind: "select",
@@ -420,6 +440,43 @@ export function CsvImportItem({
     onCommit();
   }
 
+  /** §12.7zw-next: the preview grid's row-end Edit button — the row whose
+   *  full-context edit dialog is open (null = closed). */
+  const [editingRow, setEditingRow] = useState<ImportPreviewRow | null>(null);
+
+  /** §12.7zw-next: the row-end Edit dialog's Apply — routes the non-null
+   *  choices through the parent's per-line override handlers. */
+  function applyRowEdit(row: ImportPreviewRow, choice: PreviewRowEditChoice): void {
+    if (choice.category !== null) onOverride(row.line, choice.category);
+    if (choice.sourceId !== null) onSourceOverride?.(row.line, choice.sourceId);
+    if (choice.accountId !== null) onAccountOverride?.(row.line, choice.accountId);
+    if (choice.leg !== null) onLegOverride?.(row.line, choice.leg);
+    setEditingRow(null);
+  }
+
+  /** The row-end Edit dialog's pre-selections: the row's OWN effective
+   *  values (override > derived), mirroring the grid cells. */
+  function rowEditSeed(row: ImportPreviewRow): PreviewRowEditChoice {
+    const category =
+      item.overrides[row.line] !== undefined
+        ? item.overrides[row.line]
+        : row.category;
+    const sourceId =
+      row.line in (item.sourceOverrides ?? {})
+        ? item.sourceOverrides?.[row.line]
+        : row.source_id;
+    const accountId =
+      row.line in (item.accountOverrides ?? {})
+        ? item.accountOverrides?.[row.line]
+        : item.accountId ?? preview?.account_match?.id ?? null;
+    return {
+      category: category ?? null,
+      sourceId: sourceId ?? null,
+      accountId: accountId ?? null,
+      leg: row.leg ?? null,
+    };
+  }
+
   /** §12.7zp: apply the Edit-Selected dialog's choice — the parent stores
    *  the per-line overrides, then re-runs the process POST (the plan
    *  refreshes with the re-linked rows). */
@@ -686,6 +743,7 @@ export function CsvImportItem({
                 return Promise.resolve();
               }}
               getRowId={(row) => String(row.line)}
+              onRowEdit={setEditingRow}
             />
 
             <CategoryMappingPanel
@@ -823,6 +881,18 @@ export function CsvImportItem({
       <CardContent className="space-y-4">
         {body()}
       </CardContent>
+      {editingRow !== null && (
+        <PreviewRowEditDialog
+          title={`Edit row ${editingRow.line}`}
+          subtitle={`${formatDate(editingRow.date)} · ${editingRow.description} · ${formatSignedMoney(editingRow.amount)}`}
+          initial={rowEditSeed(editingRow)}
+          categories={[...new Set(categories.map((category) => category.name))].sort()}
+          accounts={accounts}
+          sources={sources}
+          onApply={(choice) => applyRowEdit(editingRow, choice)}
+          onCancel={() => setEditingRow(null)}
+        />
+      )}
     </Card>
   );
 }

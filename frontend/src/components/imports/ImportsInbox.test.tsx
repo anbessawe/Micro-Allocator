@@ -513,7 +513,15 @@ describe("ImportsInbox — bank statement commit payload", () => {
         account: "BOA Checking 3340 2895 5110",
         rows,
         rows_status: [
-          { duplicate: false, errors: [] },
+          {
+            duplicate: false,
+            errors: [],
+            // §12.7zw-next: the bridge derives the category — the grid cell
+            // shows the suggestion (this fixture: Groceries) instead of the
+            // retired "— suggested —" placeholder.
+            category: "Groceries",
+            category_source: "fallback",
+          },
           { duplicate: false, errors: [] },
         ],
       },
@@ -540,11 +548,10 @@ describe("ImportsInbox — bank statement commit payload", () => {
     ) as HTMLElement;
     const categoryCell = within(publixRow)
       .getAllByRole("cell")
-      .find((cell) => cell.textContent?.includes("— suggested —")) as HTMLElement;
-    // §12.7zr: the pencil opens the editor (a bare cell click no longer does).
-    fireEvent.click(
-      within(categoryCell).getByRole("button", { name: /Edit Category/ }),
-    );
+      .find((cell) => cell.textContent?.includes("Groceries")) as HTMLElement;
+    // §12.7zw-next: the double-click opens the in-place editor (the pencil
+    // retired).
+    fireEvent.doubleClick(categoryCell);
     fireEvent.click(screen.getByLabelText("Edit Category"));
     fireEvent.click(screen.getAllByText("Food & Dining").at(-1) as HTMLElement);
     fireEvent.click(commit);
@@ -616,9 +623,9 @@ describe("ImportsInbox — bank statement commit payload", () => {
       within(row).queryAllByRole("cell").some((cell) => cell.textContent?.includes("ACME PAYROLL")),
     ) as HTMLElement;
     const sourceCell = within(payrollRow).getAllByRole("cell")[6] as HTMLElement;
-    fireEvent.click(
-      within(sourceCell).getByRole("button", { name: /Edit Source/ }),
-    );
+    // §12.7zw-next: the double-click opens the in-place editor (the pencil
+    // retired).
+    fireEvent.doubleClick(sourceCell);
     fireEvent.click(screen.getByLabelText("Edit Source"));
     fireEvent.click(screen.getByText("ACME ROBOTICS"));
     fireEvent.click(commit);
@@ -678,9 +685,9 @@ describe("ImportsInbox — CSV source selection carries into the commit (§12.7z
         within(row).queryAllByLabelText(/Select row/).length === 1,
       ) as HTMLElement;
     const sourceCell = within(dataRow).getAllByRole("cell")[6] as HTMLElement;
-    fireEvent.click(
-      within(sourceCell).getByRole("button", { name: /Edit Source/ }),
-    );
+    // §12.7zw-next: the double-click opens the in-place editor (the pencil
+    // retired).
+    fireEvent.doubleClick(sourceCell);
     fireEvent.click(screen.getByLabelText("Edit Source"));
     fireEvent.click(screen.getByText("ACME ROBOTICS"));
     fireEvent.click(

@@ -8,7 +8,7 @@ import {
   Upload,
   UserPlus,
 } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import { EmptyState, LoadingState } from "@/components/common/States";
 import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
@@ -47,6 +47,7 @@ import {
   maskTin,
 } from "@/lib/documents";
 import type { BankRow } from "@/lib/documents";
+import { PreviewRowEditDialog, type PreviewRowEditChoice } from "@/components/imports/PreviewRowEditDialog";
 import {
   accountDisplayName,
   parseAccountLabel,
@@ -338,13 +339,29 @@ function makeBankPreviewColumns(options: {
       width: "sm",
     },
     {
+      // §12.7zw-next: the Category cell shows the DERIVED category (e.g.
+      // "Rent") with the user's override winning when set; a ``new``/
+      // ``fallback`` source is a SUGGESTION and carries the amber
+      // "Suggested" marker (the user's 2026-12-25 report: "instead of
+      // '— suggested —' it should be 'Rent'!"). The empty-string option in
+      // the editor clears the override back to the suggestion.
       id: "category",
       header: "Category",
-      accessor: (row) => options.overrides[bankRowKey(row)] ?? "",
+      accessor: (row) => options.overrides[bankRowKey(row)] ?? row.category ?? "",
       cell: (row) => {
         const overridden = options.overrides[bankRowKey(row)] !== undefined;
-        const value = overridden ? options.overrides[bankRowKey(row)] : "";
-        return value === "" ? "— suggested —" : value;
+        const value = overridden
+          ? options.overrides[bankRowKey(row)]
+          : row.category;
+        if (value === null || value === undefined || value === "") return "—";
+        const suggested = !overridden &&
+          (row.categorySource === "new" || row.categorySource === "fallback");
+        return (
+          <span className="inline-flex items-center gap-1">
+            <span>{value}</span>
+            {suggested && <Badge variant="warning">Suggested</Badge>}
+          </span>
+        );
       },
       edit: {
         kind: "select",
@@ -607,6 +624,12 @@ export function DocumentImportItem({
   const rowCategoryOverrides = item.rowCategoryOverrides ?? {};
   /** §12.7zo: the per-row income-source overrides (same row-key contract). */
   const rowSourceOverrides = item.rowSourceOverrides ?? {};
+  /** §12.7zw-next: the row-end Edit dialog + the duplicate-document ask's
+   *  answer state. */
+  const [editingRow, setEditingRow] = useState<BankRow | null>(null);
+  const [duplicateChoice, setDuplicateChoice] = useState<
+    "keep" | "discard" | null
+  >(null);
   /** The saved draft's display name (the precedence rule applied to the
    *  draft's own fields — no account row exists yet). */
   function draftDisplayName(draft: AccountDraft): string {
@@ -625,6 +648,13 @@ export function DocumentImportItem({
       open: true,
     });
   }
+  /** The duplicate ask shows only in the review state (a committed/duplicate
+   *  item that already answered hides the banner again). */
+  const duplicateAsk =
+    preview !== null &&
+    preview.duplicate &&
+    item.status === "review" &&
+    duplicateChoice === null;
   // Every editable value must be a valid whole number/decimal/empty before
   // the commit fires; `commitFieldsFor` returns null otherwise. Derived
   // inline (not stored state) so re-previews with a new kind re-validate.
@@ -636,6 +666,60 @@ export function DocumentImportItem({
   function attemptCommit() {
     if (kind === null) return;
     onCommit();
+  }
+
+  /** §12.7zw-next: the duplicate-document ask — "Keep & review" keeps the
+   *  item (the banner hides; the commit stays available), "Discard" drops
+   *  it (already imported: the same file fingerprint committed before). */
+  function answerDuplicate(choice: "keep" | "discard") {
+    setDuplicateChoice(choice);
+    if (choice === "discard") onRemove();
+  }
+
+  /** §12.7zw-next: the row-end Edit dialog's Apply — the row's own
+   *  ``date|description`` key routes the non-null choices through the
+   *  parent's per-row override handlers (same contract the in-cell
+   *  editors use). */
+  function applyRowEdit(row: BankRow, choice: PreviewRowEditChoice): void {
+    const rowKey = bankRowKey(row);
+    if (choice.category !== null) onRowCategoryOverride?.(rowKey, choice.category);
+    if (choice.sourceId !== null) onRowSourceOverride?.(rowKey, choice.sourceId);
+    if (choice.accountId !== null) onRowAccountOverride?.(rowKey, choice.accountId);
+    if (choice.leg !== null) onRowLegOverride?.(rowKey, choice.leg);
+    setEditingRow(null);
+  }
+
+  /** The row-end Edit dialog's pre-selections: the row's OWN effective
+   *  values (the override wins over the derived category/source; the
+   *  statement-level bindings seed the account). */
+  function rowEditSeed(row: BankRow): PreviewRowEditChoice {
+    const key = bankRowKey(row);
+    const category =
+      rowCategoryOverrides[key] !== undefined
+        ? rowCategoryOverrides[key]
+        : row.category;
+    const sourceId =
+      key in rowSourceOverrides ? rowSourceOverrides[key] : row.sourceId;
+    // The per-row re-link wins; else the label's statement binding (the
+    // preview's account_matches for the row's label, if any).
+    const label = row.account;
+    const labelIndex = (preview?.account_labels ?? []).indexOf(label);
+    const labelMatch =
+      labelIndex >= 0 ? (preview?.account_matches?.[labelIndex] ?? null) : null;
+    const accountId =
+      item.rowAccountOverrides?.[key] !== undefined
+        ? item.rowAccountOverrides[key]
+        : item.accountSelections[label] !== undefined
+          ? item.accountSelections[label]
+          : labelMatch !== null
+            ? labelMatch.id
+            : null;
+    return {
+      category: category ?? null,
+      sourceId: sourceId ?? null,
+      accountId: accountId ?? null,
+      leg: row.leg ?? null,
+    };
   }
 
   /** What the card's Commit button will do, stated on the button itself:
@@ -1046,6 +1130,7 @@ export function DocumentImportItem({
                   return Promise.resolve();
                 }}
                 getRowId={(row) => bankRowKey(row)}
+                onRowEdit={setEditingRow}
               />
             )}
           </div>
@@ -1187,8 +1272,52 @@ export function DocumentImportItem({
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        {duplicateAsk && preview !== null && (
+          <Alert variant="warning">
+            <TriangleAlert className="size-4" />
+            <AlertTitle>Duplicate document</AlertTitle>
+            <AlertDescription>
+              <p>
+                This document matches previously imported
+                {preview.duplicate_of !== null
+                  ? ` "${preview.duplicate_of}"`
+                  : " file"}
+                . Extract anyway?
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => answerDuplicate("keep")}
+                >
+                  Keep & review
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => answerDuplicate("discard")}
+                >
+                  Discard (already imported)
+                </Button>
+              </div>
+            </AlertDescription>
+          </Alert>
+        )}
         {body()}
       </CardContent>
+      {editingRow !== null && (
+        <PreviewRowEditDialog
+          title="Edit row"
+          subtitle={`${editingRow.date} · ${editingRow.description} · ${editingRow.amount}`}
+          initial={rowEditSeed(editingRow)}
+          categories={categoryNames}
+          accounts={accounts}
+          sources={sources}
+          onApply={(choice) => applyRowEdit(editingRow, choice)}
+          onCancel={() => setEditingRow(null)}
+        />
+      )}
     </Card>
   );
 }

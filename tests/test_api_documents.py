@@ -772,6 +772,11 @@ def test_bank_preview_surfaces_rows_status_aligned_with_rows(
     assert fields["rows_status"][0] == {
         "duplicate": False,
         "errors": [],
+        # §12.7zw-next: the bridge's derived category + its source ride the
+        # status (an unruled positive payroll row falls back to Other
+        # Income).
+        "category": "Other Income",
+        "category_source": "fallback",
         # §12.7zs: the derive stage's tags ride the bridge status too —
         # an unbound checking row with a positive payroll amount tags
         # ``deposit``; no leg (not a transfer row).
@@ -845,6 +850,10 @@ def test_bank_preview_rows_status_flags_unparseable_rows(
     assert statuses[0] == {
         "duplicate": False,
         "errors": [],
+        # §12.7zw-next: the bridge's derived category + its source ride the
+        # status (an unruled positive row falls back to Other Income).
+        "category": "Other Income",
+        "category_source": "fallback",
         "bucket": "deposit",
         "leg": None,
         "source_id": None,
@@ -898,6 +907,9 @@ def test_bank_preview_survives_a_null_amount_row(
     assert fields["rows_status"][0] == {
         "duplicate": False,
         "errors": [],
+        # §12.7zw-next: the derived category + its source ride the status.
+        "category": "Other Income",
+        "category_source": "fallback",
         "bucket": "deposit",
         "leg": None,
         "source_id": None,
@@ -1144,6 +1156,10 @@ def test_bank_preview_rows_status_is_per_account(
     assert statuses[0] == {
         "duplicate": True,
         "errors": [],
+        # §12.7zw-next: the derived category + its source ride the status
+        # (the transfer row resolves through the Transfers merchant rule).
+        "category": "Transfers",
+        "category_source": "rule",
         "bucket": "deposit",
         "leg": "transfer",
         "source_id": None,
@@ -1152,6 +1168,9 @@ def test_bank_preview_rows_status_is_per_account(
     assert statuses[1] == {
         "duplicate": False,
         "errors": [],
+        # §12.7zw-next: the derived category + its source ride the status.
+        "category": "Transfers",
+        "category_source": "rule",
         # The savings-labelled row matches no existing account (only the
         # checking one was committed) → unbound → the Transfers category's
         # own bucket (§12.7zs: the derive stage's unbound fallback).
@@ -2624,22 +2643,131 @@ def test_suggest_account_label_empty_everything_returns_empty_string() -> None:
 
 
 def test_bank_prompt_documents_credit_card_sign_convention() -> None:
-    """Credit-card guidance: purchases negative, payments positive."""
+    """Credit-card guidance: purchases negative, payments positive (§12.7zw:
+    the convention stays in the prompt; the field semantics ride the
+    schema's field descriptions)."""
     prompt = process_doc_service.bank_prompt()
     assert "NEGATIVE" in prompt
     assert "POSITIVE" in prompt
     assert "Purchases and Adjustments" in prompt
 
 
+# ---------------------------------------------------------------------------
+# §12.7zw — canonical items: the field descriptions ARE the extraction contract
+# ---------------------------------------------------------------------------
+
+
+def test_bank_row_schema_describes_the_item_semantics() -> None:
+    """§12.7zw: the BankRow schema's field descriptions carry the item's
+    semantics (one economic event; a summary block / heading / duplicate
+    echo is NOT an instance) — they ride ``model_json_schema()`` into the
+    LLM's format, so the ghost suppression is the SHAPE, not a prompt
+    sentence."""
+    row_schema = process_doc_service.BankRow.model_json_schema()
+    assert "description" in row_schema["properties"]["description"]
+    assert "description" in row_schema["properties"]["amount"]
+    # The duplicate-echo principle is stated on the rows field itself.
+    rows_schema = process_doc_service.BankStatementFields.model_json_schema()
+    rows_description = rows_schema["properties"]["rows"]["description"]
+    assert "economic event" in rows_description.lower()
+    assert "duplicat" in rows_description.lower()
+    assert "summary" in rows_description.lower()
+
+
+def test_bank_row_schema_describes_amount_sign_convention() -> None:
+    """§12.7zw: the negative = debit convention + the credit-card sign
+    flip ride the BankRow.amount field description."""
+    schema = process_doc_service.BankRow.model_json_schema()
+    description = schema["properties"]["amount"]["description"]
+    assert "negative" in description.lower()
+    assert "credit" in description.lower()
+
+
+def test_every_kind_fields_model_carries_field_descriptions() -> None:
+    """§12.7zw: every AI-filled canonical item documents its fields — the
+    W-2 / 1099 / mortgage / bank-statement schemas all carry descriptions
+    on their money + identity fields (the extraction contract lives in the
+    schema, not the prompt)."""
+    for model in (
+        process_doc_service.W2Fields,
+        process_doc_service.Tax1099Fields,
+        process_doc_service.MortgageFields,
+        process_doc_service.BankStatementFields,
+        process_doc_service.BankRow,
+    ):
+        schema = model.model_json_schema()
+        described = [
+            name
+            for name, prop in schema.get("properties", {}).items()
+            if "description" in prop
+        ]
+        assert described, f"{model.__name__} carries no field descriptions"
+
+
+def test_bank_warnings_flags_duplicate_echo_rows() -> None:
+    """§12.7zw: a row that merely duplicates an earlier row's date + amount
+    + description (the bare-\"ACH\" ghost shape) is flagged — the
+    deterministic guard for a missed extraction echo, so it surfaces in
+    review instead of importing silently."""
+    fields = BankStatementFields(
+        account="Checking",
+        rows=[
+            BankRow(date="2026-01-05", description="ACH", amount="-6087.02"),
+            BankRow(date="2026-01-05", description="ACH", amount="-6087.02"),
+            BankRow(date="2026-01-06", description="COFFEE SHOP", amount="-4.50"),
+        ],
+    )
+    warnings = process_doc_service.bank_warnings(fields)
+    echo_warnings = [w for w in warnings if "duplicates an earlier row" in w]
+    assert len(echo_warnings) == 1
+    assert "ACH" in echo_warnings[0]
+
+
+def test_bank_warnings_does_not_flag_legit_same_day_rows() -> None:
+    """§12.7zw: two DIFFERENT transactions on the same day (different
+    amounts/descriptions) are not echoes — the guard compares the full
+    (date, amount, description) triple."""
+    fields = BankStatementFields(
+        account="Checking",
+        rows=[
+            BankRow(date="2026-01-05", description="COFFEE SHOP", amount="-4.50"),
+            BankRow(date="2026-01-05", description="GAS STATION", amount="-32.10"),
+            BankRow(date="2026-01-05", description="COFFEE SHOP", amount="-5.00"),
+        ],
+    )
+    warnings = process_doc_service.bank_warnings(fields)
+    assert [w for w in warnings if "duplicates an earlier row" in w] == []
+
+
+def test_bank_warnings_flags_duplicate_with_unparseable_amount() -> None:
+    """§12.7zw: an echo whose amount failed to parse still compares by its
+    raw text — the guard never loses a duplicate to a bad amount cell."""
+    fields = BankStatementFields(
+        account="Checking",
+        rows=[
+            BankRow(date="2026-01-05", description="ACH", amount="???"),
+            BankRow(date="2026-01-05", description="ACH", amount="???"),
+        ],
+    )
+    warnings = process_doc_service.bank_warnings(fields)
+    assert len([w for w in warnings if "duplicates an earlier row" in w]) == 1
+
+
 def test_bank_prompt_pins_ending_balance_and_account_type() -> None:
-    """§12.7ze/§12.7zf: the prompt asks for the statement's ending-balance
-    summary field and its product/type hint (the BOA balance lives ONLY in
-    the summary; the digits-only label carries no kind keyword)."""
+    """§12.7ze/§12.7zf + §12.7zw: the ending-balance + account-type
+    semantics moved from the prompt prose into the schema's field
+    descriptions (the BOA balance lives ONLY in the summary; the
+    digits-only label carries no kind keyword) — pin them THERE."""
     prompt = process_doc_service.bank_prompt()
-    assert "ending_balance" in prompt
-    assert "ending_balance_date" in prompt
-    assert "account_type" in prompt
-    assert "Ending balance on January 6, 2026" in prompt
+    # The prompt keeps only the cross-cutting conventions now.
+    assert "ending_balance" not in prompt
+    schema = process_doc_service.BankStatementFields.model_json_schema()
+    properties = schema["properties"]
+    ending_description = properties["ending_balance"]["description"]
+    assert "ENDING balance" in ending_description
+    assert "Ending balance on January 6, 2026" in ending_description
+    account_type_description = properties["account_type"]["description"]
+    assert "product/type" in account_type_description.lower()
 
 
 def test_preview_bank_suggests_kind_from_account_type(
@@ -2770,6 +2898,11 @@ def test_preview_bank_blank_account_falls_back_to_number_line(
         {
             "duplicate": False,
             "errors": [],
+            # §12.7zw-next: the derived category + its source ride the
+            # status (an unruled positive payroll row falls back to Other
+            # Income).
+            "category": "Other Income",
+            "category_source": "fallback",
             "bucket": "deposit",
             "leg": None,
             "leg_partner_line": None,

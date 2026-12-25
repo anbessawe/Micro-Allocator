@@ -1009,31 +1009,59 @@ class RerunRuleEngineResult(BaseModel):
 
 
 class AiCategorySuggestion(BaseModel):
-    """One validated AI proposal: a rule pattern → a category (§12.7y-next).
+    """Canonical item: one validated AI proposal — a rule pattern → a category (§12.7y-next, §12.7zw).
 
     The service validates every field before surfacing it: ``pattern`` must
     be a substring of at least one unruled description in the family it was
     proposed for (the model never invents a token); ``category`` must exist
     OR ``create_category`` must be true (a brand-new category the accept
     path creates). ``is_income`` is derived from the family's row sign, so
-    the UI can pre-fill the create/map decision.
+    the UI can pre-fill the create/map decision. The field descriptions
+    document the contract for the API consumer (the gate's own
+    ``CategorySuggestion`` carries them for the LLM).
     """
 
     model_config = ConfigDict(extra="forbid")
 
     #: The rule pattern to seed (normalized lowercase, substring match).
-    pattern: str = Field(min_length=1, max_length=120)
+    pattern: str = Field(
+        min_length=1,
+        max_length=120,
+        description=(
+            "The rule pattern to seed (normalized lowercase, substring "
+            "match against the family's descriptions)."
+        ),
+    )
     #: The target category name (existing, or new when create_category).
-    category: str = Field(min_length=1, max_length=80)
+    category: str = Field(
+        min_length=1,
+        max_length=80,
+        description="The target category name (existing, or new when create_category).",
+    )
     #: True when the category does not exist yet — the accept path creates it.
-    create_category: bool = False
+    create_category: bool = Field(
+        default=False,
+        description="True when the category does not exist yet — the accept path creates it.",
+    )
     #: The family's sign: true = deposits (money in), false = spend.
-    is_income: bool = False
+    is_income: bool = Field(
+        default=False,
+        description="The family's sign: true = deposits (money in), false = spend.",
+    )
     #: The descriptions the proposal was built from (the UI shows them as
     #: examples the user approves against).
-    examples: List[str] = Field(default_factory=list)
+    examples: List[str] = Field(
+        default_factory=list,
+        description=(
+            "The descriptions the proposal was built from (the UI shows "
+            "them as examples the user approves against)."
+        ),
+    )
     #: One short sentence the AI gives for the pairing.
-    reason: str = ""
+    reason: str = Field(
+        default="",
+        description="One short sentence the AI gives for the pairing.",
+    )
 
     @field_validator("pattern", "category", "reason")
     @classmethod

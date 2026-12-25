@@ -24,7 +24,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -452,20 +452,51 @@ def prepare_document_text(
 
 
 class W2Fields(BaseModel):
+    """Canonical item: ONE Form W-2, extracted (§12.7zw).
+
+    The LLM fills this shape — the field descriptions ARE the extraction
+    contract (they ride ``model_json_schema()`` into the prompt); the
+    per-kind prompt carries only the cross-cutting conventions (the money
+    encoding). A non-instance (a pay-stub header, a YTD summary box) is
+    not a W-2 and is never emitted.
+    """
+
     model_config = ConfigDict(extra="ignore")
 
-    employer: str
-    ein: str = ""
-    tax_year: int
-    box1_wages: Optional[Decimal] = None
-    box2_federal_withheld: Optional[Decimal] = None
-    box3_ss_wages: Optional[Decimal] = None
-    box4_ss_tax: Optional[Decimal] = None
-    box5_medicare_wages: Optional[Decimal] = None
-    box6_medicare_tax: Optional[Decimal] = None
-    box16_state_wages: Optional[Decimal] = None
-    box17_state_tax: Optional[Decimal] = None
-    state: str = ""
+    employer: str = Field(description="The issuing employer's name.")
+    ein: str = Field(
+        default="",
+        description="The employer's EIN, formatted as NN-NNNNNNN; null when absent.",
+    )
+    tax_year: int = Field(description="The W-2's tax year (a 4-digit year).")
+    box1_wages: Optional[Decimal] = Field(
+        default=None, description="Box 1 — federal taxable wages, or null when absent."
+    )
+    box2_federal_withheld: Optional[Decimal] = Field(
+        default=None, description="Box 2 — federal income tax withheld, or null."
+    )
+    box3_ss_wages: Optional[Decimal] = Field(
+        default=None, description="Box 3 — Social Security wages, or null."
+    )
+    box4_ss_tax: Optional[Decimal] = Field(
+        default=None, description="Box 4 — Social Security tax withheld, or null."
+    )
+    box5_medicare_wages: Optional[Decimal] = Field(
+        default=None, description="Box 5 — Medicare wages, or null."
+    )
+    box6_medicare_tax: Optional[Decimal] = Field(
+        default=None, description="Box 6 — Medicare tax withheld, or null."
+    )
+    box16_state_wages: Optional[Decimal] = Field(
+        default=None, description="Box 16 — state wages, or null."
+    )
+    box17_state_tax: Optional[Decimal] = Field(
+        default=None, description="Box 17 — state income tax withheld, or null."
+    )
+    state: str = Field(
+        default="",
+        description="The 2-letter state code from box 15/16/17; null when absent.",
+    )
 
     @field_validator("ein", "state", mode="before")
     @classmethod
@@ -475,24 +506,47 @@ class W2Fields(BaseModel):
 
 
 class Tax1099Fields(BaseModel):
-    """One Form 1099-INT or 1099-DIV extraction (money as decimals)."""
+    """Canonical item: ONE Form 1099-INT or 1099-DIV extraction (§12.7zw).
+
+    The LLM fills this shape — the field descriptions ARE the extraction
+    contract (they ride ``model_json_schema()`` into the prompt); the
+    per-kind prompt carries only the cross-cutting conventions (the money
+    encoding).
+    """
 
     model_config = ConfigDict(extra="ignore")
 
-    form: Literal["1099-INT", "1099-DIV"]
+    form: Literal["1099-INT", "1099-DIV"] = Field(
+        description="Which 1099 form this is — exactly \"1099-INT\" or \"1099-DIV\"."
+    )
     #: Issuer (broker/bank name); stored in ``tax_documents.issuer``.
-    payer: str
+    payer: str = Field(description="The issuing payer/broker/bank name.")
     #: Payer TIN; stored in ``tax_documents.ein``.
-    tin: str = ""
-    tax_year: int
+    tin: str = Field(
+        default="",
+        description="The payer's TIN; null when absent.",
+    )
+    tax_year: int = Field(description="The 1099's tax year (a 4-digit year).")
     #: 1099-INT box 1 (interest income).
-    interest_income: Optional[Decimal] = None
+    interest_income: Optional[Decimal] = Field(
+        default=None,
+        description="1099-INT box 1 (interest income), or null when absent.",
+    )
     #: 1099-INT box 4 / 1099-DIV box 7 (federal tax withheld).
-    federal_withheld: Optional[Decimal] = None
+    federal_withheld: Optional[Decimal] = Field(
+        default=None,
+        description="1099-INT box 4 / 1099-DIV box 7 (federal tax withheld), or null.",
+    )
     #: 1099-DIV box 1a (ordinary dividends).
-    ordinary_dividends: Optional[Decimal] = None
+    ordinary_dividends: Optional[Decimal] = Field(
+        default=None,
+        description="1099-DIV box 1a (ordinary dividends), or null.",
+    )
     #: 1099-DIV box 2a (qualified dividends).
-    qualified_dividends: Optional[Decimal] = None
+    qualified_dividends: Optional[Decimal] = Field(
+        default=None,
+        description="1099-DIV box 2a (qualified dividends), or null.",
+    )
 
     @field_validator("tin", mode="before")
     @classmethod
@@ -502,19 +556,48 @@ class Tax1099Fields(BaseModel):
 
 
 class MortgageFields(BaseModel):
+    """Canonical item: ONE mortgage statement's summary (§12.7zw).
+
+    The LLM fills this shape — the field descriptions ARE the extraction
+    contract (they ride ``model_json_schema()`` into the prompt); the
+    per-kind prompt carries only the cross-cutting conventions (the money
+    encoding). A payment-schedule line is not the statement summary and is
+    never emitted as one.
+    """
+
     model_config = ConfigDict(extra="ignore")
 
-    lender: str
-    loan_number: str = ""
+    lender: str = Field(description="The mortgage lender/servicer's name.")
+    loan_number: str = Field(
+        default="", description="The loan number; null when absent."
+    )
     #: ISO date string or null.
-    statement_date: Optional[str] = None
-    due_day: Optional[int] = None
-    total_payment: Optional[Decimal] = None
-    principal: Optional[Decimal] = None
-    interest: Optional[Decimal] = None
-    escrow: Optional[Decimal] = None
-    remaining_balance: Optional[Decimal] = None
-    interest_rate_percent: Optional[Decimal] = None
+    statement_date: Optional[str] = Field(
+        default=None,
+        description="The statement date as ISO (YYYY-MM-DD); null when absent.",
+    )
+    due_day: Optional[int] = Field(
+        default=None, description="The monthly due day (1-31); null when absent."
+    )
+    total_payment: Optional[Decimal] = Field(
+        default=None, description="The total monthly payment, or null."
+    )
+    principal: Optional[Decimal] = Field(
+        default=None, description="The principal portion, or null."
+    )
+    interest: Optional[Decimal] = Field(
+        default=None, description="The interest portion, or null."
+    )
+    escrow: Optional[Decimal] = Field(
+        default=None, description="The escrow/taxes+insurance portion, or null."
+    )
+    remaining_balance: Optional[Decimal] = Field(
+        default=None, description="The remaining principal balance, or null."
+    )
+    interest_rate_percent: Optional[Decimal] = Field(
+        default=None,
+        description="The interest rate as a percent (e.g. 6.5 for 6.5%), or null.",
+    )
 
     @field_validator("loan_number", mode="before")
     @classmethod
@@ -524,7 +607,17 @@ class MortgageFields(BaseModel):
 
 
 class BankRow(BaseModel):
-    """One transaction line extracted from a bank statement.
+    """Canonical item: ONE transaction line of a bank statement (§12.7zw).
+
+    The LLM fills this shape — the field descriptions ARE the extraction
+    contract (they ride ``model_json_schema()`` into the prompt). A row is
+    an instance only when it carries its OWN economic event: a section
+    heading, a subtotal, a summary block or a line that merely DUPLICATES
+    an already-listed line's date + amount (a detail echo — e.g. a bare
+    "ACH" under a listed transfer) is NOT a transaction and is never
+    emitted. :func:`bank_warnings` flags the remaining suspicious echoes
+    deterministically, so a missed one surfaces in review instead of
+    importing silently.
 
     ``date`` / ``description`` / ``amount`` / ``account`` coerce a JSON
     null to the empty string: the LLM intermittently emits ``amount: null``
@@ -539,13 +632,40 @@ class BankRow(BaseModel):
     :attr:`BankStatementFields.account` applies.
     """
 
-    date: str = ""
-    description: str = ""
-    #: Signed decimal string; negative = debit.
-    amount: str = ""
-    running_balance: Optional[str] = None
+    date: str = Field(
+        default="",
+        description="The transaction date as ISO (YYYY-MM-DD).",
+    )
+    description: str = Field(
+        default="",
+        description="The transaction's description as printed on the statement.",
+    )
+    amount: str = Field(
+        default="",
+        description=(
+            "The signed amount as a decimal string; negative = debit (money "
+            "out), positive = credit (money in). On a credit-card statement "
+            "purchases/charges are NEGATIVE and payments/credits POSITIVE, "
+            "matching this convention even when the statement prints them "
+            "the other way."
+        ),
+    )
+    running_balance: Optional[str] = Field(
+        default=None,
+        description=(
+            "The row's running balance as a decimal string when the statement "
+            "prints one; null when it does not."
+        ),
+    )
     #: Row-level account label (combined statements); "" = statement account.
-    account: str = ""
+    account: str = Field(
+        default="",
+        description=(
+            "On a combined multi-account statement, the heading of the "
+            "section this row belongs to (e.g. \"EveryDay Checking - "
+            "7077096985\"); blank on single-account statements."
+        ),
+    )
     #: §12.7v: the user's per-row category choice (review UI). "" = let the
     #: imports suggestions (merchant rules / sign fallback) decide.
     category: str = ""
@@ -576,24 +696,76 @@ class BankRow(BaseModel):
 
 
 class BankStatementFields(BaseModel):
+    """Canonical item: ONE bank statement extraction (§12.7zw).
+
+    The LLM fills this shape — the field descriptions ARE the extraction
+    contract (they ride ``model_json_schema()`` into the prompt); the
+    per-kind prompt carries only the cross-cutting conventions. The rows
+    are the transaction instances: a summary block, a section heading or a
+    duplicate echo of an already-listed line is not a ``BankRow`` and is
+    never emitted (see :class:`BankRow`).
+    """
+
     model_config = ConfigDict(extra="ignore")
 
-    account: str = ""
-    rows: List[BankRow] = []
+    account: str = Field(
+        default="",
+        description=(
+            "The statement's account name. On a combined multi-account "
+            "statement use a short combined label (e.g. \"Navy Federal "
+            "Checking + Savings\"); on a single-account statement the "
+            "account name. Prefer the statement's OWN account-identity line "
+            "(an \"Account number: …\" line carrying the account or card "
+            "number) over the cardholder/account-holder name; keep the "
+            "digits in the label."
+        ),
+    )
+    rows: List[BankRow] = Field(
+        default_factory=list,
+        description=(
+            "The statement's TRANSACTION lines — one :class:`BankRow` per "
+            "economic event. Skip balance-summary rows (Beginning Balance, "
+            "Ending Balance, Totals, Statement Period — they feed "
+            "``ending_balance`` instead) and any line that merely duplicates "
+            "an already-listed line's date + amount (a detail echo, e.g. a "
+            "bare \"ACH\" under a listed transfer). When in doubt, keep the "
+            "row — the review grid shows it."
+        ),
+    )
     #: §12.7ze: the statement's ENDING balance from its summary block (BOA
     #: prints "Ending balance on January 6, 2026 $2,532.23" — the only
     #: balance signal on statements whose rows carry no running-balance
     #: column). Decimal string or null when the statement shows none.
-    ending_balance: Optional[str] = None
+    ending_balance: Optional[str] = Field(
+        default=None,
+        description=(
+            "The summary block's ENDING balance as a decimal string (e.g. "
+            "\"Ending balance on January 6, 2026 $2,532.23\" → \"2532.23\"); "
+            "null when the statement shows none."
+        ),
+    )
     #: The statement's as-of date for the ending balance (ISO, e.g. the
     #: "January 6, 2026" it prints); null when absent — the commit then
     #: falls back to the last row date.
-    ending_balance_date: Optional[str] = None
+    ending_balance_date: Optional[str] = Field(
+        default=None,
+        description=(
+            "The ISO date the ending balance belongs to (e.g. \"2026-01-06\"); "
+            "null when absent."
+        ),
+    )
     #: §12.7zf: the statement's own product/type hint ("Adv Plus Banking",
     #: "EveryDay Checking", "Membership Savings") — the create-account
     #: form's kind suggestion for labels the deterministic parser cannot
     #: classify (digits-only BOA labels carry no kind keyword).
-    account_type: Optional[str] = None
+    account_type: Optional[str] = Field(
+        default=None,
+        description=(
+            "The statement's own product/type words (e.g. \"Adv Plus "
+            "Banking\", \"EveryDay Checking\", \"Membership Savings\"); null "
+            "when absent."
+        ),
+    )
 
     @field_validator("account", "ending_balance", "ending_balance_date", "account_type", mode="before")
     @classmethod
@@ -617,80 +789,53 @@ _KIND_FIELDS_MODELS: Dict[str, type] = {
 
 
 def w2_prompt() -> str:
-    """Extraction prompt for a Form W-2."""
+    """Extraction prompt for a Form W-2 (§12.7zw: conventions only — the
+    field semantics ride the schema's ``Field(description=...)``)."""
     return (
-        "Extract the W-2 fields as JSON. Return the employer name, EIN, "
-        "tax year, the state code, and the money boxes: box1_wages, "
-        "box2_federal_withheld, box3_ss_wages, box4_ss_tax, "
-        "box5_medicare_wages, box6_medicare_tax, box16_state_wages and "
-        "box17_state_tax. Boxes may be null when absent. Send money as "
-        "decimal strings without currency symbols."
+        "Extract the W-2 from the document as JSON matching the schema. "
+        "Send every money value as a decimal string without currency "
+        "symbols; use null when a box is absent."
     )
 
 
 def tax1099_prompt() -> str:
-    """Extraction prompt for a Form 1099-INT / 1099-DIV."""
+    """Extraction prompt for a Form 1099-INT / 1099-DIV (§12.7zw: the
+    field semantics ride the schema's ``Field(description=...)``)."""
     return (
-        "Extract the 1099 fields as JSON. Return the form (exactly "
-        "\"1099-INT\" or \"1099-DIV\"), the payer name, the payer TIN, and "
-        "the tax year. Money boxes, null when absent: interest_income (1099-INT "
-        "box 1), federal_withheld (1099-INT box 4 / 1099-DIV box 7), "
-        "ordinary_dividends (1099-DIV box 1a) and qualified_dividends "
-        "(1099-DIV box 2a). Send money as decimal strings without currency "
-        "symbols."
+        "Extract the 1099 from the document as JSON matching the schema. "
+        "Send every money value as a decimal string without currency "
+        "symbols; use null when a box is absent."
     )
 
 
 def mortgage_prompt() -> str:
-    """Extraction prompt for a mortgage statement."""
+    """Extraction prompt for a mortgage statement (§12.7zw: the field
+    semantics ride the schema's ``Field(description=...)``)."""
     return (
-        "Extract the mortgage statement fields as JSON: lender, loan_number, "
-        "statement_date (ISO date or null), due_day (1..31), total_payment, "
-        "the principal / interest / escrow split, remaining_balance and "
-        "interest_rate_percent (e.g. 6.5 for 6.5%). Send money as decimal "
-        "strings without currency symbols; use null when a field is absent."
+        "Extract the mortgage statement summary from the document as JSON "
+        "matching the schema. Send every money value as a decimal string "
+        "without currency symbols; use null when a field is absent. "
+        "statement_date is ISO (YYYY-MM-DD); interest_rate_percent is a "
+        "percent (e.g. 6.5 for 6.5%); due_day is 1-31."
     )
 
 
 def bank_prompt() -> str:
-    """Extraction prompt for a bank statement."""
+    """Extraction prompt for a bank statement (§12.7zw: the per-quirk
+    suppressions moved into the schema's field descriptions — a row is an
+    instance only when it carries its own economic event, so a summary
+    block, a heading or a duplicate echo is never emitted. The prompt keeps
+    the cross-cutting conventions only)."""
     return (
-        "Extract the bank statement as JSON: the account name, a rows "
-        "array with date (ISO), description, amount (signed decimal string; "
-        "negative = debit), running_balance (or null) and account (or null) "
-        "for every transaction line, plus three optional statement-level "
-        "fields: ending_balance (the summary block's ENDING balance as a "
-        "decimal string — e.g. BOA's \"Ending balance on January 6, 2026 "
-        "$2,532.23\" → \"2532.23\"; null when the statement shows none), "
-        "ending_balance_date (the ISO date that ending balance belongs to, "
-        "e.g. \"2026-01-06\"; null when absent) and account_type (the "
-        "statement's own product/type words — e.g. \"Adv Plus Banking\", "
-        "\"EveryDay Checking\", \"Membership Savings\"; null when absent). "
-        "Only include real transaction lines in rows: skip balance-summary "
-        "rows (Beginning Balance, Ending Balance, Totals, Statement Period) "
-        "from rows — they feed ending_balance instead. Skip a transfer's "
-        "detail sub-lines too: a bare 'ACH' (or similar) line that merely "
-        "echoes an already-listed transfer's date + amount is NOT a separate "
-        "transaction — the transfer line above it is the transaction. "
-        "For the top-level "
-        "account prefer the statement's OWN account-identity line — an "
-        "'Account number: …' / 'Account# …' line that carries the account or "
-        "card number (e.g. \"Account number: 3340 2895 5110\") — over the "
-        "cardholder or account-holder name; keep the digits in the label. "
-        "When the statement covers more than one "
-        "account (a combined statement with a section heading per account, "
-        "e.g. \"EveryDay Checking - 7077096985\" and \"Membership Savings - "
-        "3097190072\"), set each row's account to the heading of the section "
-        "the row belongs to and the top-level account to a short combined "
-        "label (e.g. \"Navy Federal Checking + Savings\"); for a "
-        "single-account statement leave the row account null and put the "
-        "account name in the top-level account. On a credit-card statement, "
-        "purchases/charges are NEGATIVE amounts (money out) and "
-        "payments/credits are POSITIVE, matching this negative = debit "
-        "convention even when the statement itself prints purchases "
-        "unsigned/positive and payments negative (its \"Purchases and "
-        "Adjustments\" / \"Payments and Other Credits\" totals show the raw "
-        "statement sign convention)."
+        "Extract the bank statement from the document as JSON matching the "
+        "schema. Send every money value as a decimal string without "
+        "currency symbols; use null when a field is absent. On a "
+        "credit-card statement, purchases/charges are NEGATIVE amounts "
+        "(money out) and payments/credits are POSITIVE, matching the "
+        "schema's negative = debit convention even when the statement "
+        "itself prints purchases unsigned/positive and payments negative "
+        "(its \"Purchases and Adjustments\" / \"Payments and Other "
+        "Credits\" totals show the raw statement sign convention)."
     )
 
 
@@ -827,6 +972,41 @@ def bank_warnings(fields: BankStatementFields) -> List[str]:
             warnings.append(
                 f"Row '{label}': amount '{row.amount}' could not be parsed."
             )
+    warnings.extend(_duplicate_echo_warnings(fields))
+    return warnings
+
+
+def _duplicate_echo_warnings(fields: BankStatementFields) -> List[str]:
+    """§12.7zw: flag a row that merely DUPLICATES an earlier row's economic
+    event (the deterministic guard for a missed extraction echo).
+
+    A statement that prints a detail sub-line under its parent transaction
+    (the bare-"ACH" ghost shape — a line whose date + amount + description
+    echo an already-listed line) is not a separate transaction. The schema's
+    row description tells the LLM not to emit it; this guard catches the
+    one that slips through so the review grid surfaces it instead of the
+    commit importing it silently. Same date + same amount + same
+    description = a suspicious echo; the FIRST occurrence is the transaction
+    and later repeats warn.
+    """
+    warnings: List[str] = []
+    seen: set[Tuple[str, str, str]] = set()
+    for row in fields.rows[:MAX_BANK_ROWS]:
+        label = row.description.strip() or row.date.strip() or "row"
+        amount = process_csv_service._parse_amount(row.amount)
+        amount_key = (
+            format(amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f")
+            if amount is not None
+            else row.amount.strip()
+        )
+        key = (row.date.strip(), amount_key, row.description.strip())
+        if key in seen:
+            warnings.append(
+                f"Row '{label}' duplicates an earlier row (same date, amount "
+                "and description) — it may be a detail echo, not a separate "
+                "transaction; verify before committing."
+            )
+        seen.add(key)
     return warnings
 
 
@@ -952,6 +1132,11 @@ def _fields_payload(
         empty_status = {
             "duplicate": False,
             "errors": [],
+            # §12.7zw-next: the bridge's DERIVED category + its source
+            # (the preview grid shows the suggestion — e.g. "Rent" with an
+            # amber "Suggested" marker — instead of an empty placeholder).
+            "category": None,
+            "category_source": None,
             # §12.7zs: the derive stage's per-row tags (the preview grid
             # shows the derived bucket + transfer leg before commit).
             "bucket": None,
@@ -980,6 +1165,12 @@ def _fields_payload(
                     statuses[index] = {
                         "duplicate": bool(bridged.duplicate),
                         "errors": list(bridged.errors),
+                        # §12.7zw-next: the derived category + its source
+                        # ride the status so the preview shows the
+                        # suggestion (a placeholder "— suggested —" hid the
+                        # derived value the grid was already computing).
+                        "category": bridged.category,
+                        "category_source": bridged.category_source,
                         "bucket": bridged.bucket,
                         "leg": bridged.leg,
                         "leg_partner_line": bridged.leg_partner_line,

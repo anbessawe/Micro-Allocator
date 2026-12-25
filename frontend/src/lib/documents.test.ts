@@ -236,6 +236,10 @@ describe("bankRows", () => {
         account: "checking",
         duplicate: false,
         errors: [],
+        // §12.7zw-next: no rows_status → the derived category defaults to
+        // null (the grid falls back to the row's own override/placeholder).
+        category: null,
+        categorySource: null,
         // §12.7zs: no rows_status → the derive tags default to null.
         bucket: null,
         leg: null,
@@ -249,6 +253,8 @@ describe("bankRows", () => {
         account: "checking",
         duplicate: false,
         errors: [],
+        category: null,
+        categorySource: null,
         bucket: null,
         leg: null,
         legPartnerLine: null,
@@ -347,6 +353,8 @@ describe("bankRows", () => {
         account: "—",
         duplicate: false,
         errors: [],
+        category: null,
+        categorySource: null,
         bucket: null,
         leg: null,
         legPartnerLine: null,

@@ -39,7 +39,6 @@ import {
   type Table as TanStackTable,
   type Row,
 } from "@tanstack/react-table";
-import { Pencil } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -58,16 +57,44 @@ import { cn } from "@/lib/utils";
 /* -------------------------------------------------------------------------- */
 
 /**
- * §12.7zr: the numeric sort — parses the accessor's value with ``Number``;
- * an unparseable value sorts LAST (NaN last, ascending order otherwise).
- * The built-in registry has no number strategy, so this is constructed
- * through the same ``constructSortFn`` contract the built-ins use.
+ * §12.7zw-next: the shared money-string parser — plain decimals, formatted
+ * money (``$1,234.56``), the parenthesized accounting negative
+ * (``(6087.02)``) and the trailing-minus form (``-4.50-``); null when the
+ * value is not a finite number. Both the numeric-column detector
+ * (:func:`numericSample`) and the numeric sortFn's resolver read through
+ * this, so a column the detector calls numeric ALWAYS sorts numerically.
+ */
+function parseNumericValue(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (text === "") return null;
+  const bare = text
+    .replace(/^\((.*)\)$/, "-$1")
+    .replace(/[$, ]/g, "")
+    .replace(/-$/, "");
+  if (bare === "") return null;
+  const parsed = Number(bare);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * §12.7zr: the numeric sort — parses the accessor's value through
+ * :func:`parseNumericValue`; an unparseable value sorts LAST (NaN last,
+ * ascending order otherwise). The built-in registry has no number
+ * strategy, so this is constructed through the same ``constructSortFn``
+ * contract the built-ins use.
+ *
+ * §12.7zw-next: the resolver once used a bare ``Number(value)``, which
+ * resolved every ``"$88.00"`` money-string to NaN — the comparator then
+ * returned 0 for every pair and the rows kept the text order (the user's
+ * 2026-12-25 report: the Payments-by-Category table "is not sorting").
  */
 const sortFn_number = constructSortFn({
-  resolveDataValue: (value: unknown): number => {
-    const parsed = typeof value === "number" ? value : Number(value);
-    return Number.isFinite(parsed) ? parsed : Number.NaN;
-  },
+  resolveDataValue: (value: unknown): number =>
+    parseNumericValue(value) ?? Number.NaN,
   sort: (left: number, right: number): number => {
     if (Number.isNaN(left) && Number.isNaN(right)) return 0;
     if (Number.isNaN(left)) return 1;
@@ -112,11 +139,12 @@ export interface DataTableColumn<T extends RowData> {
   /** Render override — formatters (money/date/percent) and action cells. */
   cell?: (row: T) => React.ReactNode;
   /**
-   * In-place editor. A `select` cell renders a dropdown of `options` on
-   * click; committing calls the column's `onCommit` (or the grid's
+   * In-place editor. A `select` cell renders a dropdown of `options` when
+   * open; committing calls the column's `onCommit` (or the grid's
    * `onCellEdit`). Money cells stay read-only displays. The editor opens
-   * from the cell's pencil affordance (not a bare row click — §12.7zr:
-   * the row click must stay free for selection/row handlers).
+   * from a DOUBLE-CLICK on the cell (§12.7zw-next: the per-cell pencil
+   * retired — the row-end Edit button is the prominent affordance; a single
+   * click stays free for selection/row handlers).
    */
   edit?: {
     kind: "select" | "text";
@@ -131,6 +159,11 @@ export interface DataTableColumn<T extends RowData> {
    * the default is the text sort. Numeric columns also start ASCENDING on
    * the first click (the TanStack auto-sample starts non-string columns
    * descending, which reads backwards for Line/Amount).
+   *
+   * §12.7zw-next: an UNDECLARED column is auto-detected — when every data
+   * value parses as a number (the money-as-decimal-string grids), it sorts
+   * numerically without the declaration. The explicit ``sortType`` always
+   * wins.
    */
   sortType?: "number" | "text";
   /** Widen this column's cell (a rough flex weight; the grid is table-auto). */
@@ -158,6 +191,13 @@ export interface DataTableProps<T extends RowData> {
    *  ``editable``). Called on every selection change (select-all, per-row
    *  toggles, the bulk-apply reset). */
   onSelectionChange?: (rows: T[]) => void;
+  /**
+   * §12.7zw-next: the row-end "Edit" button — the prominent affordance
+   * beside the per-cell double-click. When set, every rendered row gets a
+   * trailing red Edit button whose click calls this with the row (the
+   * preview grids use it to open the row's full-context edit dialog).
+   */
+  onRowEdit?: (row: T) => void;
   className?: string;
 }
 
@@ -168,6 +208,23 @@ export interface DataTableProps<T extends RowData> {
 const PAGE_SIZES = [10, 25, 50] as const;
 
 /**
+ * §12.7zw-next: the numeric-column detector — a column whose accessor
+ * values are ALL numeric (plain decimals, ``$1,234.56``, ``(6087.02)``,
+ * ``-4.50``) sorts numerically even when the caller never declared
+ * ``sortType: "number"``. Every money/date-count column across the report
+ * tabs stores money as decimal STRINGS (the strict-decimal convention),
+ * so the text sort ordered them lexicographically (``"$88.00"`` >
+ * ``"$6,087.02"`` — the user's 2026-12-25 report: the Payments-by-Category
+ * table "is not sorting"). The detector reads the accessor's values over
+ * the CURRENT data rows, so an empty grid stays text-sorted (no signal).
+ * An explicit ``sortType`` always wins.
+ */
+function numericSample(values: unknown[]): boolean {
+  if (values.length === 0) return false;
+  return values.every((value) => parseNumericValue(value) !== null);
+}
+
+/**
  * Build the internal v9 column defs from our contract. Accessor columns get
  * `helper.accessor` (so the filter/sort machinery reads their values); cells
  * with a `cell` renderer or no accessor become display columns. The helper's
@@ -175,12 +232,22 @@ const PAGE_SIZES = [10, 25, 50] as const;
  */
 function internalColumns<T extends RowData>(
   columns: DataTableColumn<T>[],
+  data: T[],
 ): ColumnDef<DataTableFeatures, InternalRow, any>[] {
   const helper = createColumnHelper<DataTableFeatures, InternalRow>();
   return helper.columns(
     columns.map((column) => {
       const accessor = column.accessor;
       const cell = column.cell;
+      // §12.7zw-next: an UNDECLARED column sorts numerically when every
+      // data value parses as a number (the money-string grids). The
+      // explicit ``sortType`` always wins.
+      const numeric =
+        column.sortType !== undefined
+          ? column.sortType === "number"
+          : accessor !== undefined &&
+            numericSample(data.map((row) => accessor(row)));
+      const sortType = numeric ? "number" : "text";
       if (accessor !== undefined) {
         return helper.accessor(
           (row: InternalRow) => accessor(row as T),
@@ -192,8 +259,8 @@ function internalColumns<T extends RowData>(
             // click (the TanStack auto-sample starts non-string columns
             // descending, which reads backwards for Line/Amount); text
             // keeps the old behaviour.
-            sortFn: column.sortType === "number" ? "number" : "text",
-            ...(column.sortType === "number" ? { sortDescFirst: false } : {}),
+            sortFn: sortType === "number" ? "number" : "text",
+            ...(sortType === "number" ? { sortDescFirst: false } : {}),
             ...(column.sortDesc === true ? { sortDescFirst: true } : {}),
             ...(cell !== undefined
               ? {
@@ -368,6 +435,7 @@ export function DataTable<T extends RowData>({
   onCellEdit,
   onRowClicked,
   onSelectionChange,
+  onRowEdit,
   className,
 }: DataTableProps<T>) {
   const [pageIndex, setPageIndex] = useState(0);
@@ -377,7 +445,7 @@ export function DataTable<T extends RowData>({
   const [sorting, setSorting] = useState<{ id: string; desc: boolean }[]>([]);
   const [editingCell, setEditingCell] = useState<string | null>(null);
 
-  const internal = useMemo(() => internalColumns(columns), [columns]);
+  const internal = useMemo(() => internalColumns(columns, data), [columns, data]);
 
   const table = useTable({
     features: dataTableFeatures,
@@ -564,13 +632,18 @@ export function DataTable<T extends RowData>({
                       table={table}
                     />
                   ))}
+                  {onRowEdit !== undefined && <th scope="col" className="w-px" />}
                 </tr>
               </thead>
               <tbody>
                 {rows.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={columns.length + (editable ? 1 : 0)}
+                      colSpan={
+                        columns.length +
+                        (editable ? 1 : 0) +
+                        (onRowEdit !== undefined ? 1 : 0)
+                      }
                       className="px-2 py-6 text-center text-sm text-muted-foreground"
                     >
                       {emptyMessage}
@@ -627,7 +700,24 @@ export function DataTable<T extends RowData>({
                                 "px-2 py-1 align-middle",
                                 column.width === "sm" && "max-w-28",
                                 column.width === "lg" && "min-w-48",
+                                editable &&
+                                  column.edit !== undefined &&
+                                  "cursor-pointer",
                               )}
+                              {...(editable &&
+                              column.edit !== undefined
+                                ? {
+                                    // §12.7zw-next: the in-place editor opens
+                                    // from a DOUBLE-CLICK on the cell — the
+                                    // per-cell pencil retired (the user's
+                                    // 2026-12-25 call: too many pencils on each
+                                    // row; the row-end Edit button is the
+                                    // prominent affordance). A single click
+                                    // stays free for selection / row handlers.
+                                    onDoubleClick: () =>
+                                      setEditingCell(cellKey),
+                                  }
+                                : {})}
                             >
                               {isEditing && column.edit !== undefined ? (
                                 <CellEditor
@@ -653,32 +743,28 @@ export function DataTable<T extends RowData>({
                                       </span>
                                     )}
                                   </div>
-                                  {/* §12.7zr: the pencil affordance — the
-                                      in-place editor opens from HERE (a bare
-                                      cell click no longer edits, so the row
-                                      click stays free for selection and row
-                                      handlers; single-row editing only — the
-                                      multi-row path is the Edit Selected
-                                      dialog). */}
-                                  {editable &&
-                                    column.edit !== undefined &&
-                                    !isEditing && (
-                                      <Button
-                                        type="button"
-                                        variant="ghost"
-                                        size="sm"
-                                        className="h-6 shrink-0 px-1.5"
-                                        aria-label={`Edit ${column.header} for row ${row.id}`}
-                                        onClick={() => setEditingCell(cellKey)}
-                                      >
-                                        <Pencil className="size-3" />
-                                      </Button>
-                                    )}
                                 </div>
                               )}
                             </td>
                           );
                         })}
+                        {onRowEdit !== undefined && (
+                          <td className="px-2 py-1 text-right">
+                            {/* §12.7zw-next: the row-end Edit button — the
+                                prominent affordance the user asked for
+                                ("a big red button that says edit at the end
+                                of the row"), beside the per-cell
+                                double-click. */}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              onClick={() => onRowEdit(original)}
+                            >
+                              Edit
+                            </Button>
+                          </td>
+                        )}
                       </tr>
                     );
                   })

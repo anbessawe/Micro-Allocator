@@ -30,15 +30,28 @@ DEFAULT_MODEL = "Qwen4-35B-A3B-Uncensored-oQ4e-mtp"
 
 
 class GateVerdict(BaseModel):
-    """Represents a risk gate decision."""
+    """Canonical item: one AI gate verdict (§12.7zw — the field descriptions
+    ARE the verdict contract, riding ``model_json_schema()`` into the
+    prompt)."""
 
-    decision: Literal["APPROVE", "VETO"]
-    reason: str
+    decision: Literal["APPROVE", "VETO"] = Field(
+        description="The verdict: \"APPROVE\" or \"VETO\"."
+    )
+    reason: str = Field(
+        description="A brief explanation of the reasoning behind the verdict."
+    )
     #: Slice B (§12.7n): the invest gate's suggested deposit amount (a
     #: decimal string). Only ``ask_invest_gate`` fills it; the plain risk
     #: gate leaves it ``None``. A string (never a JSON float) keeps the
     #: project's strict-decimal convention.
-    suggested_amount: Optional[str] = None
+    suggested_amount: Optional[str] = Field(
+        default=None,
+        description=(
+            "The invest gate's preferred deposit amount as a decimal string "
+            "(e.g. \"500.00\"); omit to adopt the deterministic surplus "
+            "unchanged. The plain risk gate leaves it null."
+        ),
+    )
 
 
 def _extract_content(response: Any) -> str:
@@ -227,28 +240,55 @@ def ask_invest_gate(
 
 
 class CategorySuggestion(BaseModel):
-    """One AI-proposed category + merchant-rule pairing (§12.7y-next).
+    """Canonical item: one AI-proposed category + merchant-rule pairing (§12.7y-next, §12.7zw).
 
-    The LLM's proposal for a family of unruled merchant descriptions: the
-    rule ``pattern`` (a case-insensitive substring the descriptions share),
-    the ``category`` it should land in (an existing category name, or a NEW
-    name when ``create_category`` is true), the row sign it expects
-    (``is_income``), and the ``reason`` it would give the user. The service
-    validates the pattern against the descriptions and the category against
-    the seeded/created set before offering it; a bad proposal is dropped,
+    The LLM's proposal for a family of unruled merchant descriptions — the
+    field descriptions ARE the proposal contract (they ride
+    ``model_json_schema()`` into the prompt). The service validates the
+    pattern against the descriptions and the category against the
+    seeded/created set before offering it; a bad proposal is dropped,
     never surfaced.
     """
 
-    pattern: str = Field(min_length=1, max_length=120)
-    category: str = Field(min_length=1, max_length=80)
+    pattern: str = Field(
+        min_length=1,
+        max_length=120,
+        description=(
+            "A short case-insensitive substring shared by the family's "
+            "descriptions (the merchant token — e.g. \"publix\", "
+            "\"comcast\"); stored as a merchant rule and matched as a "
+            "substring. Never invent a token the descriptions lack."
+        ),
+    )
+    category: str = Field(
+        min_length=1,
+        max_length=80,
+        description=(
+            "The category these rows belong in. Prefer an EXISTING category "
+            "from the provided list; a new one only when nothing fits (then "
+            "set create_category true)."
+        ),
+    )
     #: True when the category does not exist yet and should be created.
-    create_category: bool = False
-    is_income: bool = False
-    reason: str = ""
+    create_category: bool = Field(
+        default=False,
+        description="True when the category does not exist yet and should be created.",
+    )
+    is_income: bool = Field(
+        default=False,
+        description=(
+            "True when the family's rows are deposits (money in), false "
+            "when they are payments/spend (money out)."
+        ),
+    )
+    reason: str = Field(
+        default="",
+        description="One short sentence explaining the pairing.",
+    )
 
 
 class CategorySuggestionResult(BaseModel):
-    """The fail-safe outcome of one category-gate call (§12.7y-next).
+    """The fail-safe outcome of one category-gate call (§12.7y-next, §12.7zw).
 
     Exactly one of ``suggestions`` / ``error`` is populated: either the
     validated proposals (possibly empty when the LLM returned a valid JSON
@@ -256,8 +296,17 @@ class CategorySuggestionResult(BaseModel):
     NEVER invents a suggestion — the caller degrades to the manual path.
     """
 
-    suggestions: list[CategorySuggestion] = Field(default_factory=list)
-    error: Optional[str] = None
+    suggestions: list[CategorySuggestion] = Field(
+        default_factory=list,
+        description=(
+            "The proposed pairings — one per family of unruled descriptions "
+            "(possibly empty when the LLM found nothing worth proposing)."
+        ),
+    )
+    error: Optional[str] = Field(
+        default=None,
+        description="The fail-safe error string when the gate call failed; null otherwise.",
+    )
 
     @property
     def ok(self) -> bool:
