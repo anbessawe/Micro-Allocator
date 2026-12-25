@@ -37,6 +37,11 @@ const LoginPage = lazy(() =>
     default: module.LoginPage,
   })),
 );
+const LoansPage = lazy(() =>
+  import("@/pages/LoansPage").then((module) => ({
+    default: module.LoansPage,
+  })),
+);
 const OverallPage = lazy(() =>
   import("@/pages/OverallPage").then((module) => ({
     default: module.OverallPage,
@@ -187,6 +192,7 @@ export default function App() {
             <Route path="incomes/:tab" element={<IncomesPage />} />
             <Route path="banking/:tab" element={<BankingPage />} />
             <Route path="imports/:tab" element={<ImportsPage />} />
+            <Route path="loans/:tab" element={<LoansPage />} />
             <Route path="payments/:tab" element={<PaymentsPage />} />
             <Route path="tax/:tab" element={<TaxPage />} />
             <Route path="*" element={<Navigate to="/overall/report" replace />} />

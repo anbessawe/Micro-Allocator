@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from sqlalchemy.orm import Session
 
-from api.models import FinancialCategory, KVState, MerchantRule
+from api.models import Account, FinancialCategory, KVState, MerchantRule, Transaction
 from api.services.imports import category_alias_key
 
 #: KVState key holding the bank-category alias map (shared with the
@@ -114,6 +114,90 @@ WITHDRAWALS_CATEGORY = (
     "Withdrawals",
     "ATM and debit-card cash withdrawals",
 )
+
+#: §12.7zo: the main-category bucket assignment — the three buckets the
+#: import pipeline tags transactions with (deposit / payment / loan),
+#: keyed by category NAME. The buckets sit beside the sign classes
+#: (``is_income``/``is_transfer``/``sign_agnostic`` keep the sign
+#: validation); this table groups the vocabulary by relatedness so no
+#: category appears in two buckets:
+#:
+#: - ``deposit`` — money coming in: the income categories plus the seeded
+#:   ``Refund`` sink (a refund is money back INTO the card, income-side).
+#: - ``loan`` — debt servicing: the seeded mortgage category and the
+#:   debt-payments category (the two categories a loan account's rows
+#:   file under).
+#: - ``payment`` — everything else: the spend families, the catchalls,
+#:   the sign-agnostic ``Transfers`` category (money moved between the
+#:   user's own accounts is not a deposit) and the cash withdrawals.
+#:
+#: Idempotent: ``seed_defaults`` writes the value onto every category it
+#: knows and leaves user-created categories at their derived default.
+CATEGORY_BUCKETS = {
+    # --- deposit (income side) -----------------------------------------
+    "Salary": "deposit",
+    "Retirement": "deposit",
+    "Bonus": "deposit",
+    "Freelance / Contract": "deposit",
+    "Rental Income": "deposit",
+    "Dividends & Interest": "deposit",
+    "Side Business": "deposit",
+    "Gifts & Inheritance": "deposit",
+    "Other Income": "deposit",
+    # The refund sink is income-side by design (§12.7c) — a deposit.
+    "Refund": "deposit",
+    # --- loan (debt servicing) ------------------------------------------
+    "Mortgage": "loan",
+    "Debt Payments": "loan",
+    # --- payment (everything else) --------------------------------------
+    "Housing": "payment",
+    "Child Support": "payment",
+    "Groceries": "payment",
+    "Clothing": "payment",
+    "Kids": "payment",
+    "Shopping": "payment",
+    "Subscriptions": "payment",
+    "Travel": "payment",
+    "Bank Fees": "payment",
+    "Food & Dining": "payment",
+    "Transportation": "payment",
+    "Insurance": "payment",
+    "Entertainment": "payment",
+    "Utilities": "payment",
+    "Personal Care": "payment",
+    "Healthcare": "payment",
+    "Taxes": "payment",
+    "Other Expenses": "payment",
+    "Merchandise": "payment",
+    "Gas/Automotive": "payment",
+    "Fee/Interest Charge": "payment",
+    "Other Services": "payment",
+    "Phone/Cable": "payment",
+    "Internet": "payment",
+    "Uncategorized": "payment",
+    "Withdrawals": "payment",
+    # Sign-agnostic internal movement — not a deposit.
+    "Transfers": "payment",
+}
+
+#: §12.7zo: the account-kind → transaction-bucket mapping the import
+#: pipeline tags rows with for NAMED accounts (a numbered BOA checking
+#: account spends money → its rows tag ``payment``). The generic export
+#: labels (``Debit``/``Credit Card``/…) carry their own bucket map
+#: (:data:`api.services.imports._LABEL_BUCKETS`) — a generic ``Debit``
+#: statement is money coming in and out of the user's bank account, so
+#: its rows tag ``deposit`` even though the label binds to a
+#: checking-kind account (the user's 2026-12-24 rule: debit/savings →
+#: Deposit, credit/checking → Payment, mortgage → Loan).
+KIND_BUCKETS = {
+    "checking": "payment",
+    "savings": "deposit",
+    "credit_card": "payment",
+    "mortgage": "loan",
+    "investment": "deposit",
+    "employer": "deposit",
+    "other": "payment",
+}
 
 #: §12.7zd: the seeded rule pattern that claims Zelle deposits (money
 #: arriving via Zelle — rent, gifts) as income. It must stay longer than
@@ -403,7 +487,10 @@ def seed_defaults(db: Session) -> None:
         if existing is None:
             db.add(
                 FinancialCategory(
-                    name=name, description=description, is_income=is_income
+                    name=name,
+                    description=description,
+                    is_income=is_income,
+                    bucket=CATEGORY_BUCKETS.get(name, "payment"),
                 )
             )
         else:
@@ -422,11 +509,13 @@ def seed_defaults(db: Session) -> None:
                 description=transfer_description,
                 is_income=False,
                 is_transfer=True,
+                bucket=CATEGORY_BUCKETS.get(transfer_name, "payment"),
             )
         )
     else:
         transfer.description = transfer_description
         transfer.is_transfer = True
+        transfer.bucket = CATEGORY_BUCKETS.get(transfer_name, "payment")
     # §12.7c: the Refund sink is sign-agnostic but income-side — a refund
     # is money coming back INTO the card, so it counts as income even when
     # the export signs it negative (unlike transfers it stays in the
@@ -440,12 +529,14 @@ def seed_defaults(db: Session) -> None:
                 description=refund_description,
                 is_income=True,
                 sign_agnostic=True,
+                bucket=CATEGORY_BUCKETS.get(refund_name, "deposit"),
             )
         )
     else:
         refund.description = refund_description
         refund.is_income = True
         refund.sign_agnostic = True
+        refund.bucket = CATEGORY_BUCKETS.get(refund_name, "deposit")
     # §12.7zd: the Withdrawals category is payment-side (cash ATM/debit
     # withdrawals file here instead of Transfers). Idempotent insert +
     # keep the description current, same as the other sign classes.
@@ -457,10 +548,20 @@ def seed_defaults(db: Session) -> None:
                 name=withdrawals_name,
                 description=withdrawals_description,
                 is_income=False,
+                bucket=CATEGORY_BUCKETS.get(withdrawals_name, "payment"),
             )
         )
     else:
         withdrawals.description = withdrawals_description
+        withdrawals.bucket = CATEGORY_BUCKETS.get(withdrawals_name, "payment")
+    # §12.7zo: every category the seed knows carries its bucket. A category
+    # the user created keeps whatever bucket it has (or the derived default
+    # ``create_category`` gives it); a seeded name always lands on the
+    # assignment table's bucket — idempotent, last-writer-wins.
+    for row in db.query(FinancialCategory).all():
+        bucket = CATEGORY_BUCKETS.get(row.name)
+        if bucket is not None:
+            row.bucket = bucket
     # Flush so the alias seed below can resolve the freshly inserted
     # transfer category by name (a fresh DB has none until this runs).
     db.flush()
@@ -486,6 +587,25 @@ def seed_defaults(db: Session) -> None:
         db.add(KVState(key=ALIASES_KEY, value=serialized))
     else:
         alias_row.value = serialized
+
+    # §12.7zo: backfill the legacy rows' bucket tag. The column was added
+    # AFTER the first prod import, so every pre-existing transaction still
+    # carries NULL. A row's bucket is deterministic from its bound
+    # account's kind (:data:`KIND_BUCKETS` — the same map the import-time
+    # tag uses); unbound rows fall back to their category's bucket. Manual
+    # entries stay null (nothing identified a bucket at insert). Idempotent:
+    # a tagged row is never rewritten, so a user's later re-tag survives.
+    accounts_by_id = {row.id: row for row in db.query(Account).all()}
+    for tx in db.query(Transaction).all():
+        if tx.bucket is not None:
+            continue
+        account = accounts_by_id.get(tx.account_id) if tx.account_id else None
+        if account is not None:
+            tx.bucket = KIND_BUCKETS.get(account.kind)
+            continue
+        category = categories_by_name.get(tx.category)
+        if category is not None:
+            tx.bucket = category.bucket or "payment"
 
     # D10: seed the transfer-family merchant rules (mobile pmt / paid to →
     # Transfers) + the §12.7zd withdrawal family (withdrwl / atm →

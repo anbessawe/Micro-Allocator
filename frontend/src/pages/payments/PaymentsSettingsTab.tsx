@@ -4,8 +4,6 @@ import { toast } from "sonner";
 
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { Field } from "@/components/forms/Field";
-import { MortgageSummaryCard } from "@/components/mortgage/MortgageSummaryCard";
-import { MortgagePlannerCard } from "@/components/mortgage/MortgagePlannerCard";
 import { RecurringSchedulesCard } from "@/components/recurring/RecurringSchedulesCard";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -67,10 +65,6 @@ export function PaymentsSettingsTab() {
     (category) => !category.is_income && !category.is_transfer,
   );
   const categoryNames = paymentCategories.map((category) => category.name);
-  // Bumping this remounts the mortgage summary + planner cards, refreshing
-  // them after the monthly schedule is seeded from the summary card (the
-  // upload cards that used to bump it live in the Imports hub now).
-  const [documentsNonce, setDocumentsNonce] = useState(0);
 
   const [form, setForm] = useState({
     date: todayIsoDate(),
@@ -273,13 +267,6 @@ export function PaymentsSettingsTab() {
           </form>
         </CardContent>
       </Card>
-
-      <MortgageSummaryCard
-        key={documentsNonce}
-        onScheduleSeeded={() => setDocumentsNonce((value) => value + 1)}
-      />
-
-      <MortgagePlannerCard key={`planner-${documentsNonce}`} />
 
       <RecurringSchedulesCard
         kind="payment"

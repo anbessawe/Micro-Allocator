@@ -146,6 +146,14 @@ class FinancialCategory(Base):
     #: Mutually exclusive with ``is_transfer``.
     sign_agnostic: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     parent_category: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    #: §12.7zo: the category's main bucket — ``deposit`` (money coming in),
+    #: ``payment`` (money going out) or ``loan`` (mortgage / debt servicing).
+    #: Sits BESIDE the sign classes (``is_income``/``is_transfer``/
+    #: ``sign_agnostic`` keep the sign validation; the bucket groups the
+    #: vocabulary by relatedness so imports and reports can file rows by
+    #: account world). Seeded per :data:`api.seed.CATEGORY_BUCKETS`; a
+    #: missing value (legacy rows) reads as ``"payment"``.
+    bucket: Mapped[str] = mapped_column(String(16), nullable=False, default="payment")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
@@ -156,6 +164,7 @@ class Transaction(Base):
     __table_args__ = (
         Index("idx_transactions_date", "date"),
         Index("idx_transactions_category", "category"),
+        Index("idx_transactions_bucket", "bucket"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -195,6 +204,18 @@ class Transaction(Base):
     transfer_pair_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("transfers.id"), nullable=True, index=True
     )
+    #: §12.7zo: the main bucket this transaction was tagged with at import
+    #: time (``deposit``/``payment``/``loan``), derived from the bound
+    #: account's kind (debit/savings/employer/investment → deposit,
+    #: checking/credit → payment, mortgage → loan) and falling back to the
+    #: category's bucket when unbound. NULL for manual entries and legacy
+    #: rows. A context tag for reconciliation/binding — the sign validation
+    #: stays on the category axis (a Deposit-bucket row can still carry a
+    #: negative amount: a payment). Indexed via ``idx_transactions_bucket``
+    #: in ``__table_args__`` (the repo's explicit-index convention —
+    #: ``index=True`` would autogenerate a differently-named index and
+    #: fail the migration parity test).
+    bucket: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     #: S2 leg direction within a transfer pair: ``"inflow"`` (money into
     #: the leg's account), ``"outflow"`` or ``"transfer"`` (single-leg /
     #: unpaired transfer rows). NULL for non-transfer transactions.

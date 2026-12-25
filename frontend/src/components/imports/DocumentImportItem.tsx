@@ -61,6 +61,7 @@ import type {
   Category,
   DocumentCommitResult,
   DocumentKind,
+  IncomeSource,
   MortgageSuggestion,
 } from "@/types";
 
@@ -291,12 +292,23 @@ function bankRowStatus(row: BankRow): "ready" | "duplicate" | "error" {
  * keyed ``date|description``, so multiple rows get their categories DURING
  * the import review — the user's 2026-12-24 ask). The row-key contract is
  * the same one ``commitFieldsFor`` reads at commit.
+ *
+ * §12.7zo: the Income source column — the user picks the deposit's source
+ * (employer, client, person) while reviewing; the choice bulk-applies to
+ * the selected rows and rides the commit's fields.rows through the imports
+ * bridge (``source_id`` validated against the sources table).
  */
 function makeBankPreviewColumns(options: {
   overrides: Record<string, string>;
+  sourceOverrides: Record<string, number | null>;
   categories: string[];
+  sources: { id: number; name: string }[];
   onOverride: (rowKey: string, category: string) => void;
+  onSourceOverride: (rowKey: string, sourceId: number | null) => void;
 }): DataTableColumn<BankRow>[] {
+  const sourceNames = [...options.sources]
+    .sort((left, right) => left.name.localeCompare(right.name))
+    .map((source) => ({ value: String(source.id), label: source.name }));
   return [
     {
       id: "date",
@@ -345,6 +357,31 @@ function makeBankPreviewColumns(options: {
       },
     },
     {
+      id: "source",
+      header: "Source",
+      accessor: (row) => {
+        const id = options.sourceOverrides[bankRowKey(row)] ?? null;
+        if (id === null) return "";
+        return sourceNames.find((option) => option.value === String(id))
+          ?.label ?? "";
+      },
+      filterable: false,
+      width: "sm",
+      edit: {
+        kind: "select",
+        options: [
+          { value: "", label: "— unassigned —" },
+          ...sourceNames,
+        ],
+        onCommit: (row, value) => {
+          options.onSourceOverride(
+            bankRowKey(row),
+            value === "" ? null : Number(value),
+          );
+        },
+      },
+    },
+    {
       id: "status",
       header: "Status",
       filterable: false,
@@ -382,6 +419,8 @@ export interface DocumentImportItemProps {
   accounts?: Account[];
   /** §12.7v: the categories for the bank rows grid's Category override Select. */
   categories?: Category[];
+  /** §12.7zo: income sources for the bank rows grid's Source override Select. */
+  sources?: IncomeSource[];
   /** S1: bank-statement account binding update (label → account id or null). */
   onAccountSelectionChange?: (label: string, accountId: number | null) => void;
   /** The create-new flow: per-label draft open/close + edit (the commit
@@ -393,6 +432,9 @@ export interface DocumentImportItemProps {
   /** §12.7v: bank-statement per-row category override (row key → category;
    *  "" clears back to the suggested category). */
   onRowCategoryOverride?: (rowKey: string, category: string) => void;
+  /** §12.7zo: bank-statement per-row income-source override (row key →
+   *  source id; null clears back to unassigned). */
+  onRowSourceOverride?: (rowKey: string, sourceId: number | null) => void;
   /** §12.7zh-next: ask the AI for category + rule proposals for the bank
    *  statement's unruled rows (the rows grid's rows + per-row category
    *  choices). Absent = the card is not offered. */
@@ -449,9 +491,11 @@ export function DocumentImportItem({
   busy = false,
   accounts = [],
   categories = [],
+  sources = [],
   onAccountSelectionChange,
   onAccountDraftChange,
   onRowCategoryOverride,
+  onRowSourceOverride,
   onSuggest,
   onAcceptSuggestion,
   createBusy = false,
@@ -507,6 +551,8 @@ export function DocumentImportItem({
   /** §12.7v: the per-row category overrides — the rows grid's Category
    *  column keys them by ``date|description`` (stable across grid sorts). */
   const rowCategoryOverrides = item.rowCategoryOverrides ?? {};
+  /** §12.7zo: the per-row income-source overrides (same row-key contract). */
+  const rowSourceOverrides = item.rowSourceOverrides ?? {};
   /** The saved draft's display name (the precedence rule applied to the
    *  draft's own fields — no account row exists yet). */
   function draftDisplayName(draft: AccountDraft): string {
@@ -881,17 +927,31 @@ export function DocumentImportItem({
               data={bankRowsList}
               columns={makeBankPreviewColumns({
                 overrides: rowCategoryOverrides,
+                sourceOverrides: rowSourceOverrides,
                 categories: categoryNames,
+                sources,
                 onOverride: (rowKey, category) =>
                   onRowCategoryOverride?.(rowKey, category),
+                onSourceOverride: (rowKey, sourceId) =>
+                  onRowSourceOverride?.(rowKey, sourceId),
               })}
               height={420}
               emptyMessage="No transaction rows were found in this statement."
               editable
               onBulkApply={(rows, columnId, value) => {
-                if (columnId !== "category") return Promise.resolve();
-                for (const row of rows)
-                  onRowCategoryOverride?.(bankRowKey(row), value);
+                if (columnId === "category") {
+                  for (const row of rows)
+                    onRowCategoryOverride?.(bankRowKey(row), value);
+                  return Promise.resolve();
+                }
+                if (columnId === "source") {
+                  for (const row of rows)
+                    onRowSourceOverride?.(
+                      bankRowKey(row),
+                      value === "" ? null : Number(value),
+                    );
+                  return Promise.resolve();
+                }
                 return Promise.resolve();
               }}
               getRowId={(row) => bankRowKey(row)}

@@ -90,6 +90,27 @@ function preview(
 }
 
 describe("buildCommitRows", () => {
+  it("carries the review-selected source_id when a source override exists (§12.7zo)", () => {
+    const rows = [previewRow({ line: 9 })];
+    const committed = buildCommitRows(preview(rows), {}, { 9: 7 });
+    expect(committed).toEqual([
+      {
+        line: 9,
+        date: "2025-01-15",
+        description: "Coffee shop",
+        amount: "-4.50",
+        category: "Coffee",
+        source_id: 7,
+      },
+    ]);
+  });
+
+  it("omits source_id for rows without a source override (§12.7zo)", () => {
+    const rows = [previewRow({ line: 9 })];
+    const committed = buildCommitRows(preview(rows), {}, { 10: 7 });
+    expect(committed[0]).not.toHaveProperty("source_id");
+  });
+
   it("includes clean, non-duplicate rows with their preview category", () => {
     const rows = [
       previewRow({ line: 2 }),

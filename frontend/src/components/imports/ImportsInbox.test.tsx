@@ -17,6 +17,7 @@ import type {
   ImportCommitResult,
   ImportPreview,
   ImportPreviewRow,
+  IncomeSource,
 } from "@/types";
 
 // Radix Select calls ``scrollIntoView`` on the hovered item; jsdom does not
@@ -51,6 +52,18 @@ const CATEGORIES: Category[] = [
     is_income: true,
     parent_category: null,
     usage_count: 0,
+  },
+];
+
+/** §12.7zo: the income sources for the review grids' Source column. */
+const SOURCES: IncomeSource[] = [
+  {
+    id: 7,
+    name: "ACME ROBOTICS",
+    kind: "w2_employer",
+    notes: "",
+    created_at: "2026-01-01T00:00:00",
+    updated_at: "2026-01-01T00:00:00",
   },
 ];
 
@@ -181,10 +194,12 @@ function csvCommitResult(): ImportCommitResult {
   };
 }
 
-/** Route the mocked api.get (categories + accounts) + api.post responses. */
+/** Route the mocked api.get (categories + accounts + sources) + api.post
+ *  responses. */
 function stubApi(options: {
   categories?: Category[] | Error;
   accounts?: Account[] | Error;
+  sources?: IncomeSource[] | Error;
   /** Preview responses keyed by the posted filename. */
   previews?: Record<string, DocumentPreview | Error>;
   defaultPreview?: DocumentPreview;
@@ -200,6 +215,11 @@ function stubApi(options: {
       return options.accounts instanceof Error
         ? Promise.reject(options.accounts)
         : Promise.resolve({ accounts: options.accounts ?? [] });
+    }
+    if (path === "/api/incomes/sources") {
+      return options.sources instanceof Error
+        ? Promise.reject(options.sources)
+        : Promise.resolve({ sources: options.sources ?? [] });
     }
     return Promise.resolve([]);
   });
@@ -538,6 +558,143 @@ describe("ImportsInbox — bank statement commit payload", () => {
         category: "Food & Dining",
       },
       { date: "2026-01-16", description: "DILLARDS", amount: "-88.00" },
+    ]);
+  });
+
+  it("carries a per-row source override inside the commit rows (§12.7zo)", async () => {
+    const rows = [
+      {
+        date: "2026-01-15",
+        description: "ACME PAYROLL",
+        amount: "3200.00",
+      },
+      {
+        date: "2026-01-16",
+        description: "PUBLIX 1234",
+        amount: "-42.10",
+      },
+    ];
+    const bankPreview = documentPreview({
+      kind: "bank_statement",
+      filename: "boa-source.txt",
+      fields: {
+        account: "BOA Checking 3340 2895 5110",
+        rows,
+        rows_status: [
+          { duplicate: false, errors: [] },
+          { duplicate: false, errors: [] },
+        ],
+      },
+    });
+    stubApi({ defaultPreview: bankPreview, sources: SOURCES });
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("boa-source.txt", "statement text")]);
+    const commit = await screen.findByRole("button", { name: /^Commit$/i });
+    await waitFor(
+      () => {
+        expect(screen.getByText("ACME PAYROLL")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    // The rows grid's Source column is an in-cell dropdown — click the
+    // payroll row's Source cell to open its editor.
+    const dataRows = screen
+      .getAllByRole("row")
+      .filter((row) =>
+        within(row).queryAllByLabelText(/Select row/).length === 1,
+      );
+    const payrollRow = dataRows.find((row) =>
+      within(row).queryAllByRole("cell").some((cell) => cell.textContent?.includes("ACME PAYROLL")),
+    ) as HTMLElement;
+    const sourceCell = within(payrollRow).getAllByRole("cell")[6] as HTMLElement;
+    fireEvent.click(sourceCell);
+    fireEvent.click(screen.getByLabelText("Edit Source"));
+    fireEvent.click(screen.getByText("ACME ROBOTICS"));
+    fireEvent.click(commit);
+    await waitFor(() => {
+      const commits = vi
+        .mocked(api.post)
+        .mock.calls.filter(([path]) => path === "/api/documents/commit");
+      expect(commits).toHaveLength(1);
+    });
+    const commitBody = vi
+      .mocked(api.post)
+      .mock.calls.find(([path]) => path === "/api/documents/commit")?.[1] as {
+        fields?: { rows?: Record<string, unknown>[] };
+      };
+    expect(commitBody["fields"]?.["rows"]).toEqual([
+      {
+        date: "2026-01-15",
+        description: "ACME PAYROLL",
+        amount: "3200.00",
+        source_id: 7,
+      },
+      { date: "2026-01-16", description: "PUBLIX 1234", amount: "-42.10" },
+    ]);
+  });
+});
+
+describe("ImportsInbox — CSV source selection carries into the commit (§12.7zo)", () => {
+  it("posts the review-selected source_id on the commit rows", async () => {
+    stubApi({
+      sources: SOURCES,
+      csvPreview: csvPreview([
+        previewRow({ description: "ACME PAYROLL", amount: "3200.00" }),
+      ]),
+    });
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("exports/capital-one-2026.csv", "date,amount")]);
+    await waitFor(() => {
+      expect(screen.getByText("exports/capital-one-2026.csv")).toBeInTheDocument();
+    });
+    fireEvent.click(
+      within(itemCard("exports/capital-one-2026.csv")).getByRole("button", {
+        name: /^Preview$/i,
+      }),
+    );
+    await waitFor(
+      () => {
+        expect(screen.getByText("ACME PAYROLL")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    // The rows grid's Source column is an in-cell dropdown — click the row's
+    // Source cell (index 6: 0 = checkbox, 1 = Line, 2 = Date,
+    // 3 = Description, 4 = Amount, 5 = Category) to open its editor.
+    const dataRow = screen
+      .getAllByRole("row")
+      .find((row) =>
+        within(row).queryAllByLabelText(/Select row/).length === 1,
+      ) as HTMLElement;
+    const sourceCell = within(dataRow).getAllByRole("cell")[6] as HTMLElement;
+    fireEvent.click(sourceCell);
+    fireEvent.click(screen.getByLabelText("Edit Source"));
+    fireEvent.click(screen.getByText("ACME ROBOTICS"));
+    fireEvent.click(
+      within(itemCard("exports/capital-one-2026.csv")).getByRole("button", {
+        name: /^Import \d+ transaction/i,
+      }),
+    );
+    await waitFor(() => {
+      const commits = vi
+        .mocked(api.post)
+        .mock.calls.filter(([path]) => path === "/api/imports/commit");
+      expect(commits).toHaveLength(1);
+    });
+    const commitBody = vi
+      .mocked(api.post)
+      .mock.calls.find(([path]) => path === "/api/imports/commit")?.[1] as {
+        rows?: Record<string, unknown>[];
+      };
+    expect(commitBody["rows"]).toEqual([
+      {
+        line: 1,
+        date: "2026-01-15",
+        description: "ACME PAYROLL",
+        amount: "3200.00",
+        category: "Food & Dining",
+        source_id: 7,
+      },
     ]);
   });
 });

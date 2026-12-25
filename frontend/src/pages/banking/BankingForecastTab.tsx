@@ -2,7 +2,6 @@ import { useMemo } from "react";
 import { TrendingUp } from "lucide-react";
 
 import { MultiLineChart } from "@/components/charts/MultiLineChart";
-import { MortgagePlannerCard } from "@/components/mortgage/MortgagePlannerCard";
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -18,7 +17,6 @@ import {
 import { api } from "@/lib/api";
 import { accountKindLabel } from "@/lib/accounts";
 import { formatMoney } from "@/lib/format";
-import { DebtSummaryCard } from "@/components/banking/DebtSummaryCard";
 import {
   balanceCurveSeries,
   combinedMonthAxis,
@@ -33,9 +31,9 @@ import type {
 /**
  * The S5 Banking forecast tab (§5.5/R6): per-account balance curves —
  * each account's historical cumulative net plus a trailing-average
- * projection — the D13 combined debt summary, and the per-loan payoff
- * planner (the planner itself stays per loan; the debt summary covers the
- * combined view). Read-only; accounts bind in the Settings tab.
+ * projection. Read-only; accounts bind in the Settings tab. The loan cards
+ * (the D13 debt summary + payoff planner) live in the Loans section
+ * (§12.7zo).
  */
 export function BankingForecastTab() {
   const forecast = useAsyncData<BankingForecastResponse>(
@@ -72,11 +70,7 @@ export function BankingForecastTab() {
       )}
 
       {forecast.data && forecast.data.curves.length > 0 && (
-        <>
-          <BalanceCurvesCard data={forecast.data} reload={forecast.reload} />
-          <DebtSummaryCard />
-          <MortgagePlannerCard />
-        </>
+        <BalanceCurvesCard data={forecast.data} reload={forecast.reload} />
       )}
     </div>
   );

@@ -15,7 +15,6 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { DebtSummaryCard } from "@/components/banking/DebtSummaryCard";
 import { CashPositionCard } from "@/components/banking/CashPositionCard";
 import { StackedBarChart } from "@/components/charts/StackedBarChart";
 import { api } from "@/lib/api";
@@ -577,8 +576,6 @@ export function BankingReportTab() {
           <TransfersCard />
 
           <ReconcileCards />
-
-          <DebtSummaryCard />
 
           <Card>
             <CardHeader>

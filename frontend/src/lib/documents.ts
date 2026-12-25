@@ -485,7 +485,8 @@ export function editableFieldsFor(
  * patches each row's ``category`` by its ``date|description`` key: a
  * chosen category rides the rows through the commit's imports bridge
  * (the backend's bank-category channel outranks merchant rules/fallback);
- * an absent entry leaves the row's own category untouched.
+ * an absent entry leaves the row's own category untouched. ``sourceOverrides``
+ * (§12.7zo) does the same for ``source_id`` (null clears the choice).
  *
  * The preview's remaining non-row bank fields (``rows_status``, and §12.7ze's
  * ``ending_balance``/``ending_balance_date``/``account_type``) ride verbatim
@@ -498,6 +499,7 @@ export function commitFieldsFor(
   edited: Record<string, string>,
   previewFields: Record<string, unknown> = {},
   rowOverrides: Record<string, string> = {},
+  sourceOverrides: Record<string, number | null> = {},
 ): Record<string, unknown> | null {
   const out: Record<string, unknown> = {};
   const integerKeys = new Set(["tax_year", "due_day"]);
@@ -529,10 +531,14 @@ export function commitFieldsFor(
         const date = textValue(record, "date");
         const description = textValue(record, "description");
         const key = `${date}|${description}`;
+        let patched = record;
         if (Object.prototype.hasOwnProperty.call(rowOverrides, key)) {
-          return { ...record, category: rowOverrides[key] };
+          patched = { ...patched, category: rowOverrides[key] };
         }
-        return record;
+        if (Object.prototype.hasOwnProperty.call(sourceOverrides, key)) {
+          patched = { ...patched, source_id: sourceOverrides[key] };
+        }
+        return patched;
       });
     }
   }

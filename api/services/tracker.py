@@ -92,6 +92,11 @@ def create_category(db: Session, payload: CategoryCreate) -> FinancialCategory:
         is_income=bool(payload.is_income),
         is_transfer=bool(payload.is_transfer),
         sign_agnostic=bool(payload.sign_agnostic),
+        # §12.7zo: explicit bucket wins; otherwise derive it from the sign
+        # classes (income → deposit, payment/transfer → payment) so the
+        # import mapping panel's create flow keeps working untouched.
+        bucket=payload.bucket
+        or ("deposit" if payload.is_income else "payment"),
     )
     db.add(category)
     db.commit()

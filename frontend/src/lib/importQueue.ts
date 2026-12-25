@@ -109,6 +109,11 @@ export interface DocumentQueueItem extends QueueItemBase {
    *  suggested category). Rides the commit's fields.rows through the
    *  imports bridge. */
   rowCategoryOverrides: Record<string, string>;
+  /** §12.7zo: per-row income-source choices for bank statements — row key
+   *  (``date|description``) → source id (null/absent = unassigned). Rides
+   *  the commit's fields.rows through the imports bridge. Optional so local
+   *  test fixtures stay valid; the queue always initializes it. */
+  rowSourceOverrides?: Record<string, number | null>;
   /** §11.5b: whether this item's TIN/EIN row is revealed. */
   tinRevealed: boolean;
   commitResult: DocumentCommitResult | null;
@@ -133,6 +138,10 @@ export interface CsvQueueItem extends QueueItemBase {
   preview: ImportPreview | null;
   /** Per-line category overrides keyed by the preview row's line number. */
   overrides: Record<number, string>;
+  /** §12.7zo: per-line income-source overrides keyed by the preview row's
+   *  line number (null = unassigned). Optional so local test fixtures stay
+   *  valid; the queue always initializes it. */
+  sourceOverrides?: Record<number, number | null>;
   commitResult: ImportCommitResult | null;
 }
 

@@ -12,6 +12,7 @@ import type {
   Category,
   DocumentKind,
   DocumentPreview,
+  IncomeSource,
   MortgageSuggestion,
 } from "@/types";
 
@@ -697,6 +698,18 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     label: "NFCU EveryDay Checking",
   });
 
+  /** §12.7zo: the income sources for the rows grid's Source column. */
+  const SOURCES: IncomeSource[] = [
+    {
+      id: 7,
+      name: "ACME ROBOTICS",
+      kind: "w2_employer",
+      notes: "",
+      created_at: "2026-01-01T00:00:00",
+      updated_at: "2026-01-01T00:00:00",
+    },
+  ];
+
   /** A second account the tests bind against (the matched ACCOUNT id is the
    *  preview's pre-selection, so choosing IT fires no onValueChange). */
   const OTHER_ACCOUNT = accountFixture({
@@ -1289,6 +1302,84 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     expect(onRowCategoryOverride).toHaveBeenCalledWith(
       "2026-01-06|PAYROLL",
       "Food & Dining",
+    );
+  });
+
+  it("selects rows and bulk-applies a source during the import review (§12.7zo)", async () => {
+    const onRowSourceOverride = vi.fn();
+    renderBankItem(
+      {
+        preview: preview({
+          kind: "bank_statement",
+          fields: {
+            account: "Navy Federal Checking",
+            rows: [
+              {
+                date: "2026-01-05",
+                description: "COFFEE SHOP",
+                amount: "-4.50",
+                account: "EveryDay Checking - 7077096985",
+              },
+              { date: "2026-01-06", description: "PAYROLL", amount: "3200.00" },
+            ],
+            rows_status: [
+              { duplicate: false, errors: [] },
+              { duplicate: true, errors: [] },
+            ],
+          },
+          account_labels: ["EveryDay Checking - 7077096985"],
+          account_matches: [ACCOUNT],
+        }),
+        editedFields: { account: "Navy Federal Checking" },
+      },
+      { sources: SOURCES, onRowSourceOverride },
+    );
+    await waitFor(
+      () => {
+        expect(screen.getByText("COFFEE SHOP")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    // Select every row via the header checkbox.
+    fireEvent.click(screen.getByLabelText("Select all rows"));
+    expect(screen.getByText("2 of 2 selected")).toBeInTheDocument();
+    // The bulk Apply dropdown writes each selected row's source override.
+    fireEvent.click(screen.getByLabelText("Apply Source to selected"));
+    fireEvent.click(screen.getByText("ACME ROBOTICS"));
+    expect(onRowSourceOverride).toHaveBeenCalledWith(
+      "2026-01-05|COFFEE SHOP",
+      7,
+    );
+    expect(onRowSourceOverride).toHaveBeenCalledWith(
+      "2026-01-06|PAYROLL",
+      7,
+    );
+  });
+
+  it("the in-cell Source dropdown commits one onRowSourceOverride (§12.7zo)", async () => {
+    const onRowSourceOverride = vi.fn();
+    renderBankItem(
+      {},
+      { sources: SOURCES, onRowSourceOverride },
+    );
+    await waitFor(
+      () => {
+        expect(screen.getByText("COFFEE SHOP")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    // Cell index 6 = Source: 0 = the selection checkbox, 1 = Date,
+    // 2 = Description, 3 = Account, 4 = Amount, 5 = Category.
+    const dataRow = screen
+      .getAllByRole("row")
+      .find((candidate) => within(candidate).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
+    const sourceCell = within(dataRow).getAllByRole("cell")[6] as HTMLElement;
+    fireEvent.click(sourceCell);
+    fireEvent.click(screen.getByLabelText("Edit Source"));
+    fireEvent.click(screen.getByText("ACME ROBOTICS"));
+    expect(onRowSourceOverride).toHaveBeenCalledWith(
+      "2026-01-05|COFFEE SHOP",
+      7,
     );
   });
 });

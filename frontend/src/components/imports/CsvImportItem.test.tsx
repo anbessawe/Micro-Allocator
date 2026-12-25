@@ -4,7 +4,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CsvImportItem } from "@/components/imports/CsvImportItem";
 import { api } from "@/lib/api";
 import type { CsvQueueItem } from "@/lib/importQueue";
-import type { Account, Category, ImportPreview, ImportPreviewRow } from "@/types";
+import type {
+  Account,
+  Category,
+  ImportPreview,
+  ImportPreviewRow,
+  IncomeSource,
+} from "@/types";
 
 vi.mock("@/lib/api", () => ({
   api: {
@@ -17,6 +23,10 @@ vi.mock("@/lib/api", () => ({
   login: vi.fn(),
   logout: vi.fn(),
 }));
+
+// Radix Select calls ``scrollIntoView`` on the hovered item; jsdom does not
+// implement it. (Same stub as the sibling import-item tests.)
+Element.prototype.scrollIntoView = function scrollIntoView() {};
 
 const CATEGORIES: Category[] = [
   {
@@ -116,11 +126,23 @@ interface ItemHandlers {
   onAccountSelectionChange: (accountId: number | null) => void;
   onPreview: () => void;
   onOverride: (line: number, category: string) => void;
+  onSourceOverride?: (line: number, sourceId: number | null) => void;
   onCategoryCreated: (name: string) => void;
   onCommit: () => void;
   onRemove: () => void;
   onRetry: () => void;
 }
+
+const SOURCES: IncomeSource[] = [
+  {
+    id: 7,
+    name: "ACME ROBOTICS",
+    kind: "w2_employer",
+    notes: "",
+    created_at: "2026-01-01T00:00:00",
+    updated_at: "2026-01-01T00:00:00",
+  },
+];
 
 function renderItem(
   item: CsvQueueItem,
@@ -131,6 +153,7 @@ function renderItem(
     onAccountSelectionChange: vi.fn(),
     onPreview: vi.fn(),
     onOverride: vi.fn(),
+    onSourceOverride: vi.fn(),
     onCategoryCreated: vi.fn(),
     onCommit: vi.fn(),
     onRemove: vi.fn(),
@@ -138,7 +161,12 @@ function renderItem(
     ...overrides,
   };
   render(
-    <CsvImportItem item={item} categories={CATEGORIES} {...handlers} />,
+    <CsvImportItem
+      item={item}
+      categories={CATEGORIES}
+      sources={SOURCES}
+      {...handlers}
+    />,
   );
   return handlers;
 }
@@ -304,6 +332,36 @@ describe("CsvImportItem — preview body", () => {
     fireEvent.click(screen.getByLabelText("Edit Category"));
     fireEvent.click(screen.getAllByText("Debt Payments").at(-1) as HTMLElement);
     expect(handlers.onOverride).toHaveBeenCalledWith(1, "Debt Payments");
+  });
+
+  it("selects rows and bulk-applies a source during the import review (§12.7zo)", () => {
+    const handlers = renderItemWithPreview([
+      row({ description: "ACME PAYROLL", amount: "3200.00", category: "Salary", category_source: "rule", bank_category: null }),
+      row({ line: 2, description: "COFFEE SHOP", amount: "-4.50" }),
+    ]);
+    const checkboxes = screen.getAllByLabelText(/Select row/);
+    fireEvent.click(checkboxes[0] as HTMLElement);
+    fireEvent.click(checkboxes[1] as HTMLElement);
+    expect(screen.getByText("2 of 2 selected")).toBeInTheDocument();
+    // The bulk Apply dropdown writes each selected row's source override.
+    fireEvent.click(screen.getByLabelText("Apply Source to selected"));
+    fireEvent.click(screen.getByText("ACME ROBOTICS"));
+    expect(handlers.onSourceOverride).toHaveBeenCalledWith(1, 7);
+    expect(handlers.onSourceOverride).toHaveBeenCalledWith(2, 7);
+  });
+
+  it("the in-cell Source dropdown commits one onSourceOverride (§12.7zo)", () => {
+    const handlers = renderItemWithPreview([row()]);
+    // Cell index 6 = Source (0 = checkbox, 1 = Line, 2 = Date,
+    // 3 = Description, 4 = Amount, 5 = Category).
+    const dataRow = screen
+      .getAllByRole("row")
+      .find((candidate) => within(candidate).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
+    const sourceCell = within(dataRow).getAllByRole("cell")[6] as HTMLElement;
+    fireEvent.click(sourceCell);
+    fireEvent.click(screen.getByLabelText("Edit Source"));
+    fireEvent.click(screen.getByText("ACME ROBOTICS"));
+    expect(handlers.onSourceOverride).toHaveBeenCalledWith(1, 7);
   });
 
   it("creates a category and re-previews via the mapping panel", async () => {

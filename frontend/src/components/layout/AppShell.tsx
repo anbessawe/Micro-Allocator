@@ -1,6 +1,7 @@
 import {
   CreditCard,
   FileText,
+  HandCoins,
   Inbox,
   KeyRound,
   LayoutDashboard,
@@ -68,6 +69,13 @@ const NAV_ITEMS = [
     label: "Payments",
     description: "Outflows & commitments",
     icon: CreditCard,
+    defaultTab: "report",
+  },
+  {
+    section: "loans",
+    label: "Loans",
+    description: "Debt balances & payoff plans",
+    icon: HandCoins,
     defaultTab: "report",
   },
   {

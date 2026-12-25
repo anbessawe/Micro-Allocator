@@ -932,6 +932,54 @@ def test_commit_edited_bank_cleared_account_is_null(
     assert response.json()["imported"] == 1
 
 
+def test_commit_bank_rows_carry_the_review_source_id(
+    client: TestClient, monkeypatch
+) -> None:
+    """§12.7zo: a bank row's review-selected ``source_id`` rides the imports
+    bridge onto the committed transaction — and only the selected row."""
+    from api.database import SessionLocal
+
+    _login(client)
+    employer = client.post(
+        "/api/incomes/sources", json={"name": "Acme Corp", "kind": "w2_employer"}
+    )
+    assert employer.status_code == 201, employer.text
+    employer_id = employer.json()["id"]
+
+    response, _calls = _commit_with_fields(
+        client,
+        monkeypatch,
+        kind="bank_statement",
+        text="Source-id bank statement",
+        filename="source-statement.txt",
+        fields={
+            "account": "Navy Checking",
+            "rows": [
+                {
+                    "date": "2026-01-15",
+                    "description": "ACME PAYROLL",
+                    "amount": "2500.00",
+                    "category": "Salary",
+                    "source_id": employer_id,
+                },
+                {
+                    "date": "2026-01-16",
+                    "description": "COFFEE SHOP",
+                    "amount": "-4.50",
+                    "category": "Food & Dining",
+                },
+            ],
+        },
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["imported"] == 2
+    with SessionLocal() as db:
+        rows = db.query(models.Transaction).order_by(models.Transaction.id).all()
+        by_description = {row.description: row for row in rows}
+        assert by_description["ACME PAYROLL"].source_id == employer_id
+        assert by_description["COFFEE SHOP"].source_id is None
+
+
 def test_commit_combined_statement_splits_accounts_into_batches(
     client: TestClient, monkeypatch
 ) -> None:

@@ -77,6 +77,7 @@ import type {
   DocumentPreview,
   ImportCommitResult,
   ImportPreview,
+  IncomeSourcesResponse,
   MortgageSuggestion,
   RecurringEntry,
 } from "@/types";
@@ -248,6 +249,13 @@ export function ImportsInbox() {
     [],
   );
 
+  /** §12.7zo: the income sources for the review grids' Source bulk-select
+   *  (the user picks where a deposit came from during the import review). */
+  const sources = useAsyncData(
+    () => api.get<IncomeSourcesResponse>("/api/incomes/sources"),
+    [],
+  );
+
   /* ------------------------------ queue patching ----------------------------- */
 
   const patchItem = useCallback(
@@ -324,6 +332,7 @@ export function ImportsInbox() {
           accountId: null,
           preview: null,
           overrides: {},
+          sourceOverrides: {},
           commitResult: null,
         });
       } else {
@@ -336,6 +345,7 @@ export function ImportsInbox() {
           accountSelections: {},
           accountDrafts: {},
           rowCategoryOverrides: {},
+          rowSourceOverrides: {},
           tinRevealed: false,
           commitResult: null,
           seedBusy: false,
@@ -509,6 +519,8 @@ export function ImportsInbox() {
         accountDrafts: {},
         // §12.7v: a re-preview resets the per-row category choices.
         rowCategoryOverrides: {},
+        // §12.7zo: a re-preview resets the per-row source choices.
+        rowSourceOverrides: {},
         commitResult: null,
         seedBusy: false,
         error: null,
@@ -632,6 +644,7 @@ export function ImportsInbox() {
         preview: result,
         csvText: payload.text ?? "",
         overrides: {},
+        sourceOverrides: {},
         error: null,
       }));
     } catch (err) {
@@ -640,6 +653,7 @@ export function ImportsInbox() {
         status: "error",
         preview: null,
         overrides: {},
+        sourceOverrides: {},
         error: safeErrorMessage(err),
       }));
     }
@@ -664,6 +678,19 @@ export function ImportsInbox() {
     }));
   }
 
+  /** §12.7zo: a CSV's per-line income-source override (null = unassigned —
+   *  the entry stays so a re-override works, matching the category rules). */
+  function handleCsvSourceOverride(
+    key: string,
+    line: number,
+    sourceId: number | null,
+  ): void {
+    patchCsvItem(key, (item) => ({
+      ...item,
+      sourceOverrides: { ...item.sourceOverrides, [line]: sourceId },
+    }));
+  }
+
   function handleEditedFieldChange(key: string, field: string, value: string): void {
     patchDocumentItem(key, (item) => ({
       ...item,
@@ -681,6 +708,19 @@ export function ImportsInbox() {
     patchDocumentItem(key, (item) => ({
       ...item,
       rowCategoryOverrides: { ...item.rowCategoryOverrides, [rowKey]: category },
+    }));
+  }
+
+  /** §12.7zo: a bank statement's per-row income-source override (null
+   *  clears back to unassigned — the entry stays so a re-override works). */
+  function handleRowSourceOverride(
+    key: string,
+    rowKey: string,
+    sourceId: number | null,
+  ): void {
+    patchDocumentItem(key, (item) => ({
+      ...item,
+      rowSourceOverrides: { ...item.rowSourceOverrides, [rowKey]: sourceId },
     }));
   }
 
@@ -859,6 +899,7 @@ export function ImportsInbox() {
       item.editedFields,
       item.preview.fields,
       item.rowCategoryOverrides,
+      item.rowSourceOverrides,
     );
     if (fields === null) {
       patchDocumentItem(item.key, (entry) => ({
@@ -916,7 +957,11 @@ export function ImportsInbox() {
     patchCsvItem(item.key, (entry) => ({ ...entry, status: "committing", error: null }));
     try {
       const payload = await readPayload(file);
-      const rows = buildCommitRows(item.preview, item.overrides);
+      const rows = buildCommitRows(
+        item.preview,
+        item.overrides,
+        item.sourceOverrides ?? {},
+      );
       const result = await api.post<ImportCommitResult>("/api/imports/commit", {
         account: item.account.trim(),
         account_id: item.accountId,
@@ -990,6 +1035,7 @@ export function ImportsInbox() {
         editableFieldsFor(kind, item.preview.fields),
         item.preview.fields,
         item.rowCategoryOverrides,
+        item.rowSourceOverrides,
       );
       if (fields === null) {
         patchDocumentItem(item.key, (entry) => ({
@@ -1045,6 +1091,8 @@ export function ImportsInbox() {
     patchCsvItem(item.key, (entry) => ({ ...entry, status: "committing", error: null }));
     try {
       const payload = await readPayload(file);
+      // The bulk path commits the UNEDITED rows — the source overrides
+      // stay out (a clean item has no review choices to carry).
       const rows = buildCommitRows(item.preview, {});
       const result = await api.post<ImportCommitResult>("/api/imports/commit", {
         account: item.account.trim(),
@@ -1216,6 +1264,7 @@ export function ImportsInbox() {
                   item={csvItem}
                   categories={categories.data ?? []}
                   accounts={accounts.data?.accounts ?? []}
+                  sources={sources.data?.sources ?? []}
                   busy={inBulkCommit}
                   onAccountChange={(account) =>
                     handleCsvAccountChange(item.key, account)
@@ -1226,6 +1275,9 @@ export function ImportsInbox() {
                   onPreview={() => void previewCsv(csvItem)}
                   onOverride={(line, category) =>
                     handleCsvOverride(item.key, line, category)
+                  }
+                  onSourceOverride={(line, sourceId) =>
+                    handleCsvSourceOverride(item.key, line, sourceId)
                   }
                   onCategoryCreated={() => categories.reload()}
                   onAccountCreated={() => accounts.reload()}
@@ -1243,6 +1295,7 @@ export function ImportsInbox() {
                 busy={inBulkCommit}
                 accounts={accounts.data?.accounts ?? []}
                 categories={categories.data ?? []}
+                sources={sources.data?.sources ?? []}
                 onAccountSelectionChange={(label, accountId) =>
                   handleDocumentAccountSelection(item.key, label, accountId)
                 }
@@ -1251,6 +1304,9 @@ export function ImportsInbox() {
                 }
                 onRowCategoryOverride={(rowKey, category) =>
                   handleRowCategoryOverride(item.key, rowKey, category)
+                }
+                onRowSourceOverride={(rowKey, sourceId) =>
+                  handleRowSourceOverride(item.key, rowKey, sourceId)
                 }
                 onSuggest={
                   documentItem.kind === "bank_statement"

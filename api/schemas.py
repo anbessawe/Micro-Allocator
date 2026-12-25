@@ -327,6 +327,10 @@ class CategoryResponse(BaseModel):
     #: Mutually exclusive with ``is_transfer``.
     sign_agnostic: bool = False
     parent_category: Optional[str] = None
+    #: §12.7zo: the category's main bucket (``deposit``/``payment``/
+    #: ``loan``). Sits beside the sign classes; legacy rows read
+    #: ``"payment"``.
+    bucket: str = "payment"
     #: Exact-name row count across transactions, merchant rules and
     #: recurring entries (attached by the router; 0 for a bare model).
     usage_count: int = 0
@@ -345,6 +349,11 @@ class CategoryCreate(BaseModel):
     #: is money back INTO the card, so it accepts either row sign and
     #: counts as income. Mutually exclusive with ``is_transfer``.
     sign_agnostic: bool = False
+    #: §12.7zo: the main bucket. ``None`` (the default) derives it from the
+    #: sign classes — income → ``deposit``, payment → ``payment``,
+    #: transfer → ``payment`` — so the import mapping panel's create flow
+    #: keeps working untouched.
+    bucket: Optional[Literal["deposit", "payment", "loan"]] = None
 
     @field_validator("name", "description")
     @classmethod
@@ -499,6 +508,10 @@ class TransactionResponse(BaseModel):
     #: S4 (§5.1/R1): the income source this deposit belongs to; null
     #: leaves it ``Unassigned`` in the waterfall.
     source_id: Optional[int] = None
+    #: §12.7zo: the import-time bucket tag (``deposit``/``payment``/
+    #: ``loan``); null for manual entries and legacy rows. Derived from
+    #: the bound account's kind at commit, else the category's bucket.
+    bucket: Optional[str] = None
 
 
 class IncomeAllocationEntry(BaseModel):
@@ -658,6 +671,12 @@ class ImportCommitRow(BaseModel):
     category: str = Field(min_length=1, max_length=80)
     subcategory: str = Field(default="", max_length=120)
     notes: str = Field(default="", max_length=2000)
+    #: §12.7zo: the income source the review UI selected for this row
+    #: (bulk-applied during the import review). Written straight onto the
+    #: committed transaction's ``source_id`` so the deposit lands bound —
+    #: no post-commit bind round-trip. ``None`` leaves the row
+    #: ``Unassigned``; the commit validates the source exists.
+    source_id: Optional[int] = None
 
     @field_validator("amount", mode="before")
     @classmethod

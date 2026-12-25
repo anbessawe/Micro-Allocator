@@ -17,10 +17,15 @@ import type {
  * resolved as the per-line override, else the preview's suggested category,
  * else ""; a row with no resolved category is skipped entirely. Amounts stay
  * decimal strings — never converted to JS floats.
+ *
+ * §12.7zo: ``sourceOverrides`` carries the review-selected income sources
+ * (line number → source id; null/absent = unassigned). The id rides the
+ * commit row; the backend validates it against the sources table.
  */
 export function buildCommitRows(
   preview: ImportPreview,
   overrides: Record<number, string>,
+  sourceOverrides: Record<number, number | null> = {},
 ): ImportCommitRow[] {
   const rows: ImportCommitRow[] = [];
   for (const row of preview.rows) {
@@ -29,12 +34,14 @@ export function buildCommitRows(
     if (row.category_source === "new" && override === undefined) continue;
     const category = override ?? row.category ?? "";
     if (category === "") continue;
+    const sourceId = sourceOverrides[row.line] ?? null;
     rows.push({
       line: row.line,
       date: row.date,
       description: row.description,
       amount: row.amount,
       category,
+      ...(sourceId !== null ? { source_id: sourceId } : {}),
     });
   }
   return rows;

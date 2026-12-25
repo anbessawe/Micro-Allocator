@@ -984,3 +984,120 @@ def test_delete_category_blank_replacement_is_treated_as_absent(
     # The 1 transaction + the 61 seeded Food & Dining rules (§12.7zj).
     assert body["moved"] == 62
     assert body["replacement"] == "Uncategorized"
+# ---------------------------------------------------------------------------
+# §12.7zo: category main-bucket seeding + creation derivation
+# ---------------------------------------------------------------------------
+
+
+def test_seed_defaults_assign_main_buckets(client: TestClient) -> None:
+    """Every seeded category lands in its main bucket (deposit / payment /
+    loan) — the relatedness grouping behind the Loans section."""
+    _login(client)
+    listed = client.get(CATEGORIES_URL).json()
+    by_name = {row["name"]: row for row in listed}
+
+    # Income side (9 income categories + the Refund sink) → deposit.
+    for name in (
+        "Salary",
+        "Retirement",
+        "Bonus",
+        "Freelance / Contract",
+        "Rental Income",
+        "Dividends & Interest",
+        "Side Business",
+        "Gifts & Inheritance",
+        "Other Income",
+        "Refund",
+    ):
+        assert by_name[name]["bucket"] == "deposit", name
+    # Debt servicing → loan.
+    assert by_name["Mortgage"]["bucket"] == "loan"
+    assert by_name["Debt Payments"]["bucket"] == "loan"
+    # Everything else (spend + catchall + transfer/withdrawal sinks).
+    for name in ("Food & Dining", "Housing", "Uncategorized", "Withdrawals"):
+        assert by_name[name]["bucket"] == "payment", name
+
+
+def test_create_category_derives_bucket_from_sign_class(client: TestClient) -> None:
+    """A manual category with no explicit bucket derives one from its sign
+    class: income → deposit, everything else → payment."""
+    _login(client)
+    income = client.post(
+        CATEGORIES_URL, json={"name": "Consulting", "is_income": True}
+    )
+    assert income.status_code == 201, income.text
+    assert income.json()["bucket"] == "deposit"
+
+    spend = client.post(
+        CATEGORIES_URL, json={"name": "Pet Care", "is_income": False}
+    )
+    assert spend.status_code == 201, spend.text
+    assert spend.json()["bucket"] == "payment"
+
+
+def test_seed_defaults_backfills_legacy_transaction_buckets(client: TestClient) -> None:
+    """§12.7zo: the backfill pass tags pre-existing rows — a transaction
+    committed BEFORE the bucket column existed lands on its bound
+    account's kind bucket (and an unbound row on its category's bucket) on
+    the next ``seed_defaults`` run. Manual entries stay null."""
+    from api.database import SessionLocal
+
+    _login(client)
+    savings = client.post(
+        "/api/accounts",
+        json={
+            "institution": "Test Bank",
+            "kind": "savings",
+            "account_number": "5150",
+            "label": "Test Savings",
+        },
+    )
+    assert savings.status_code == 201, savings.text
+    savings_id = savings.json()["id"]
+
+    # A manual transaction (unbound) tagged through the API — the commit
+    # path's bucket lands from the category fallback.
+    manual = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": "2026-03-10T00:00:00",
+            "description": "Manual grocery run",
+            "amount": "-42.10",
+            "category": "Food & Dining",
+            "source": "Manual",
+        },
+    )
+    assert manual.status_code == 201, manual.text
+
+    with SessionLocal() as db:
+        tx = db.query(models.Transaction).filter_by(description="Manual grocery run").one()
+        account = db.get(models.Account, savings_id)
+        assert account is not None
+        # Simulate the legacy state: the row predates the bucket column.
+        tx.bucket = None
+        tx.account_id = savings_id
+        db.commit()
+
+    # Re-run the seed pass — the backfill re-tags it.
+    from api.seed import seed_defaults
+
+    with SessionLocal() as db:
+        seed_defaults(db)
+        db.commit()
+        tx = db.query(models.Transaction).filter_by(description="Manual grocery run").one()
+        assert tx.bucket == "deposit"
+        # Idempotent: a second run never rewrites the tag.
+        seed_defaults(db)
+        db.commit()
+        assert tx.bucket == "deposit"
+
+
+def test_create_category_honors_an_explicit_bucket(client: TestClient) -> None:
+    """An explicit ``bucket`` wins over the sign-class derivation."""
+    _login(client)
+    response = client.post(
+        CATEGORIES_URL,
+        json={"name": "Car Loan", "is_income": False, "bucket": "loan"},
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["bucket"] == "loan"

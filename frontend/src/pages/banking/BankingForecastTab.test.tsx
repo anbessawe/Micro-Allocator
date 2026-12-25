@@ -119,7 +119,7 @@ describe("BankingForecastTab", () => {
     vi.clearAllMocks();
   });
 
-  it("renders the balance-curve card and the debt/planner cards", async () => {
+  it("renders the balance-curve card", async () => {
     stubApiGet();
     render(<BankingForecastTab />);
 
@@ -136,16 +136,16 @@ describe("BankingForecastTab", () => {
         // The account label appears in both the curve table and the chart
         // legend; assert it renders somewhere.
         expect(screen.getAllByText("BOA Checking").length).toBeGreaterThan(0);
-        // D13 combined debt summary + the per-loan planner both mount.
-        expect(screen.getByText("Debt summary")).toBeInTheDocument();
-        expect(screen.getByText("NFCU 8050512014")).toBeInTheDocument();
       },
       { timeout: 4000 },
     );
 
     expect(api.get).toHaveBeenCalledWith("/api/accounts/forecast");
-    expect(api.get).toHaveBeenCalledWith("/api/accounts/debt-summary");
-    expect(api.get).toHaveBeenCalledWith("/api/documents/mortgage-statements");
+    // §12.7zo: the loan cards moved to the Loans section — the forecast tab
+    // no longer fetches the debt summary or the mortgage statements.
+    expect(api.get).not.toHaveBeenCalledWith("/api/accounts/debt-summary");
+    expect(api.get).not.toHaveBeenCalledWith("/api/documents/mortgage-statements");
+    expect(screen.queryByText("Debt summary")).not.toBeInTheDocument();
   });
 
   it("shows the empty state without bound transactions", async () => {
@@ -160,8 +160,6 @@ describe("BankingForecastTab", () => {
       },
       { timeout: 4000 },
     );
-    // The debt summary + planner are forecast-only; they stay hidden.
-    expect(screen.queryByText("Debt summary")).not.toBeInTheDocument();
   });
 
   it("shows the error state when the forecast fails", async () => {

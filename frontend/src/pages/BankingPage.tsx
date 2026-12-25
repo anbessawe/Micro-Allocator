@@ -10,9 +10,9 @@ const TABS = ["report", "forecast", "settings"];
 
 const TAB_DESCRIPTIONS: Record<string, string> = {
   report:
-    "Read-only banking overview: every account grouped by type, monthly money in/out per account, the unbound-transaction backfill surface, and the combined debt summary.",
+    "Read-only banking overview: every account grouped by type, monthly money in/out per account, and the unbound-transaction backfill surface. The loan cards live in the Loans section.",
   forecast:
-    "Per-account balance curves with trailing-average projections (§5.5), the combined two-loan debt summary (D13), and the per-loan payoff planner.",
+    "Per-account balance curves with trailing-average projections (§5.5). The combined debt summary (D13) and the per-loan payoff planner live in the Loans section.",
   settings:
     "Manage accounts (banks, cards, lenders), bind historical transactions to them, and set the account kinds the Banking report groups by.",
 };

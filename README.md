@@ -57,9 +57,9 @@ are.
 ## Information architecture
 
 Primary navigation order: **Overall → Investments → Incomes → Payments →
-Banking → Imports → Tax**. Each section has URL-addressable tabs (Investments/
-Incomes/Payments/Banking carry report/forecast/settings; Tax is a read-only
-report section; Imports carries inbox/history/rules):
+Loans → Banking → Imports → Tax**. Each section has URL-addressable tabs
+(Investments/Incomes/Payments/Loans/Banking carry report/forecast/settings;
+Tax is a read-only report section; Imports carries inbox/history/rules):
 
 | Section | Routes | Tabs |
 | --- | --- | --- |
@@ -67,7 +67,8 @@ report section; Imports carries inbox/history/rules):
 | Investments | `/investments/report`, `/investments/forecast`, `/investments/settings` | Current portfolio, what-if forecast, persisted strategy settings |
 | Incomes | `/incomes/report`, `/incomes/forecast`, `/incomes/settings` | Income summary and transactions, income projection, assumptions |
 | Payments | `/payments/report`, `/payments/forecast`, `/payments/settings` | Outflow summary and transactions, payment projection, assumptions |
-| Banking (S1) | `/banking/report`, `/banking/forecast`, `/banking/settings` | Accounts by type + per-account monthly in/out activity, balance curves + debt summary, account CRUD, bind-batch card (bind each unbound import batch to an account) |
+| Loans (§12.7zo) | `/loans/report`, `/loans/forecast`, `/loans/settings` | Combined debt summary, per-loan payoff planner, mortgage statement summary + loan reconciliation |
+| Banking (S1) | `/banking/report`, `/banking/forecast`, `/banking/settings` | Accounts by type + per-account monthly in/out activity, balance curves, account CRUD, bind-batch card (bind each unbound import batch to an account) |
 | Tax | `/tax/report` | Tax center: realized gains, estimated tax, wash-sale locks, W-2/1099 withholding records, CSV export |
 | Imports | `/imports/inbox`, `/imports/history`, `/imports/rules` | Folder-scan review queue, import history + undo, category list + delete-with-replacement, merchant rules |
 

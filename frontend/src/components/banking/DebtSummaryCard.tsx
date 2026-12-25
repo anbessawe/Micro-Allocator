@@ -20,10 +20,11 @@ import { cn } from "@/lib/utils";
 import type { DebtLoanRow, DebtSummaryResponse } from "@/types";
 
 /**
- * The D13 combined debt summary for the Banking report: one row per loan
- * (the latest committed statement per ``(lender, loan_number)``) plus the
- * combined balance/payment totals. Per-loan payoff planning stays in the
- * Payments section's mortgage planner (§11.9); this card is read-only.
+ * The D13 combined debt summary (now mounted by the Loans section's report
+ * tab, §12.7zo): one row per loan (the latest committed statement per
+ * ``(lender, loan_number)``) plus the combined balance/payment totals.
+ * Per-loan payoff planning stays in the Loans section's mortgage planner
+ * (§11.9); this card is read-only.
  */
 export function DebtSummaryCard() {
   const summary = useAsyncData(
@@ -42,7 +43,7 @@ export function DebtSummaryCard() {
           <CardDescription>
             The latest committed statement per loan, plus the combined balance
             and payment across every loan (D13). Payoff scenarios live in the
-            Payments mortgage planner.
+            Loans payoff planner.
           </CardDescription>
         </div>
         <Button

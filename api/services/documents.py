@@ -543,6 +543,9 @@ class BankRow(BaseModel):
     #: §12.7v: the user's per-row category choice (review UI). "" = let the
     #: imports suggestions (merchant rules / sign fallback) decide.
     category: str = ""
+    #: §12.7zo: the review-selected income source (row key → id). Null =
+    #: unassigned; the commit validates the id against the sources table.
+    source_id: Optional[int] = None
 
     @field_validator(
         "date", "description", "amount", "account", "category", mode="before"
@@ -551,6 +554,12 @@ class BankRow(BaseModel):
     def _none_to_empty(cls, value: object) -> object:
         """Coerce a JSON null (or non-string cell) to the empty string."""
         return "" if value is None else value
+
+    @field_validator("source_id", mode="before")
+    @classmethod
+    def _none_to_none(cls, value: object) -> Optional[int]:
+        """Coerce a JSON null (or absent key) to ``None``."""
+        return None if value is None else int(str(value))
 
 
 class BankStatementFields(BaseModel):
@@ -1893,6 +1902,15 @@ def _commit_bank(
             ),
         )
         commit_rows: List[ImportCommitRow] = []
+        # §12.7zo: the review-selected source ids ride the bridge commit.
+        # The bridge CSV's line numbers are stable — the header is line 1
+        # and group row ``i`` (0-based) lands on line ``i + 2`` — and
+        # ``_read_csv`` only skips all-empty rows (which never appear in
+        # ``preview.rows``), so keying by ``row.line`` keeps every preview
+        # row aligned with its own group row even when one is skipped.
+        group_row_by_line = {
+            line_number: row for line_number, row in enumerate(group_rows, start=2)
+        }
         for row in preview.rows:
             if row.errors:
                 warnings.append(
@@ -1900,6 +1918,7 @@ def _commit_bank(
                     f"imported: {'; '.join(row.errors)}"
                 )
                 continue
+            source_row = group_row_by_line.get(row.line)
             commit_rows.append(
                 ImportCommitRow(
                     line=row.line,
@@ -1909,6 +1928,9 @@ def _commit_bank(
                     category=row.category or "Other Expenses",
                     subcategory="",
                     notes="",
+                    # The commit validates the id against the sources table;
+                    # an unmatched line simply rides unassigned.
+                    source_id=source_row.source_id if source_row is not None else None,
                 )
             )
         if not commit_rows:

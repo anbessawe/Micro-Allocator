@@ -50,6 +50,7 @@ import type {
   ImportAliasesResponse,
   ImportPreviewRow,
   Account,
+  IncomeSource,
 } from "@/types";
 
 /**
@@ -58,13 +59,27 @@ import type {
  * action bar writes the choice straight into the queue's per-line
  * overrides, so multiple rows get their categories DURING the import
  * review — the user's 2026-12-24 ask). Source/Status are badge cells.
+ *
+ * §12.7zo: the Income source column — the user picks the deposit's source
+ * (employer, client, person) from the transactions that have deposits;
+ * the choice bulk-applies to the selected rows and rides the commit's
+ * ``source_id`` (``/api/incomes/sources`` validates the id).
  */
 function makePreviewColumns(
   overrides: Record<number, string>,
   categories: Category[],
   onOverride: (line: number, category: string) => void,
+  sourceOverrides: Record<number, number | null>,
+  sources: IncomeSource[],
+  onSourceOverride: (line: number, sourceId: number | null) => void,
 ): DataTableColumn<ImportPreviewRow>[] {
   const categoryNames = [...new Set(categories.map((c) => c.name))].sort();
+  const sourceNames = [...sources].sort((left, right) =>
+    left.name.localeCompare(right.name),
+  ).map((source) => ({
+    value: String(source.id),
+    label: source.name,
+  }));
   return [
     {
       id: "line",
@@ -114,8 +129,31 @@ function makePreviewColumns(
       },
     },
     {
-      id: "category_source",
+      id: "source",
       header: "Source",
+      accessor: (row) => {
+        const id = sourceOverrides[row.line] ?? null;
+        if (id === null) return "";
+        return sourceNames.find((option) => option.value === String(id))
+          ?.label ?? "";
+      },
+      filterable: false,
+      width: "sm",
+      edit: {
+        kind: "select",
+        options: [
+          { value: "", label: "— unassigned —" },
+          ...sourceNames,
+        ],
+        onCommit: (row, value) => {
+          // "" clears the choice back to unassigned.
+          onSourceOverride(row.line, value === "" ? null : Number(value));
+        },
+      },
+    },
+    {
+      id: "category_source",
+      header: "Category source",
       filterable: false,
       width: "sm",
       cell: (row) => (
@@ -145,6 +183,8 @@ export interface CsvImportItemProps {
   categories: Category[];
   /** Banking accounts for the commit-binding Select (S2). */
   accounts?: Account[];
+  /** §12.7zo: income sources for the rows grid's Source override Select. */
+  sources?: IncomeSource[];
   /** True while this item's preview, commit or decision is in flight. */
   busy?: boolean;
   /** Account-label edit (the dedupe fingerprint; pre-preview only). */
@@ -155,6 +195,8 @@ export interface CsvImportItemProps {
   onPreview: () => void;
   /** Per-line category override from the mapping panel / needs-review selects. */
   onOverride: (line: number, category: string) => void;
+  /** §12.7zo: per-line income-source override (null = unassigned). */
+  onSourceOverride?: (line: number, sourceId: number | null) => void;
   /** Called with the created name after a successful create-category POST —
    *  the hub uses it to refetch its category list so the new category shows
    *  up in every override/mapping Select immediately. */
@@ -183,11 +225,13 @@ export function CsvImportItem({
   item,
   categories,
   accounts = [],
+  sources = [],
   busy = false,
   onAccountChange,
   onAccountSelectionChange,
   onPreview,
   onOverride,
+  onSourceOverride,
   onCategoryCreated,
   onAccountCreated,
   onCommit,
@@ -208,7 +252,9 @@ export function CsvImportItem({
   const summary = preview ? importSummary(preview) : null;
   const pendingNewRows = preview ? newCategoryRows(preview) : [];
   const badRows = preview ? invalidRows(preview) : [];
-  const commitRows = preview ? buildCommitRows(preview, item.overrides) : [];
+  const commitRows = preview
+    ? buildCommitRows(preview, item.overrides, item.sourceOverrides ?? {})
+    : [];
   const previewAgain =
     preview !== null && accountDraft.trim() !== item.account.trim();
 
@@ -542,13 +588,27 @@ export function CsvImportItem({
 
         <DataTable<ImportPreviewRow>
           data={preview.rows}
-          columns={makePreviewColumns(item.overrides, categories, onOverride)}
+          columns={makePreviewColumns(
+            item.overrides,
+            categories,
+            onOverride,
+            item.sourceOverrides ?? {},
+            sources,
+            (line, sourceId) => onSourceOverride?.(line, sourceId),
+          )}
           height={420}
           emptyMessage="No rows parsed from this file."
           editable
           onBulkApply={(rows, columnId, value) => {
-            if (columnId !== "category") return Promise.resolve();
-            for (const row of rows) onOverride(row.line, value);
+            if (columnId === "category") {
+              for (const row of rows) onOverride(row.line, value);
+              return Promise.resolve();
+            }
+            if (columnId === "source") {
+              for (const row of rows)
+                onSourceOverride?.(row.line, value === "" ? null : Number(value));
+              return Promise.resolve();
+            }
             return Promise.resolve();
           }}
           getRowId={(row) => String(row.line)}

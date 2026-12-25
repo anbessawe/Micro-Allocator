@@ -648,6 +648,61 @@ describe("commitFieldsFor", () => {
     expect(fields).toEqual({ account: "checking" });
   });
 
+  it("patches source_id onto a row's choice (§12.7zo)", () => {
+    const previewFields = {
+      account: "BOA Checking",
+      rows: [
+        { date: "2026-01-15", description: "ACME PAYROLL", amount: "3200.00" },
+        { date: "2026-01-16", description: "PUBLIX", amount: "-42.10" },
+      ],
+    };
+    const fields = commitFieldsFor(
+      "bank_statement",
+      { account: "BOA Checking" },
+      previewFields,
+      {},
+      { "2026-01-15|ACME PAYROLL": 7 },
+    );
+    expect(fields).toEqual({
+      account: "BOA Checking",
+      rows: [
+        {
+          date: "2026-01-15",
+          description: "ACME PAYROLL",
+          amount: "3200.00",
+          source_id: 7,
+        },
+        { date: "2026-01-16", description: "PUBLIX", amount: "-42.10" },
+      ],
+    });
+  });
+
+  it("combines a category choice with a source choice on one row (§12.7zo)", () => {
+    const previewFields = {
+      account: "BOA Checking",
+      rows: [{ date: "2026-01-15", description: "ACME PAYROLL", amount: "3200.00" }],
+    };
+    const fields = commitFieldsFor(
+      "bank_statement",
+      { account: "BOA Checking" },
+      previewFields,
+      { "2026-01-15|ACME PAYROLL": "Salary" },
+      { "2026-01-15|ACME PAYROLL": 7 },
+    );
+    expect(fields).toEqual({
+      account: "BOA Checking",
+      rows: [
+        {
+          date: "2026-01-15",
+          description: "ACME PAYROLL",
+          amount: "3200.00",
+          category: "Salary",
+          source_id: 7,
+        },
+      ],
+    });
+  });
+
   it("carries the preview's ending-balance summary fields verbatim (§12.7ze)", () => {
     const previewFields = {
       account: "3340 2895 5110",

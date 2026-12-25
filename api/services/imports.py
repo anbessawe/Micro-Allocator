@@ -23,8 +23,10 @@ from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
 from api.models import (
+    Account,
     FinancialCategory,
     ImportBatch,
+    IncomeSource,
     KVState,
     MerchantRule,
     Transaction,
@@ -449,6 +451,16 @@ def _category_map(db: Session) -> Dict[str, bool]:
     """
     rows = db.scalars(select(FinancialCategory)).all()
     return {row.name: bool(row.is_income) for row in rows}
+
+
+def _category_bucket_map(db: Session) -> Dict[str, str]:
+    """§12.7zo: category name → main bucket (deposit/payment/loan).
+
+    The unbound fallback for the import-time transaction tag; a legacy
+    row without a bucket reads ``"payment"`` (the column default).
+    """
+    rows = db.scalars(select(FinancialCategory)).all()
+    return {row.name: str(row.bucket or "payment") for row in rows}
 
 
 def _transfer_categories(db: Session) -> frozenset:
@@ -1145,6 +1157,56 @@ def _match_preview_account(
     return AccountResponse.model_validate(match) if match is not None else None
 
 
+#: §12.7zo: the generic export-label → transaction-bucket map. The user's
+#: 2026-12-24 rule keys the import tag off the STATEMENT KIND, not the
+#: bound account: a ``Debit`` export is the user's bank account (money
+#: coming in and out), so its rows tag ``deposit`` even though the label
+#: binds to a checking-kind account; a ``Credit Card`` export tags
+#: ``payment``; a ``Mortgage`` export tags ``loan``. NAMED accounts fall
+#: back to :data:`api.seed.KIND_BUCKETS` (checking spends → payment).
+_LABEL_BUCKETS: Dict[str, str] = {
+    "debit": "deposit",
+    "checking": "payment",
+    "credit": "payment",
+    "credit card": "payment",
+    "savings": "deposit",
+    "mortgage": "loan",
+    "investment": "deposit",
+    "employer": "deposit",
+}
+
+
+def _transaction_bucket(
+    db: Session,
+    account_label: str,
+    account: Optional[Account],
+    category_bucket: Optional[str],
+) -> Optional[str]:
+    """The import-time bucket tag for one committed transaction (§12.7zo).
+
+    Deterministic and fail-safe:
+
+    1. A bound account's ``kind`` maps through
+       :data:`api.seed.KIND_BUCKETS` (savings/employer/investment →
+       deposit, checking/credit → payment, mortgage → loan).
+    2. Unbound: the statement's generic label maps through
+       :data:`_LABEL_BUCKETS` (``Debit`` → deposit — the user's rule —,
+       ``Credit Card`` → payment, ``Mortgage`` → loan).
+    3. Failing that, the category's own bucket.
+    4. ``None`` when nothing identifies a bucket (the tag stays null).
+    """
+    from api.seed import KIND_BUCKETS
+
+    if account is not None:
+        bucket = KIND_BUCKETS.get(account.kind)
+        if bucket is not None:
+            return bucket
+    label_bucket = _LABEL_BUCKETS.get(account_label.strip().lower())
+    if label_bucket is not None:
+        return label_bucket
+    return category_bucket
+
+
 def _collapse_label(value: str) -> str:
     """Collapse internal whitespace runs to single spaces and strip ends."""
     return " ".join(value.strip().split())
@@ -1173,6 +1235,18 @@ def commit_import(
     categories = _category_map(db)
     transfer_names = _transfer_categories(db)
     sign_agnostic_names = _sign_agnostic_names(db)
+    # §12.7zo: the tag inputs loaded once per commit — the bound account
+    # (None when unbound) and the name → bucket table for the fallback.
+    bound_account: Optional[Account] = None
+    if payload.account_id is not None:
+        bound_account = db.get(Account, payload.account_id)
+    category_buckets = _category_bucket_map(db)
+    # §12.7zo: the review-selected income sources, validated once so a bad
+    # id fails the whole commit (a 400, not a silent unbound row).
+    source_ids = {row.source_id for row in payload.rows if row.source_id is not None}
+    for source_id in sorted(source_ids):
+        if db.get(IncomeSource, source_id) is None:
+            raise ValueError(f"Unknown income source '{source_id}'")
     validated: List[Tuple[ImportCommitRow, Decimal, str]] = []
     for row in payload.rows:
         if row.category not in categories:
@@ -1239,6 +1313,15 @@ def commit_import(
             import_hash=row_hash,
             import_batch_id=batch.id if batch is not None else None,
             account_id=payload.account_id,
+            source_id=row.source_id,
+            # §12.7zo: the import-time bucket tag (account kind → the
+            # statement's generic label → the category's bucket).
+            bucket=_transaction_bucket(
+                db,
+                payload.account,
+                bound_account,
+                category_buckets.get(row.category.strip()),
+            ),
             direction=None,
         )
         db.add(transaction)

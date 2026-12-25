@@ -113,6 +113,11 @@ export interface Category {
    *  either row sign and counts as income in the reports. Optional so
    *  locally-built fixtures stay valid. */
   sign_agnostic?: boolean;
+  /** §12.7zo: the category's main bucket (``deposit``/``payment``/
+   *  ``loan``) — the relatedness grouping the import pipeline tags
+   *  transactions with. Optional so locally-built fixtures stay valid;
+   *  the API always sends it (defaults to ``"payment"``). */
+  bucket?: "deposit" | "payment" | "loan";
   parent_category: string | null;
   /** Exact-name row count summed across transactions, merchant rules and
    *  recurring entries (``GET /api/tracker/categories``; 0 for locally
@@ -139,6 +144,9 @@ export interface Transaction {
   account_id?: number | null;
   /** S4: the income source this deposit belongs to (null → Unassigned). */
   source_id?: number | null;
+  /** §12.7zo: the import-time bucket tag (``deposit``/``payment``/
+   *  ``loan``); null when nothing identified a bucket at commit. */
+  bucket?: "deposit" | "payment" | "loan" | null;
 }
 
 /**
@@ -1047,6 +1055,9 @@ export interface ImportCommitRow {
   description: string;
   amount: string;
   category: string;
+  /** §12.7zo: the review-selected income source (null = unassigned). The
+   *  commit validates the id against ``/api/incomes/sources``. */
+  source_id?: number | null;
 }
 
 export interface ImportCommitResult {

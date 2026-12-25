@@ -2395,3 +2395,185 @@ def test_suggest_rows_empty_when_everything_is_ruleed(client: TestClient) -> Non
     body = response.json()
     assert body["suggestions"] == []
     assert body["error"] == ""
+# ---------------------------------------------------------------------------
+# §12.7zo: main-category buckets + review-selected income sources
+# ---------------------------------------------------------------------------
+
+
+def _create_account(client: TestClient, kind: str, label: str) -> dict:
+    """Create one account and return its response row."""
+    response = client.post(
+        "/api/accounts",
+        json={
+            "institution": "Test Bank",
+            "kind": kind,
+            # The duplicate key is (institution, digits-only number) — an
+            # empty number is one shared bucket per institution, so each
+            # fixture account gets its own distinct digits.
+            "account_number": str(1000 + abs(hash(label)) % 8999),
+            "label": label,
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+BUCKET_CSV = (
+    "Date,Description,Amount,Category\n"
+    "2026-03-10,ACME PAYROLL,2500.00,Salary\n"
+    "2026-03-12,COFFEE SHOP,-4.50,Food & Dining\n"
+)
+
+
+def _commit_bucket_rows(
+    client: TestClient, csv_text: str, account: str, **extra: object
+) -> dict:
+    """Preview + commit every valid row of ``csv_text`` under ``account``."""
+    preview = _preview(client, csv_text, account=account)
+    rows = [
+        {
+            "line": row["line"],
+            "date": row["date"],
+            "description": row["description"],
+            "amount": row["amount"],
+            "category": row["category"],
+        }
+        for row in preview["rows"]
+        if not row["errors"] and not row["duplicate"]
+    ]
+    body: dict = {"account": account, "filename": "bucket.csv", "rows": rows}
+    body.update(extra)
+    response = client.post("/api/imports/commit", json=body)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _transactions_by_description(client: TestClient) -> dict:
+    listed = client.get("/api/tracker/transactions")
+    assert listed.status_code == 200, listed.text
+    return {tx["description"]: tx for tx in listed.json()}
+
+
+def test_commit_tags_buckets_from_bound_account_kind(client: TestClient) -> None:
+    """A bound account's kind drives the commit-time bucket tag."""
+    _login(client)
+    savings = _create_account(client, "savings", "Test Savings")
+    mortgage = _create_account(client, "mortgage", "NFCU Mortgage")
+
+    # Savings-bound rows tag deposit.
+    _commit_bucket_rows(client, BUCKET_CSV, "savings", account_id=savings["id"])
+    # Mortgage-bound rows tag loan.
+    _commit_bucket_rows(
+        client,
+        "Date,Description,Amount,Category\n2026-03-11,NEWREZ ACH,-1850.00,Mortgage\n",
+        "mortgage",
+        account_id=mortgage["id"],
+    )
+
+    by_description = _transactions_by_description(client)
+    assert by_description["ACME PAYROLL"]["bucket"] == "deposit"
+    assert by_description["COFFEE SHOP"]["bucket"] == "deposit"
+    assert by_description["NEWREZ ACH"]["bucket"] == "loan"
+
+
+def test_commit_tags_buckets_from_generic_statement_label(client: TestClient) -> None:
+    """Unbound rows fall back to the export's generic label (the user's
+    2026-12-24 rule): ``Debit`` → deposit, ``Credit Card`` → payment,
+    ``Mortgage`` → loan."""
+    _login(client)
+    _commit_bucket_rows(
+        client,
+        "Date,Description,Amount,Category\n2026-03-10,GROCERY MART,-60.00,Food & Dining\n",
+        "Debit",
+    )
+    _commit_bucket_rows(
+        client,
+        "Date,Description,Amount,Category\n2026-03-11,AMZN,-12.99,Shopping\n",
+        "Credit Card",
+    )
+    _commit_bucket_rows(
+        client,
+        "Date,Description,Amount,Category\n2026-03-12,NEWREZ ACH,-1850.00,Mortgage\n",
+        "Mortgage",
+    )
+
+    by_description = _transactions_by_description(client)
+    assert by_description["GROCERY MART"]["bucket"] == "deposit"
+    assert by_description["AMZN"]["bucket"] == "payment"
+    assert by_description["NEWREZ ACH"]["bucket"] == "loan"
+
+
+def test_commit_bucket_falls_back_to_the_category_bucket(client: TestClient) -> None:
+    """Unknown label + no bound account → the category's own bucket."""
+    _login(client)
+    # "Weird Export" is not a known label; the Mortgage category is the loan
+    # bucket, so the row still tags loan.
+    _commit_bucket_rows(
+        client,
+        "Date,Description,Amount,Category\n2026-03-12,NEWREZ ACH,-1850.00,Mortgage\n",
+        "Weird Export",
+    )
+    by_description = _transactions_by_description(client)
+    assert by_description["NEWREZ ACH"]["bucket"] == "loan"
+
+
+def test_commit_writes_review_selected_source_id(client: TestClient) -> None:
+    """``ImportCommitRow.source_id`` lands on the committed transaction."""
+    _login(client)
+    employer = client.post(
+        "/api/incomes/sources", json={"name": "Acme Corp", "kind": "w2_employer"}
+    )
+    assert employer.status_code == 201, employer.text
+    employer_id = employer.json()["id"]
+
+    preview = _preview(client, BUCKET_CSV, account="checking")
+    rows = []
+    for row in preview["rows"]:
+        if row["errors"] or row["duplicate"]:
+            continue
+        entry = {
+            "line": row["line"],
+            "date": row["date"],
+            "description": row["description"],
+            "amount": row["amount"],
+            "category": row["category"],
+        }
+        if row["category"] == "Salary":
+            entry["source_id"] = employer_id
+        rows.append(entry)
+    response = client.post(
+        "/api/imports/commit",
+        json={"account": "checking", "filename": "src.csv", "rows": rows},
+    )
+    assert response.status_code == 201, response.text
+
+    by_description = _transactions_by_description(client)
+    assert by_description["ACME PAYROLL"]["source_id"] == employer_id
+    assert by_description["COFFEE SHOP"]["source_id"] is None
+
+
+def test_commit_rejects_an_unknown_source_id(client: TestClient) -> None:
+    """A bad source id fails the whole commit with a 400 — not a silent
+    unbound row."""
+    _login(client)
+    preview = _preview(client, BUCKET_CSV, account="checking")
+    rows = [
+        {
+            "line": row["line"],
+            "date": row["date"],
+            "description": row["description"],
+            "amount": row["amount"],
+            "category": row["category"],
+            "source_id": 999,
+        }
+        for row in preview["rows"]
+        if not row["errors"] and not row["duplicate"]
+    ]
+    response = client.post(
+        "/api/imports/commit",
+        json={"account": "checking", "filename": "bad.csv", "rows": rows},
+    )
+    assert response.status_code == 400, response.text
+    assert "Unknown income source '999'" in response.json()["detail"]
+    # Nothing was inserted.
+    assert client.get("/api/tracker/transactions").json() == []

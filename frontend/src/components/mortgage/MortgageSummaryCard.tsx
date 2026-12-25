@@ -27,11 +27,11 @@ import type {
 } from "@/types";
 
 /**
- * Latest mortgage statement summary for Payments Settings: the committed
- * statement's money split as a definition list plus its audit row with
- * delete, and a "Seed monthly schedule" button that turns the latest
- * statement into a monthly Mortgage recurring schedule. Empty state when
- * nothing has been imported yet.
+ * Latest mortgage statement summary for the Loans settings tab (§12.7zo):
+ * the committed statement's money split as a definition list plus its audit
+ * row with delete, and a "Seed monthly schedule" button that turns the
+ * latest statement into a monthly Mortgage recurring schedule. Empty state
+ * when nothing has been imported yet.
  */
 export function MortgageSummaryCard({
   onScheduleSeeded,
