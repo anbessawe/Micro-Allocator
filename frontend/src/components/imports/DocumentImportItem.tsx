@@ -12,6 +12,7 @@ import { useMemo } from "react";
 
 import { EmptyState, LoadingState } from "@/components/common/States";
 import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
+import { ProcessedGrid } from "@/components/imports/ProcessedGrid";
 import { formatDate, formatSignedMoney } from "@/lib/format";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -63,6 +64,7 @@ import type {
   DocumentKind,
   IncomeSource,
   MortgageSuggestion,
+  ProcessedRow,
 } from "@/types";
 
 /**
@@ -435,6 +437,10 @@ export interface DocumentImportItemProps {
   /** §12.7zo: bank-statement per-row income-source override (row key →
    *  source id; null clears back to unassigned). */
   onRowSourceOverride?: (rowKey: string, sourceId: number | null) => void;
+  /** §12.7zp: the Edit Selected dialog's per-row account re-link (row key
+   *  ``date|description`` → accounts row id; null = the group's binding
+   *  applies). */
+  onRowAccountOverride?: (rowKey: string, accountId: number | null) => void;
   /** §12.7zh-next: ask the AI for category + rule proposals for the bank
    *  statement's unruled rows (the rows grid's rows + per-row category
    *  choices). Absent = the card is not offered. */
@@ -459,6 +465,10 @@ export interface DocumentImportItemProps {
   onToggleTin: () => void;
   /** Commits the item's edited fields via the parent's runner. */
   onCommit: () => void;
+  /** §12.7zp: sends the statement's rows to processing — the parent runs
+   *  the dry-run POST (``/api/documents/process``) and stores the plan on
+   *  the item; the processed grid renders from it. */
+  onProcess?: () => void;
   /**
    * §12.7f follow-up: seeds the mortgage schedule from the commit's
    * schedule suggestion (the confirmation panel's one-step action).
@@ -496,6 +506,7 @@ export function DocumentImportItem({
   onAccountDraftChange,
   onRowCategoryOverride,
   onRowSourceOverride,
+  onRowAccountOverride,
   onSuggest,
   onAcceptSuggestion,
   createBusy = false,
@@ -505,6 +516,7 @@ export function DocumentImportItem({
   onEditedFieldChange,
   onToggleTin,
   onCommit,
+  onProcess,
   onSeedSchedule,
 }: DocumentImportItemProps) {
   const preview = item.preview;
@@ -923,39 +935,70 @@ export function DocumentImportItem({
                   </div>
                 </div>
               )}
-            <DataTable<BankRow>
-              data={bankRowsList}
-              columns={makeBankPreviewColumns({
-                overrides: rowCategoryOverrides,
-                sourceOverrides: rowSourceOverrides,
-                categories: categoryNames,
-                sources,
-                onOverride: (rowKey, category) =>
-                  onRowCategoryOverride?.(rowKey, category),
-                onSourceOverride: (rowKey, sourceId) =>
-                  onRowSourceOverride?.(rowKey, sourceId),
-              })}
-              height={420}
-              emptyMessage="No transaction rows were found in this statement."
-              editable
-              onBulkApply={(rows, columnId, value) => {
-                if (columnId === "category") {
-                  for (const row of rows)
-                    onRowCategoryOverride?.(bankRowKey(row), value);
+            {item.processed !== null ? (
+              <ProcessedGrid
+                rows={item.processed.rows}
+                importable={item.processed.importable}
+                duplicates={item.processed.duplicates}
+                transfersCreated={item.processed.transfers_created}
+                warnings={item.processed.warnings}
+                accounts={accounts}
+                categories={categoryNames}
+                sources={sources}
+                onEdit={(lines, choice) => {
+                  // The plan rows' lines are the STATEMENT-level row
+                  // indexes (row 0 → line 2): the row key is the preview
+                  // row's own ``date|description`` at index ``line - 2``.
+                  for (const line of lines) {
+                    const row = bankRowsList[line - 2];
+                    if (row === undefined) continue;
+                    const rowKey = bankRowKey(row);
+                    if (choice.category !== null)
+                      onRowCategoryOverride?.(rowKey, choice.category);
+                    if (choice.sourceId !== undefined)
+                      onRowSourceOverride?.(rowKey, choice.sourceId);
+                    if (choice.accountId !== undefined)
+                      onRowAccountOverride?.(rowKey, choice.accountId);
+                  }
+                  onProcess?.();
+                }}
+                rowKeyOf={(row: ProcessedRow) => row.line}
+              />
+            ) : (
+              <DataTable<BankRow>
+                data={bankRowsList}
+                columns={makeBankPreviewColumns({
+                  overrides: rowCategoryOverrides,
+                  sourceOverrides: rowSourceOverrides,
+                  categories: categoryNames,
+                  sources,
+                  onOverride: (rowKey, category) =>
+                    onRowCategoryOverride?.(rowKey, category),
+                  onSourceOverride: (rowKey, sourceId) =>
+                    onRowSourceOverride?.(rowKey, sourceId),
+                })}
+                height={420}
+                emptyMessage="No transaction rows were found in this statement."
+                editable
+                onBulkApply={(rows, columnId, value) => {
+                  if (columnId === "category") {
+                    for (const row of rows)
+                      onRowCategoryOverride?.(bankRowKey(row), value);
+                    return Promise.resolve();
+                  }
+                  if (columnId === "source") {
+                    for (const row of rows)
+                      onRowSourceOverride?.(
+                        bankRowKey(row),
+                        value === "" ? null : Number(value),
+                      );
+                    return Promise.resolve();
+                  }
                   return Promise.resolve();
-                }
-                if (columnId === "source") {
-                  for (const row of rows)
-                    onRowSourceOverride?.(
-                      bankRowKey(row),
-                      value === "" ? null : Number(value),
-                    );
-                  return Promise.resolve();
-                }
-                return Promise.resolve();
-              }}
-              getRowId={(row) => bankRowKey(row)}
-            />
+                }}
+                getRowId={(row) => bankRowKey(row)}
+              />
+            )}
             {onSuggest !== undefined && (
               <AiCategorySuggestionsCard
                 onSuggest={onSuggest}
@@ -1030,6 +1073,25 @@ export function DocumentImportItem({
         )}
 
         <div className="flex flex-wrap items-center gap-2">
+          {kind === "bank_statement" &&
+            preview !== null &&
+            onProcess !== undefined && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={onProcess}
+                disabled={busy || item.processed !== null}
+              >
+                {item.status === "processing" ? (
+                  <RefreshCw className="size-3.5 animate-spin" />
+                ) : (
+                  <Upload className="size-3.5" />
+                )}
+                {item.status === "processing"
+                  ? "Processing…"
+                  : "Send to Processing"}
+              </Button>
+            )}
           {item.status !== "committed" && (
             <Button
               type="button"

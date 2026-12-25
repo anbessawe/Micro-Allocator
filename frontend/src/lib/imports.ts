@@ -5,6 +5,7 @@ import type {
   ImportCommitRow,
   ImportPreview,
   ImportPreviewRow,
+  ProcessedInputRow,
 } from "@/types";
 
 /**
@@ -55,6 +56,46 @@ export function fallbackRows(preview: ImportPreview): ImportPreviewRow[] {
       !row.duplicate &&
       row.category_source === "fallback",
   );
+}
+
+/**
+ * §12.7zp: build the PROCESSING-stage input rows from a preview.
+ *
+ * Same row filters as :func:`buildCommitRows` (skip error/duplicate rows,
+ * skip unresolved "new" proposals, skip empty categories) but the input
+ * rows carry the review state the backend's dry run needs: the category
+ * source, the review-selected ``source_id`` and the Edit-Selected dialog's
+ * per-row ``account_id`` re-link. The rows go straight into
+ * ``POST /api/imports/process``; the returned plan's line numbers align
+ * with the preview's.
+ */
+export function buildProcessRows(
+  preview: ImportPreview,
+  overrides: Record<number, string>,
+  sourceOverrides: Record<number, number | null> = {},
+  accountOverrides: Record<number, number | null> = {},
+): ProcessedInputRow[] {
+  const rows: ProcessedInputRow[] = [];
+  for (const row of preview.rows) {
+    if (row.errors.length > 0 || row.duplicate) continue;
+    const override = overrides[row.line];
+    if (row.category_source === "new" && override === undefined) continue;
+    const category = override ?? row.category ?? "";
+    if (category === "") continue;
+    const sourceId = sourceOverrides[row.line] ?? null;
+    const accountId = accountOverrides[row.line] ?? null;
+    rows.push({
+      line: row.line,
+      date: row.date,
+      description: row.description,
+      amount: row.amount,
+      category,
+      category_source: row.category_source,
+      source_id: sourceId,
+      account_id: accountId,
+    });
+  }
+  return rows;
 }
 
 /** Rows the backend rejected with at least one parse error. */

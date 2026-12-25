@@ -677,6 +677,12 @@ class ImportCommitRow(BaseModel):
     #: no post-commit bind round-trip. ``None`` leaves the row
     #: ``Unassigned``; the commit validates the source exists.
     source_id: Optional[int] = None
+    #: §12.7zp: the existing accounts row THIS row belongs to (the Edit
+    #: Selected dialog's per-row re-link). When set it wins over the
+    #: request-level ``account_id`` bind and drives the row's bucket
+    #: derivation; ``None`` falls back to the request-level bind (the
+    #: commit validates the id exists).
+    account_id: Optional[int] = None
 
     @field_validator("amount", mode="before")
     @classmethod
@@ -698,6 +704,8 @@ class ImportCommitRequest(BaseModel):
     account: str = Field(default="", max_length=80)
     #: S1 binding: the accounts row the committed rows belong to; null
     #: leaves the rows unbound (backfilled later from Banking settings).
+    #: §12.7zp: a row-level ``account_id`` (the Edit Selected dialog's
+    #: re-link) wins over this bind for that row alone.
     account_id: Optional[int] = None
     filename: str = Field(default="", max_length=200)
     #: Transaction source label; defaults to ``"CSV Import"`` for the CSV
@@ -722,6 +730,113 @@ class ImportCommitResult(BaseModel):
     #: S2: transfer rows created by this commit (paired legs linked via
     #: ``Transaction.transfer_pair_id``).
     transfers_created: int = 0
+
+
+class ProcessedRow(BaseModel):
+    """§12.7zp: one row as the PROCESSING stage would commit it.
+
+    The dry-run plan row — every derivation the commit will apply (bucket,
+    account, transfer pairing) computed by the SAME functions the commit
+    uses, so the processed review grid shows the final shape before the
+    user commits. ``line`` aligns with the preview row's line number.
+    """
+
+    line: int
+    date: str
+    description: str
+    amount: str
+    #: The resolved category (override when set, else the preview's
+    #: suggestion); null when no category could be derived.
+    category: Optional[str] = None
+    #: The category-suggestion source (same vocabulary as preview rows).
+    category_source: str
+    #: §12.7zo: the bucket the commit will tag the transaction with
+    #: (account kind → generic label → category bucket); null = untagged.
+    bucket: Optional[str] = None
+    #: The accounts row the transaction binds to — the row-level re-link
+    #: when set, else the request-level bind; null = unbound.
+    account_id: Optional[int] = None
+    #: The accounts row the transaction binds to, resolved for display.
+    account: Optional[AccountResponse] = None
+    #: The review-selected income source (null = unassigned).
+    source_id: Optional[int] = None
+    #: §12.7zp transfer legs: ``"outflow"``, ``"inflow"`` when the row is
+    #: one half of a completed transfer pair, ``"transfer"`` when it is an
+    #: unpaired transfer leg (the commit stamps it, the Banking backfill
+    #: completes it later), null for non-transfer rows.
+    leg: Optional[Literal["outflow", "inflow", "transfer"]] = None
+    #: The partner line of this row's transfer pair (both legs carry each
+    #: other's line); null for unpaired rows.
+    leg_partner_line: Optional[int] = None
+    #: The row is already recorded (dedupe hash) — the commit skips it.
+    duplicate: bool = False
+    #: Validation errors the commit would raise on this row (empty = the
+    #: row commits cleanly).
+    errors: List[str] = []
+
+
+class ProcessedInputRow(BaseModel):
+    """One reviewed row going INTO the processing stage (dry run)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    line: int = Field(ge=1)
+    date: date
+    description: str = Field(min_length=1, max_length=300)
+    amount: Decimal
+    category: str = Field(min_length=1, max_length=80)
+    category_source: Literal["bank", "mapped", "new", "rule", "fallback"] = (
+        "fallback"
+    )
+    source_id: Optional[int] = None
+    #: The row-level account re-link (Edit Selected dialog); None = the
+    #: request-level bind applies.
+    account_id: Optional[int] = None
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def _validate_amount(cls, value: object) -> Decimal:
+        parsed = _strict_decimal(value, "amount")
+        if parsed == Decimal("0.00"):
+            raise ValueError("Imported transaction amount must not be zero")
+        return parsed
+
+    @field_validator("description", "category", mode="before")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+
+class ImportProcessRequest(BaseModel):
+    """§12.7zp: the processing request — the reviewed rows + their binds."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    account: str = Field(default="", max_length=80)
+    #: The request-level bind (the preview's account match); per-row
+    #: ``account_id`` overrides win where set.
+    account_id: Optional[int] = None
+    rows: List[ProcessedInputRow] = Field(min_length=1, max_length=MAX_IMPORT_ROWS)
+
+    @field_validator("account")
+    @classmethod
+    def _strip_account(cls, value: str) -> str:
+        return value.strip()
+
+
+class ImportProcessResponse(BaseModel):
+    """The processing result — one planned row per input row."""
+
+    rows: List[ProcessedRow]
+    #: Rows the commit would insert (not duplicates, no errors).
+    importable: int
+    #: Rows already recorded (dedupe-skipped).
+    duplicates: int
+    #: Completed transfer pairs the commit would create.
+    transfers_created: int
+    #: Warnings for the review UI (a row the commit would reject, the
+    #: account-less import note, …).
+    warnings: List[str] = []
 
 
 class ImportBatchResponse(BaseModel):

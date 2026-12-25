@@ -17,6 +17,8 @@ import type {
   ImportCommitResult,
   ImportPreview,
   ImportPreviewRow,
+  ImportProcessResult,
+  ProcessedRow,
   IncomeSource,
 } from "@/types";
 
@@ -1050,6 +1052,295 @@ describe("ImportsInbox — create-category refresh", () => {
         .mock.calls.filter(([path]) => path === "/api/tracker/categories").length;
       expect(after).toBeGreaterThan(before);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// §12.7zp: the process-POST wiring (Send to Processing on both pipelines)
+// ---------------------------------------------------------------------------
+
+describe("ImportsInbox — CSV processing (§12.7zp)", () => {
+  function processedResult(
+    rows: Partial<ProcessedRow>[] = [],
+  ): ImportProcessResult {
+    return {
+      rows: rows.map((row, index) => ({
+        // The CSV backend plan rows carry the INPUT's preview line (1-based,
+        // same numbering the preview grid uses) — the Edit-Selected dialog's
+        // override maps key by that line. (The bank pipeline re-stamps to
+        // statement-level line 2 for row 0; its fixture sets it inline.)
+        line: index + 1,
+        date: "2026-01-15",
+        description: "Coffee shop",
+        amount: "-4.50",
+        category: "Food & Dining",
+        category_source: "bank",
+        bucket: "payment",
+        account_id: null,
+        account: null,
+        source_id: null,
+        leg: null,
+        leg_partner_line: null,
+        duplicate: false,
+        errors: [],
+        ...row,
+      })),
+      importable: rows.length,
+      duplicates: 0,
+      transfers_created: 0,
+      warnings: [],
+    };
+  }
+
+  it("posts the reviewed rows to /api/imports/process and renders the plan", async () => {
+    stubApi({
+      csvPreview: csvPreview([previewRow()]),
+    });
+    // The process route returns a plan with one resolved row.
+    const processResponse = processedResult([{}]);
+    vi.mocked(api.post).mockImplementation((path: string): Promise<unknown> => {
+      if (path === "/api/imports/preview") {
+        return Promise.resolve(csvPreview([previewRow()]));
+      }
+      if (path === "/api/imports/process") {
+        return Promise.resolve(processResponse);
+      }
+      return Promise.resolve({});
+    });
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("exports/capital-one-2026.csv", "date,amount")]);
+    await waitFor(() => {
+      expect(screen.getByText("exports/capital-one-2026.csv")).toBeInTheDocument();
+    });
+    fireEvent.click(
+      within(itemCard("exports/capital-one-2026.csv")).getByRole("button", {
+        name: /^Preview$/i,
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText("Coffee shop")).toBeInTheDocument();
+    });
+    // Send to Processing → the POST → the processed grid replaces the preview.
+    fireEvent.click(
+      within(itemCard("exports/capital-one-2026.csv")).getByRole("button", {
+        name: "Send to Processing",
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        vi
+          .mocked(api.post)
+          .mock.calls.some(([path]) => path === "/api/imports/process"),
+      ).toBe(true);
+    });
+    await waitFor(() => {
+      expect(
+        within(itemCard("exports/capital-one-2026.csv")).getByText(/Processed review/),
+      ).toBeInTheDocument();
+    });
+    const processBody = vi
+      .mocked(api.post)
+      .mock.calls.find(([path]) => path === "/api/imports/process")?.[1] as {
+        rows?: Record<string, unknown>[];
+        account?: string;
+      };
+    expect(processBody["account"]).toBe("capital-one-2026");
+    expect(processBody["rows"]).toEqual([
+      {
+        line: 1,
+        date: "2026-01-15",
+        description: "Coffee shop",
+        amount: "-4.50",
+        category: "Food & Dining",
+        category_source: "bank",
+        source_id: null,
+        account_id: null,
+      },
+    ]);
+  });
+
+  it("carries the account re-link into the process POST (§12.7zp)", async () => {
+    const account: Account = {
+      id: 11,
+      institution: "Navy Federal",
+      kind: "checking",
+      account_number: "7077096985",
+      label: "NFCU EveryDay Checking",
+      is_asset: true,
+      interest_rate_percent: null,
+      lender: "",
+      loan_number: "",
+      notes: "",
+      transaction_count: 0,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    stubApi({
+      csvPreview: csvPreview([previewRow()]),
+      accounts: [account],
+    });
+    vi.mocked(api.post).mockImplementation((path: string): Promise<unknown> => {
+      if (path === "/api/imports/preview") {
+        return Promise.resolve(csvPreview([previewRow()]));
+      }
+      if (path === "/api/imports/process") {
+        return Promise.resolve(processedResult([{}]));
+      }
+      return Promise.resolve({});
+    });
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("exports/capital-one-2026.csv", "date,amount")]);
+    await waitFor(() => {
+      expect(screen.getByText("exports/capital-one-2026.csv")).toBeInTheDocument();
+    });
+    fireEvent.click(
+      within(itemCard("exports/capital-one-2026.csv")).getByRole("button", {
+        name: /^Preview$/i,
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText("Coffee shop")).toBeInTheDocument();
+    });
+    fireEvent.click(
+      within(itemCard("exports/capital-one-2026.csv")).getByRole("button", {
+        name: "Send to Processing",
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        vi
+          .mocked(api.post)
+          .mock.calls.some(([path]) => path === "/api/imports/process"),
+      ).toBe(true);
+    });
+    // Open the Edit Selected dialog and re-link the row to account 11.
+    const checkboxes = screen.getAllByLabelText(/Select row/);
+    fireEvent.click(checkboxes[0] as HTMLElement);
+    fireEvent.click(screen.getByRole("button", { name: /Edit selected \(1\)/ }));
+    fireEvent.click(screen.getByLabelText("Account to apply"));
+    fireEvent.click(screen.getByRole("option", { name: "NFCU EveryDay Checking" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    // The dialog routes the override + re-runs the process POST; the second
+    // POST carries the account_id re-link.
+    await waitFor(() => {
+      const processes = vi
+        .mocked(api.post)
+        .mock.calls.filter(([path]) => path === "/api/imports/process");
+      expect(processes.length).toBeGreaterThanOrEqual(2);
+    });
+    const lastBody = vi
+      .mocked(api.post)
+      .mock.calls.filter(([path]) => path === "/api/imports/process")
+      .pop()
+      ?. [1] as { rows?: Record<string, unknown>[] };
+    expect(lastBody["rows"]).toEqual([
+      {
+        line: 1,
+        date: "2026-01-15",
+        description: "Coffee shop",
+        amount: "-4.50",
+        category: "Food & Dining",
+        category_source: "bank",
+        source_id: null,
+        account_id: 11,
+      },
+    ]);
+  });
+});
+
+describe("ImportsInbox — bank statement processing (§12.7zp)", () => {
+  it("posts the statement fields + rows to /api/documents/process", async () => {
+    const bankPreview: DocumentPreview = {
+      kind: "bank_statement",
+      filename: "statement.pdf",
+      source: "pdf-text-layer",
+      page_count: 1,
+      duplicate: false,
+      duplicate_of: null,
+      warnings: [],
+      fields: {
+        account: "Navy Federal Checking",
+        rows: [
+          { date: "2026-01-05", description: "COFFEE SHOP", amount: "-4.50" },
+        ],
+        rows_status: [{ duplicate: false, errors: [] }],
+      },
+      ocr_confidence: null,
+    };
+    const bankProcessed: ImportProcessResult = {
+      rows: [
+        {
+          line: 2,
+          date: "2026-01-05",
+          description: "COFFEE SHOP",
+          amount: "-4.50",
+          category: "Food & Dining",
+          category_source: "bank",
+          bucket: "payment",
+          account_id: null,
+          account: null,
+          source_id: null,
+          leg: null,
+          leg_partner_line: null,
+          duplicate: false,
+          errors: [],
+        },
+      ],
+      importable: 1,
+      duplicates: 0,
+      transfers_created: 0,
+      warnings: [],
+    };
+    stubApi({
+      previews: { "statement.pdf": bankPreview },
+    });
+    vi.mocked(api.post).mockImplementation((path: string): Promise<unknown> => {
+      if (path === "/api/documents/preview") {
+        return Promise.resolve(bankPreview);
+      }
+      if (path === "/api/documents/process") {
+        return Promise.resolve(bankProcessed);
+      }
+      return Promise.resolve({});
+    });
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("statements/statement.pdf", "pdf body", { type: "application/pdf" })]);
+    await waitFor(() => {
+      expect(screen.getByText("statements/statement.pdf")).toBeInTheDocument();
+    });
+    // The bank item auto-previews; wait for the Send to Processing button.
+    await waitFor(() => {
+      expect(
+        within(itemCard("statements/statement.pdf")).getByRole("button", {
+          name: "Send to Processing",
+        }),
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(
+      within(itemCard("statements/statement.pdf")).getByRole("button", {
+        name: "Send to Processing",
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        vi
+          .mocked(api.post)
+          .mock.calls.some(([path]) => path === "/api/documents/process"),
+      ).toBe(true);
+    });
+    await waitFor(() => {
+      expect(
+        within(itemCard("statements/statement.pdf")).getByText("1 importable"),
+      ).toBeInTheDocument();
+    });
+    const processBody = vi
+      .mocked(api.post)
+      .mock.calls.find(([path]) => path === "/api/documents/process")?.[1] as {
+        kind?: string;
+        fields?: Record<string, unknown>;
+      };
+    expect(processBody["kind"]).toBe("bank_statement");
+    expect(processBody["fields"]).toBeTruthy();
   });
 });
 

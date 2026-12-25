@@ -21,6 +21,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import select
@@ -147,10 +148,26 @@ def banking_balance_forecast(
 # ---------------------------------------------------------------------------
 
 
+#: §12.7zp: a lender's parenthetical suffix (``Navy Federal Credit Union
+#: (NFCU)``) is noise the statement extractors emit inconsistently — the
+#: SAME loan lands under two keys and the debt summary shows the loan
+#: twice (one with the newer statements, one stale). The key strips the
+#: trailing parenthetical so both names collapse to one loan; the
+#: display lender (the newest statement's own text) still shows verbatim.
+_LENDER_SUFFIX_RE = re.compile(r"\s*\([^()]*\)\s*$")
+
+
 def _loan_key(statement: MortgageStatement) -> Tuple[str, str]:
-    """The loan identity: ``(lender, loan_number)`` — two mortgages, two keys."""
+    """The loan identity: ``(lender, loan_number)`` — two mortgages, two keys.
+
+    §12.7zp: the lender is normalized — whitespace-collapsed, lowercased,
+    and any trailing parenthetical stripped — so ``Navy Federal Credit
+    Union`` and ``Navy Federal Credit Union (NFCU)`` key to ONE loan.
+    """
     return (
-        statement.lender.strip().lower(),
+        _LENDER_SUFFIX_RE.sub(
+            "", statement.lender.strip(),
+        ).strip().lower(),
         statement.loan_number.strip(),
     )
 

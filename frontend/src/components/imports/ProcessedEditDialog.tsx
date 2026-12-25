@@ -1,0 +1,244 @@
+import { useEffect, useState } from "react";
+
+import { Field } from "@/components/forms/Field";
+import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import type { Account, IncomeSource, ProcessedRow } from "@/types";
+
+/** The "no change" sentinel for the dialog's selects. */
+const KEEP_VALUE = "__keep__";
+
+/** What the dialog applies to every selected row. */
+export interface ProcessedEditChoice {
+  /** The category the rows take (null = keep each row's own). */
+  category: string | null;
+  /** The account the rows re-link to (null = keep each row's own). */
+  accountId: number | null;
+  /** The income source the rows take (null = keep each row's own). */
+  sourceId: number | null;
+}
+
+/** The most common non-null value among the selected rows — the dialog's
+ *  initial selection (so an edit pre-fills with what the rows already
+ *  share instead of a blank). */
+function commonValue<T>(rows: ProcessedRow[], pick: (row: ProcessedRow) => T | null): T | null {
+  const counts = new Map<T, number>();
+  for (const row of rows) {
+    const value = pick(row);
+    if (value === null) continue;
+    counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  let best: T | null = null;
+  let bestCount = 0;
+  for (const [value, count] of counts) {
+    if (count > bestCount) {
+      best = value;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
+/**
+ * §12.7zp: the "Edit Selected" dialog — one form applied to every selected
+ * row of the processed grid (Category / Account / Source). The bucket is
+ * READ-ONLY: the plan derives it (account kind → statement label →
+ * category bucket), so the dialog shows what the selected rows will derive
+ * ("will derive: X") instead of offering a second control. Applying the
+ * choice re-previews the plan server-side (the parent re-runs the process
+ * POST) and the grid refreshes.
+ *
+ * The dialog never commits on its own — "Apply" hands the choice back to
+ * the parent (per-row overrides), which re-sends the rows to processing.
+ */
+export function ProcessedEditDialog({
+  rows,
+  accounts,
+  categories,
+  sources,
+  onApply,
+  onCancel,
+}: {
+  /** The selected rows (the dialog pre-fills from their common values). */
+  rows: ProcessedRow[];
+  /** The accounts for the re-link Select. */
+  accounts: Account[];
+  /** The category names for the Category Select. */
+  categories: string[];
+  /** The income sources for the Source Select. */
+  sources: IncomeSource[];
+  /** Apply the choice to every selected row. */
+  onApply: (choice: ProcessedEditChoice) => void;
+  /** Close without applying. */
+  onCancel: () => void;
+}) {
+  const initialCategory = commonValue(rows, (row) => row.category);
+  const initialAccountId = commonValue(rows, (row) => row.account_id);
+  const initialSourceId = commonValue(rows, (row) => row.source_id);
+  const [category, setCategory] = useState<string>(
+    initialCategory ?? KEEP_VALUE,
+  );
+  const [accountId, setAccountId] = useState<number | "keep">(
+    initialAccountId ?? "keep",
+  );
+  const [sourceId, setSourceId] = useState<number | "keep">(
+    initialSourceId ?? "keep",
+  );
+  const [busy, setBusy] = useState(false);
+
+  // Pre-fill on every open (the selection changes while the dialog is
+  // closed; a stale form would apply the wrong common value).
+  useEffect(() => {
+    setCategory(initialCategory ?? KEEP_VALUE);
+    setAccountId(initialAccountId ?? "keep");
+    setSourceId(initialSourceId ?? "keep");
+    setBusy(false);
+    // The rows' common values are the form's seed; re-run when the rows
+    // identity changes (the parent re-renders the dialog per selection).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows]);
+
+  // The bucket the selected rows will derive — the most common bucket
+  // among them (the derivation is per-row; the dialog states it plainly).
+  const derivedBucket = commonValue(rows, (row) => row.bucket);
+
+  const sortedSources = [...sources].sort((left, right) =>
+    left.name.localeCompare(right.name),
+  );
+
+  function submit() {
+    setBusy(true);
+    onApply({
+      category: category === KEEP_VALUE ? null : category,
+      accountId: accountId === "keep" ? null : accountId,
+      sourceId: sourceId === "keep" ? null : sourceId,
+    });
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-foreground/40 p-4 sm:items-center"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onCancel();
+      }}
+    >
+      <div
+        className="w-full max-w-md space-y-4 rounded-lg border bg-background p-5 shadow-lg"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="process-edit-title"
+      >
+        <div className="space-y-1">
+          <h2 id="process-edit-title" className="text-lg font-semibold">
+            Edit {rows.length} selected row{rows.length === 1 ? "" : "s"}
+          </h2>
+          <p className="text-xs text-muted-foreground">
+            The choice applies to every selected row; rows you do not touch
+            keep their own values. Applying re-previews the plan.
+          </p>
+        </div>
+
+        <Field label="Category" htmlFor="process-edit-category">
+          <Select
+            value={category}
+            onValueChange={setCategory}
+            disabled={busy}
+          >
+            <SelectTrigger
+              id="process-edit-category"
+              aria-label="Category to apply"
+            >
+              <SelectValue placeholder="Keep each row's own" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={KEEP_VALUE}>Keep each row's own</SelectItem>
+              {categories.map((name) => (
+                <SelectItem key={name} value={name}>
+                  {name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+
+        <Field label="Account" htmlFor="process-edit-account">
+          <Select
+            value={String(accountId)}
+            onValueChange={(value) =>
+              setAccountId(value === KEEP_VALUE ? "keep" : Number(value))
+            }
+            disabled={busy}
+          >
+            <SelectTrigger
+              id="process-edit-account"
+              aria-label="Account to apply"
+            >
+              <SelectValue placeholder="Keep each row's own" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={KEEP_VALUE}>Keep each row's own</SelectItem>
+              {accounts.map((account) => (
+                <SelectItem key={account.id} value={String(account.id)}>
+                  {account.label.trim() !== ""
+                    ? account.label
+                    : `${account.institution} ${account.account_number}`}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+
+        <Field label="Source" htmlFor="process-edit-source">
+          <Select
+            value={String(sourceId)}
+            onValueChange={(value) =>
+              setSourceId(value === KEEP_VALUE ? "keep" : Number(value))
+            }
+            disabled={busy}
+          >
+            <SelectTrigger id="process-edit-source" aria-label="Source to apply">
+              <SelectValue placeholder="Keep each row's own" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={KEEP_VALUE}>Keep each row's own</SelectItem>
+              {sortedSources.map((source) => (
+                <SelectItem key={source.id} value={String(source.id)}>
+                  {source.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+
+        <p className="text-xs text-muted-foreground">
+          Bucket:{" "}
+          <span className="font-medium text-foreground">
+            {derivedBucket === null ? "untagged" : `will derive: ${derivedBucket}`}
+          </span>
+          {" (derived from the account/category — read-only)."}
+        </p>
+
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={onCancel}
+            disabled={busy}
+          >
+            Cancel
+          </Button>
+          <Button type="button" onClick={submit} disabled={busy}>
+            {busy ? "Applying…" : "Apply"}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}

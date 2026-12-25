@@ -2577,3 +2577,277 @@ def test_commit_rejects_an_unknown_source_id(client: TestClient) -> None:
     assert "Unknown income source '999'" in response.json()["detail"]
     # Nothing was inserted.
     assert client.get("/api/tracker/transactions").json() == []
+
+
+# ---------------------------------------------------------------------------
+# §12.7zp: the processing stage (POST /api/imports/process)
+# ---------------------------------------------------------------------------
+
+
+def _process_rows(
+    client: TestClient, rows: list, **extra: object
+) -> dict:
+    """POST /api/imports/process with the given rows (dry run)."""
+    body: dict = {"account": "checking", "rows": rows}
+    body.update(extra)
+    response = client.post("/api/imports/process", json=body)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_process_returns_the_planned_shape(client: TestClient) -> None:
+    """The dry run returns every row's final shape WITHOUT inserting.
+
+    The plan rows carry the resolved category + its suggestion source, the
+    bucket (the bound savings account → deposit), and no leg for a
+    non-transfer row — exactly what the commit will stamp. The process is
+    read-only: no transaction lands.
+    """
+    from api.database import SessionLocal
+
+    _login(client)
+    savings = _create_account(client, "savings", "Process Savings")
+    response = client.post(
+        "/api/imports/process",
+        json={
+            "account": "checking",
+            "account_id": savings["id"],
+            "rows": [
+                {
+                    "line": 2,
+                    "date": "2026-03-10",
+                    "description": "ACME PAYROLL",
+                    "amount": "2500.00",
+                    "category": "Salary",
+                    "category_source": "bank",
+                },
+                {
+                    "line": 3,
+                    "date": "2026-03-12",
+                    "description": "COFFEE SHOP",
+                    "amount": "-4.50",
+                    "category": "Food & Dining",
+                    "category_source": "bank",
+                },
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["importable"] == 2
+    assert body["duplicates"] == 0
+    assert body["transfers_created"] == 0
+    assert len(body["rows"]) == 2
+    payroll, coffee = body["rows"]
+    assert payroll["line"] == 2
+    assert payroll["category"] == "Salary"
+    assert payroll["category_source"] == "bank"
+    # The bound savings account → deposit bucket (the plan shows it).
+    assert payroll["bucket"] == "deposit"
+    assert payroll["account_id"] == savings["id"]
+    assert payroll["account"] is not None
+    assert payroll["account"]["id"] == savings["id"]
+    assert payroll["leg"] is None
+    assert payroll["leg_partner_line"] is None
+    assert payroll["duplicate"] is False
+    assert payroll["errors"] == []
+    assert coffee["bucket"] == "deposit"
+    with SessionLocal() as db:
+        assert db.query(models.Transaction).count() == 0
+
+
+def test_process_flags_duplicates_and_errors(client: TestClient) -> None:
+    """A row already recorded is flagged duplicate; an unknown category
+    rides the row's own error (the commit would 400 on it)."""
+    from api.database import SessionLocal
+
+    _login(client)
+    # Record the payroll row once so the process run sees it as a
+    # duplicate (the same import_hash the commit would compute).
+    preview = _preview(client, BUCKET_CSV, account="checking")
+    rows = [
+        {
+            "line": row["line"],
+            "date": row["date"],
+            "description": row["description"],
+            "amount": row["amount"],
+            "category": row["category"],
+        }
+        for row in preview["rows"]
+        if not row["errors"] and not row["duplicate"]
+    ]
+    committed = client.post(
+        "/api/imports/commit",
+        json={"account": "checking", "filename": "proc.csv", "rows": rows},
+    )
+    assert committed.status_code == 201, committed.text
+
+    body = _process_rows(
+        client,
+        [
+            {
+                "line": 2,
+                "date": "2026-03-10",
+                "description": "ACME PAYROLL",
+                "amount": "2500.00",
+                "category": "Salary",
+            },
+            {
+                "line": 3,
+                "date": "2026-03-12",
+                # A row the commit never saw (its own hash), so the only
+                # failure here is the unknown category.
+                "description": "GROCERY MART",
+                "amount": "-60.00",
+                "category": "Not A Category",
+            },
+        ],
+    )
+    assert body["importable"] == 0
+    assert body["duplicates"] == 1
+    duplicate_row, bad_row = body["rows"]
+    assert duplicate_row["duplicate"] is True
+    assert duplicate_row["errors"] == []
+    assert bad_row["duplicate"] is False
+    assert any("unknown category" in error for error in bad_row["errors"])
+    assert any("Not A Category" in warning for warning in body["warnings"])
+
+
+def test_process_rejects_an_unknown_account(client: TestClient) -> None:
+    """A bad request-level account id 400s the whole payload (the commit's
+    behavior), not a silent unbound row."""
+    _login(client)
+    response = client.post(
+        "/api/imports/process",
+        json={
+            "account": "checking",
+            "account_id": 999,
+            "rows": [
+                {
+                    "line": 2,
+                    "date": "2026-03-10",
+                    "description": "ACME PAYROLL",
+                    "amount": "2500.00",
+                    "category": "Salary",
+                },
+            ],
+        },
+    )
+    assert response.status_code == 400, response.text
+    assert "Unknown account '999'" in response.json()["detail"]
+
+
+def test_process_pairs_transfer_legs_and_stamps_the_partner_line(
+    client: TestClient,
+) -> None:
+    """Two same-date opposite-sign transfer rows pair in the plan: each
+    leg carries ``outflow``/``inflow`` and the partner's line, and the
+    response counts the pair."""
+    _login(client)
+    body = _process_rows(
+        client,
+        [
+            {
+                "line": 2,
+                "date": "2026-03-10",
+                "description": "Transfer From Shares",
+                "amount": "6087.02",
+                "category": "Transfers",
+            },
+            {
+                "line": 3,
+                "date": "2026-03-10",
+                "description": "Transfer To Checking",
+                "amount": "-6087.02",
+                "category": "Transfers",
+            },
+        ],
+    )
+    assert body["transfers_created"] == 1
+    assert body["importable"] == 2
+    first, second = body["rows"]
+    # The negative leg is the outflow (money leaves); each carries the
+    # other's line.
+    assert first["leg"] == "inflow"
+    assert first["leg_partner_line"] == 3
+    assert second["leg"] == "outflow"
+    assert second["leg_partner_line"] == 2
+
+
+def test_process_per_row_account_relink_wins_over_the_request_bind(
+    client: TestClient,
+) -> None:
+    """A row carrying its own ``account_id`` (the Edit Selected dialog's
+    re-link) resolves to THAT account — the bucket and the resolved
+    account row follow the re-link, not the request-level bind."""
+    from api.database import SessionLocal
+
+    _login(client)
+    savings = _create_account(client, "savings", "Relink Savings")
+    mortgage = _create_account(client, "mortgage", "Relink Mortgage")
+    response = client.post(
+        "/api/imports/process",
+        json={
+            "account": "checking",
+            "account_id": savings["id"],
+            "rows": [
+                {
+                    "line": 2,
+                    "date": "2026-03-10",
+                    "description": "NEWREZ ACH",
+                    "amount": "-1850.00",
+                    "category": "Mortgage",
+                    # The row-level re-link: this row belongs to the
+                    # mortgage account, not the request-level bind.
+                    "account_id": mortgage["id"],
+                },
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    planned = body["rows"][0]
+    assert planned["account_id"] == mortgage["id"]
+    assert planned["account"] is not None
+    assert planned["account"]["id"] == mortgage["id"]
+    # Mortgage kind → loan bucket (the re-link drives the derivation).
+    assert planned["bucket"] == "loan"
+    with SessionLocal() as db:
+        assert db.query(models.Transaction).count() == 0
+
+
+def test_process_carries_the_review_selected_source_id(
+    client: TestClient,
+) -> None:
+    """§12.7zo: the review-selected income source rides the process row
+    (the commit stamps the same id on the transaction)."""
+    _login(client)
+    employer = client.post(
+        "/api/incomes/sources", json={"name": "Acme Corp", "kind": "w2_employer"}
+    )
+    assert employer.status_code == 201, employer.text
+    employer_id = employer.json()["id"]
+    body = _process_rows(
+        client,
+        [
+            {
+                "line": 2,
+                "date": "2026-03-10",
+                "description": "ACME PAYROLL",
+                "amount": "2500.00",
+                "category": "Salary",
+                "source_id": employer_id,
+            },
+        ],
+    )
+    planned = body["rows"][0]
+    assert planned["source_id"] == employer_id
+
+
+def test_process_requires_a_row(client: TestClient) -> None:
+    """An empty rows list 422s at the schema (the commit's guard)."""
+    _login(client)
+    response = client.post(
+        "/api/imports/process", json={"account": "checking", "rows": []}
+    )
+    assert response.status_code == 422, response.text

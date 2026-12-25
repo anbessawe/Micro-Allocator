@@ -25,6 +25,8 @@ from api.schemas import (
     ImportCommitResult,
     ImportPreviewRequest,
     ImportPreviewResponse,
+    ImportProcessRequest,
+    ImportProcessResponse,
     MerchantRuleCreate,
     MerchantRuleResponse,
     MerchantRuleUpdate,
@@ -68,6 +70,25 @@ def commit_import(
     """Insert approved statement rows in one transaction, skipping duplicates."""
     try:
         return imports_service.commit_import(db, payload)
+    except ValueError as exc:
+        raise bad_request(exc) from exc
+
+
+@router.post("/process", response_model=ImportProcessResponse)
+def process_import(
+    payload: ImportProcessRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> ImportProcessResponse:
+    """§12.7zp: the dry-run plan — every derivation the commit applies.
+
+    The processed review step: the same sign validation, dedupe, bucket
+    derivation and transfer pairing as the commit, returned per row
+    WITHOUT inserting anything. The commit that follows consumes the same
+    plan, so what the processed grid shows is exactly what lands.
+    """
+    try:
+        return imports_service.process_import(db, payload)
     except ValueError as exc:
         raise bad_request(exc) from exc
 

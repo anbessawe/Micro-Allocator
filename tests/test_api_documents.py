@@ -2988,3 +2988,315 @@ def test_mortgage_planner_horizon_truncation(client: TestClient) -> None:
     assert client.get(
         PLANNER_URL + f"?statement_id={statement.id}&months=601"
     ).status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# §12.7zp: the bank statement's processing stage (POST /api/documents/process)
+# ---------------------------------------------------------------------------
+
+
+def _create_account(client: TestClient, kind: str, label: str) -> dict:
+    """Create one account and return its response row."""
+    response = client.post(
+        "/api/accounts",
+        json={
+            "institution": "Test Bank",
+            "kind": kind,
+            # The duplicate key is (institution, digits-only number) — an
+            # empty number is one shared bucket per institution, so each
+            # fixture account gets its own distinct digits.
+            "account_number": str(2000 + abs(hash(label)) % 7999),
+            "label": label,
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _process_bank(
+    client: TestClient,
+    monkeypatch=None,
+    *,
+    fields: dict,
+    kind: str = "bank_statement",
+) -> object:
+    """POST /api/documents/process with edited fields (dry run)."""
+    return client.post(
+        "/api/documents/process",
+        json={
+            "filename": "process-statement.txt",
+            "content_type": "text/plain",
+            "text": "Bank statement for processing testing",
+            "kind": kind,
+            "fields": fields,
+        },
+    )
+
+
+def test_process_bank_returns_the_planned_shape(
+    client: TestClient, monkeypatch
+) -> None:
+    """The dry run returns every row's final shape WITHOUT inserting.
+
+    The plan rows carry the resolved category (the review-selected one
+    wins over the merchant rules), the bucket (the statement's generic
+    account label → deposit) and no leg for a non-transfer row — exactly
+    what the commit will stamp. Nothing lands in the DB (no batch, no
+    transaction).
+    """
+    from api.database import SessionLocal
+
+    _login(client)
+    response = _process_bank(
+        client,
+        monkeypatch,
+        fields={
+            "account": "checking",
+            "rows": [
+                {
+                    "date": "2026-01-15",
+                    "description": "ACME PAYROLL",
+                    "amount": "2500.00",
+                    "category": "Salary",
+                },
+                {
+                    "date": "2026-01-16",
+                    "description": "COFFEE SHOP",
+                    "amount": "-4.50",
+                    "category": "Food & Dining",
+                },
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["importable"] == 2
+    assert body["duplicates"] == 0
+    assert body["transfers_created"] == 0
+    assert len(body["rows"]) == 2
+    payroll, coffee = body["rows"]
+    # The plan's rows keep the statement's own row order (line 2 = the
+    # first statement row, line 3 = the second).
+    assert payroll["line"] == 2
+    assert coffee["line"] == 3
+    assert payroll["category"] == "Salary"
+    assert coffee["category"] == "Food & Dining"
+    # "checking" maps to the payment bucket through the generic-label map.
+    assert payroll["bucket"] == "payment"
+    assert coffee["bucket"] == "payment"
+    assert payroll["leg"] is None
+    assert payroll["leg_partner_line"] is None
+    assert payroll["account_id"] is None
+    assert payroll["account"] is None
+    assert payroll["duplicate"] is False
+    assert payroll["errors"] == []
+    # The process is a dry run: nothing was inserted.
+    with SessionLocal() as db:
+        assert db.query(models.Transaction).count() == 0
+        assert db.query(models.ImportBatch).count() == 0
+
+
+def test_process_bank_flags_duplicates_and_errors(
+    client: TestClient, monkeypatch
+) -> None:
+    """A row already recorded is flagged duplicate; a bad-date row carries
+    the bridge's error (the commit would skip it)."""
+    from api.database import SessionLocal
+
+    _login(client)
+    # Record the row once so the process run sees it as a duplicate.
+    bank = BankStatementFields(
+        account="checking",
+        rows=[
+            BankRow(
+                date="2026-01-15", description="ACME PAYROLL", amount="2500.00"
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    committed = client.post("/api/documents/commit", json=_bank_preview_body(bank))
+    assert committed.status_code == 201, committed.text
+
+    response = _process_bank(
+        client,
+        monkeypatch,
+        fields={
+            "account": "checking",
+            "rows": [
+                {
+                    "date": "2026-01-15",
+                    "description": "ACME PAYROLL",
+                    "amount": "2500.00",
+                },
+                {
+                    "date": "not-a-date",
+                    "description": "MYSTERY CHARGE",
+                    "amount": "10.00",
+                },
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["importable"] == 0
+    assert body["duplicates"] == 1
+    duplicate_row, bad_row = body["rows"]
+    assert duplicate_row["duplicate"] is True
+    assert duplicate_row["errors"] == []
+    assert bad_row["duplicate"] is False
+    assert bad_row["errors"] == ["Invalid or missing date"]
+    assert any("not-a-date" in warning for warning in body["warnings"])
+
+
+def test_process_bank_pairs_cross_account_transfer_legs(
+    client: TestClient, monkeypatch
+) -> None:
+    """A combined statement's checking/savings transfer legs pair ACROSS
+    the per-account plans — the same cross-group pairing ``pair_legs``
+    applies at commit (``pair_legs``), surfaced in the plan.
+
+    The negative leg (money leaves) is the outflow/from leg; each leg
+    carries the partner's line.
+    """
+    from api.database import SessionLocal
+
+    _login(client)
+    checking = "EveryDay Checking - 7077096985"
+    savings = "Membership Savings - 3097190072"
+    response = _process_bank(
+        client,
+        monkeypatch,
+        fields={
+            "account": "Navy Federal Checking + Savings",
+            "rows": [
+                {
+                    "date": "2025-12-15",
+                    "description": "Transfer From Shares",
+                    "amount": "6087.02",
+                    "account": checking,
+                },
+                {
+                    "date": "2025-12-15",
+                    "description": "Transfer To Checking",
+                    "amount": "-6087.02",
+                    "account": savings,
+                },
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["transfers_created"] == 1
+    assert body["importable"] == 2
+    first, second = body["rows"]
+    # The checking row (line 2) is the inflow; the savings row (line 3)
+    # is the outflow (money leaves the savings account).
+    assert first["line"] == 2
+    assert first["leg"] == "inflow"
+    assert first["leg_partner_line"] == 3
+    assert second["line"] == 3
+    assert second["leg"] == "outflow"
+    assert second["leg_partner_line"] == 2
+    # The dry run inserted nothing.
+    with SessionLocal() as db:
+        assert db.query(models.Transaction).count() == 0
+
+
+def test_process_bank_missing_fields_is_422(client: TestClient) -> None:
+    """The process payload requires the edited fields object — a missing
+    ``fields`` fails like the commit's edited-fields validation."""
+    _login(client)
+    response = client.post(
+        "/api/documents/process",
+        json={
+            "filename": "process-statement.txt",
+            "content_type": "text/plain",
+            "kind": "bank_statement",
+        },
+    )
+    assert response.status_code == 422, response.text
+    assert "Invalid edited fields" in response.json()["detail"]
+
+
+def test_process_bank_rows_carry_the_edit_selected_relink(
+    client: TestClient,
+) -> None:
+    """§12.7zp: a row carrying its own ``account_id`` (the Edit Selected
+    dialog's re-link) resolves to THAT account — the bucket and the
+    resolved account row follow the re-link, and the request-level
+    ``account_ids`` bind loses for that row."""
+    from api.database import SessionLocal
+
+    _login(client)
+    checking = _create_account(client, "checking", "Process Checking")
+    savings = _create_account(client, "savings", "Process Savings")
+    response = client.post(
+        "/api/documents/process",
+        json={
+            "filename": "process-statement.txt",
+            "content_type": "text/plain",
+            "kind": "bank_statement",
+            "fields": {
+                "account": "Process Checking",
+                "rows": [
+                    {
+                        "date": "2026-01-15",
+                        "description": "ACME PAYROLL",
+                        "amount": "2500.00",
+                        # The row-level re-link: the row belongs to the
+                        # savings account, not the statement's label.
+                        "account_id": savings["id"],
+                    },
+                ],
+                # The request-level bind for the statement's label.
+                "account_ids": [checking["id"]],
+            },
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    planned = body["rows"][0]
+    assert planned["account_id"] == savings["id"]
+    assert planned["account"] is not None
+    assert planned["account"]["id"] == savings["id"]
+    # Savings kind → deposit bucket (the re-link drives the derivation).
+    assert planned["bucket"] == "deposit"
+    with SessionLocal() as db:
+        assert db.query(models.Transaction).count() == 0
+
+
+def test_process_bank_pairs_within_a_single_account_statement(
+    client: TestClient,
+) -> None:
+    """A single-account statement's transfer legs pair within its own
+    group plan (the same pair the commit stamps), and each leg carries
+    the partner's line — no cross-group pairing needed."""
+    _login(client)
+    response = _process_bank(
+        client,
+        fields={
+            "account": "EveryDay Checking - 7077096985",
+            "rows": [
+                {
+                    "date": "2025-12-15",
+                    "description": "Transfer From Shares",
+                    "amount": "6087.02",
+                },
+                {
+                    "date": "2025-12-15",
+                    "description": "Transfer To Checking",
+                    "amount": "-6087.02",
+                },
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["transfers_created"] == 1
+    first, second = body["rows"]
+    # The positive leg is the inflow (money arrives); each leg carries the
+    # partner's line.
+    assert first["leg"] == "inflow"
+    assert first["leg_partner_line"] == 3
+    assert second["leg"] == "outflow"
+    assert second["leg_partner_line"] == 2

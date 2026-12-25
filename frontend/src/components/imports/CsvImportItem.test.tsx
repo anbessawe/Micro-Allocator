@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CsvImportItem } from "@/components/imports/CsvImportItem";
@@ -9,7 +9,9 @@ import type {
   Category,
   ImportPreview,
   ImportPreviewRow,
+  ImportProcessResult,
   IncomeSource,
+  ProcessedRow,
 } from "@/types";
 
 vi.mock("@/lib/api", () => ({
@@ -116,6 +118,7 @@ function csvItem(overrides: Partial<CsvQueueItem> = {}): CsvQueueItem {
     accountId: null,
     preview: null,
     overrides: {},
+    processed: null,
     commitResult: null,
     ...overrides,
   };
@@ -127,10 +130,14 @@ interface ItemHandlers {
   onPreview: () => void;
   onOverride: (line: number, category: string) => void;
   onSourceOverride?: (line: number, sourceId: number | null) => void;
+  onAccountOverride?: (line: number, accountId: number | null) => void;
   onCategoryCreated: (name: string) => void;
   onCommit: () => void;
+  onProcess?: () => void;
   onRemove: () => void;
   onRetry: () => void;
+  /** The accounts prop (§12.7zp: the Edit dialog's account list). */
+  accounts?: Account[];
 }
 
 const SOURCES: IncomeSource[] = [
@@ -154,17 +161,21 @@ function renderItem(
     onPreview: vi.fn(),
     onOverride: vi.fn(),
     onSourceOverride: vi.fn(),
+    onAccountOverride: vi.fn(),
     onCategoryCreated: vi.fn(),
     onCommit: vi.fn(),
+    onProcess: vi.fn(),
     onRemove: vi.fn(),
     onRetry: vi.fn(),
     ...overrides,
   };
+  const accounts = handlers.accounts ?? [];
   render(
     <CsvImportItem
       item={item}
       categories={CATEGORIES}
       sources={SOURCES}
+      accounts={accounts}
       {...handlers}
     />,
   );
@@ -758,5 +769,147 @@ describe("CsvImportItem — AI suggestions (§12.7y-next)", () => {
     expect(
       screen.getByText(/no unruled families worth proposing/),
     ).toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// §12.7zp: the processing stage (Send to Processing + the processed grid)
+// ---------------------------------------------------------------------------
+
+describe("CsvImportItem — processing stage (§12.7zp)", () => {
+  function processedResult(
+    rows: Partial<ProcessedRow>[] = [],
+  ): ImportProcessResult {
+    return {
+      rows: rows.map((item, index) => ({
+        line: index + 2,
+        date: "2026-01-15",
+        description: "ACME PAYROLL",
+        amount: "2500.00",
+        category: "Salary",
+        category_source: "bank",
+        bucket: "deposit",
+        account_id: null,
+        account: null,
+        source_id: null,
+        leg: null,
+        leg_partner_line: null,
+        duplicate: false,
+        errors: [],
+        ...item,
+      })),
+      importable: rows.length,
+      duplicates: 0,
+      transfers_created: 0,
+      warnings: [],
+    };
+  }
+
+  function renderItemWithProcessed(
+    extra: Partial<CsvQueueItem> = {},
+  ) {
+    return renderItem(
+      csvItem({
+        status: "review",
+        preview: preview([row()]),
+        processed: processedResult(),
+        ...extra,
+      }),
+    );
+  }
+
+  it("renders the processed grid instead of the preview grid once processed", () => {
+    renderItemWithProcessed({
+      processed: processedResult([{}]),
+    });
+    // The processed grid replaces the preview grid + the mapping panel.
+    expect(
+      screen.getByText(/Processed review/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("1 importable")).toBeInTheDocument();
+    expect(screen.getByText("deposit")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Ask the AI" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows the Send to Processing button before processing and disables it after", () => {
+    renderItem(
+      csvItem({ status: "review", preview: preview([row()]) }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Send to Processing" }),
+    ).toBeEnabled();
+    cleanup();
+    // Once processed the button disables (the plan is the review
+    // surface; re-processing needs a re-preview first).
+    renderItem(
+      csvItem({
+        status: "review",
+        preview: preview([row()]),
+        processed: processedResult([{}]),
+      }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Send to Processing" }),
+    ).toBeDisabled();
+  });
+
+  it("routes the process POST through onProcess", () => {
+    const handlers = renderItem(
+      csvItem({ status: "review", preview: preview([row()]) }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send to Processing" }));
+    expect(handlers.onProcess).toHaveBeenCalledTimes(1);
+  });
+
+  it("applies an Edit Selected choice through the overrides + onProcess", () => {
+    const handlers = renderItem(
+      csvItem({
+        status: "review",
+        preview: preview([row()]),
+        processed: processedResult([{}]),
+      }),
+      // The Edit dialog's account re-link Select needs an account.
+      {
+        accounts: [
+          {
+            id: 5,
+            institution: "Navy Federal",
+            kind: "savings",
+            account_number: "3097190072",
+            label: "Membership Savings",
+            is_asset: true,
+            interest_rate_percent: null,
+            lender: "",
+            loan_number: "",
+            notes: "",
+            transaction_count: 0,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          },
+        ],
+      },
+    );
+    // Select the row, open the dialog, apply an account re-link.
+    const checkboxes = screen.getAllByLabelText(/Select row/);
+    fireEvent.click(checkboxes[0] as HTMLElement);
+    fireEvent.click(screen.getByRole("button", { name: /Edit selected \(1\)/ }));
+    fireEvent.click(screen.getByLabelText("Account to apply"));
+    fireEvent.click(screen.getByRole("option", { name: "Membership Savings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(handlers.onAccountOverride).toHaveBeenCalledWith(2, 5);
+    expect(handlers.onProcess).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders the duplicate and error rows with their badges", () => {
+    renderItemWithProcessed({
+      processed: processedResult([
+        { duplicate: true },
+        { line: 3, errors: ["Line 3: unknown category"] },
+      ]),
+    });
+    expect(screen.getByText("Duplicate")).toBeInTheDocument();
+    expect(screen.getByText("Line 3: unknown category")).toBeInTheDocument();
   });
 });

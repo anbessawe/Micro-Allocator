@@ -19,6 +19,7 @@ from api.schemas import (
     DocumentImportResponse,
     DocumentPreview,
     DocumentPreviewRequest,
+    ImportProcessResponse,
     MortgagePlannerResponse,
     MortgageStatementResponse,
     MortgageSuggestionResponse,
@@ -67,6 +68,31 @@ def commit_document(
     """
     try:
         return documents_service.commit_document(db, payload)
+    except documents_service.EditedFieldsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+    except ValueError as exc:
+        raise bad_request(exc) from exc
+
+
+@router.post("/process", response_model=ImportProcessResponse)
+def process_document(
+    payload: DocumentCommitRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> ImportProcessResponse:
+    """§12.7zp: the bank statement's processing dry run — no DB writes.
+
+    The statement analogue of ``POST /api/imports/process``: the edited
+    ``fields`` re-validate through the commit chain, every row's plan
+    (resolved category, bucket, account, transfer legs) comes back WITHOUT
+    inserting anything, so the processed review grid shows exactly what
+    the commit will do. Missing/invalid fields map to 422, the same as
+    the commit path.
+    """
+    try:
+        return documents_service.process_bank(db, payload)
     except documents_service.EditedFieldsError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)

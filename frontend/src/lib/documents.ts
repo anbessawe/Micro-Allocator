@@ -500,6 +500,7 @@ export function commitFieldsFor(
   previewFields: Record<string, unknown> = {},
   rowOverrides: Record<string, string> = {},
   sourceOverrides: Record<string, number | null> = {},
+  accountOverrides: Record<string, number | null> = {},
 ): Record<string, unknown> | null {
   const out: Record<string, unknown> = {};
   const integerKeys = new Set(["tax_year", "due_day"]);
@@ -537,6 +538,10 @@ export function commitFieldsFor(
         }
         if (Object.prototype.hasOwnProperty.call(sourceOverrides, key)) {
           patched = { ...patched, source_id: sourceOverrides[key] };
+        }
+        // §12.7zp: the Edit Selected dialog's per-row account re-link.
+        if (Object.prototype.hasOwnProperty.call(accountOverrides, key)) {
+          patched = { ...patched, account_id: accountOverrides[key] };
         }
         return patched;
       });

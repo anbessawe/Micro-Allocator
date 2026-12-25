@@ -4,6 +4,7 @@ import { toast } from "sonner";
 
 import { LoadingState } from "@/components/common/States";
 import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
+import { ProcessedGrid } from "@/components/imports/ProcessedGrid";
 import { Badge } from "@/components/ui/badge";
 import { Field } from "@/components/forms/Field";
 import { AccountCreateForm, emptyAccountDraft } from "@/components/forms/AccountCreateForm";
@@ -205,12 +206,18 @@ export interface CsvImportItemProps {
    *  the hub uses it to refetch the account list so the new account shows up
    *  in the bind Select and gets pre-selected. */
   onAccountCreated?: (account: Account) => void;
+  /** §12.7zp: the Edit-Selected dialog's per-line account re-link (null =
+   *  the request-level bind applies). */
+  onAccountOverride?: (line: number, accountId: number | null) => void;
   /** Commits the resolved rows via the parent's runner. */
   onCommit: () => void;
   /** Removes the item from the queue (pre-commit only). */
   onRemove: () => void;
   /** Re-runs the failed preview/commit. */
   onRetry: () => void;
+  /** §12.7zp: sends the reviewed rows to processing — the parent runs the
+   *  dry-run POST and stores the plan on the item. */
+  onProcess?: () => void;
 }
 
 /**
@@ -234,9 +241,11 @@ export function CsvImportItem({
   onSourceOverride,
   onCategoryCreated,
   onAccountCreated,
+  onAccountOverride,
   onCommit,
   onRemove,
   onRetry,
+  onProcess,
 }: CsvImportItemProps) {
   // Local copy of the account for the typed Input; the parent owns the
   // canonical value. Before the first preview every keystroke routes to the
@@ -395,6 +404,22 @@ export function CsvImportItem({
 
   function attemptCommit() {
     onCommit();
+  }
+
+  /** §12.7zp: apply the Edit-Selected dialog's choice — the parent stores
+   *  the per-line overrides, then re-runs the process POST (the plan
+   *  refreshes with the re-linked rows). */
+  function applyProcessedEdit(
+    lines: number[],
+    choice: { category: string | null; accountId: number | null; sourceId: number | null },
+  ) {
+    for (const line of lines) {
+      if (choice.category !== null) onOverride(line, choice.category);
+      if (choice.sourceId !== undefined)
+        onSourceOverride?.(line, choice.sourceId);
+      if (choice.accountId !== undefined)
+        onAccountOverride?.(line, choice.accountId);
+    }
   }
 
   const body = () => {
@@ -586,45 +611,71 @@ export function CsvImportItem({
           </Alert>
         )}
 
-        <DataTable<ImportPreviewRow>
-          data={preview.rows}
-          columns={makePreviewColumns(
-            item.overrides,
-            categories,
-            onOverride,
-            item.sourceOverrides ?? {},
-            sources,
-            (line, sourceId) => onSourceOverride?.(line, sourceId),
-          )}
-          height={420}
-          emptyMessage="No rows parsed from this file."
-          editable
-          onBulkApply={(rows, columnId, value) => {
-            if (columnId === "category") {
-              for (const row of rows) onOverride(row.line, value);
-              return Promise.resolve();
-            }
-            if (columnId === "source") {
-              for (const row of rows)
-                onSourceOverride?.(row.line, value === "" ? null : Number(value));
-              return Promise.resolve();
-            }
-            return Promise.resolve();
-          }}
-          getRowId={(row) => String(row.line)}
-        />
+        {item.processed !== null ? (
+          <>
+            <p className="text-sm text-muted-foreground">
+              Processed review — the plan the commit will stamp. Apply the
+              Edit Selected dialog's choice, then import.
+            </p>
+            <ProcessedGrid
+              rows={item.processed.rows}
+              importable={item.processed.importable}
+              duplicates={item.processed.duplicates}
+              transfersCreated={item.processed.transfers_created}
+              warnings={item.processed.warnings}
+              accounts={accounts}
+              categories={categories.map((category) => category.name)}
+              sources={sources}
+              onEdit={(lines, choice) => {
+                applyProcessedEdit(lines, choice);
+                onProcess?.();
+              }}
+              rowKeyOf={(row) => row.line}
+            />
+          </>
+        ) : (
+          <>
+            <DataTable<ImportPreviewRow>
+              data={preview.rows}
+              columns={makePreviewColumns(
+                item.overrides,
+                categories,
+                onOverride,
+                item.sourceOverrides ?? {},
+                sources,
+                (line, sourceId) => onSourceOverride?.(line, sourceId),
+              )}
+              height={420}
+              emptyMessage="No rows parsed from this file."
+              editable
+              onBulkApply={(rows, columnId, value) => {
+                if (columnId === "category") {
+                  for (const row of rows) onOverride(row.line, value);
+                  return Promise.resolve();
+                }
+                if (columnId === "source") {
+                  for (const row of rows)
+                    onSourceOverride?.(row.line, value === "" ? null : Number(value));
+                  return Promise.resolve();
+                }
+                return Promise.resolve();
+              }}
+              getRowId={(row) => String(row.line)}
+            />
 
-        <CategoryMappingPanel
-          preview={preview}
-          categories={categories}
-          overrides={item.overrides}
-          onOverride={onOverride}
-          onCreateCategory={createCategory}
-          onMapAlias={mapAlias}
-          onSuggest={() => suggestRules()}
-          onAcceptSuggestion={acceptSuggestion}
-          busy={busy}
-        />
+            <CategoryMappingPanel
+              preview={preview}
+              categories={categories}
+              overrides={item.overrides}
+              onOverride={onOverride}
+              onCreateCategory={createCategory}
+              onMapAlias={mapAlias}
+              onSuggest={() => suggestRules()}
+              onAcceptSuggestion={acceptSuggestion}
+              busy={busy}
+            />
+          </>
+        )}
 
         {pendingNewRows.length > 0 && commitRows.length === 0 && (
           <p className="text-sm text-muted-foreground">
@@ -670,6 +721,23 @@ export function CsvImportItem({
         )}
 
         <div className="flex flex-wrap items-center gap-2">
+          {preview !== null && onProcess !== undefined && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={onProcess}
+              disabled={busy || item.processed !== null}
+            >
+              {item.status === "processing" ? (
+                <RefreshCw className="size-3.5 animate-spin" />
+              ) : (
+                <Upload className="size-3.5" />
+              )}
+              {item.status === "processing"
+                ? "Processing…"
+                : "Send to Processing"}
+            </Button>
+          )}
           <Button
             type="button"
             onClick={attemptCommit}

@@ -17,7 +17,7 @@
  * this now, and the dependency + `DataGrid.tsx` are deleted.
  */
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   createColumnHelper,
   createFilteredRowModel,
@@ -124,6 +124,11 @@ export interface DataTableProps<T extends RowData> {
   /** Single-cell commit (the editable fast path); defaults to no-op. */
   onCellEdit?: (row: T, columnId: string, value: string) => Promise<void>;
   onRowClicked?: (row: T) => void;
+  /** §12.7zp: the selected rows as they change (the processed grid's
+   *  "Edit Selected" dialog feeds off this; selection is opt-in via
+   *  ``editable``). Called on every selection change (select-all, per-row
+   *  toggles, the bulk-apply reset). */
+  onSelectionChange?: (rows: T[]) => void;
   className?: string;
 }
 
@@ -324,6 +329,7 @@ export function DataTable<T extends RowData>({
   onBulkApply,
   onCellEdit,
   onRowClicked,
+  onSelectionChange,
   className,
 }: DataTableProps<T>) {
   const [pageIndex, setPageIndex] = useState(0);
@@ -380,6 +386,8 @@ export function DataTable<T extends RowData>({
   const selectedRows = table
     .getFilteredSelectedRowModel()
     .rows.map((row) => row.original as T);
+  /** §12.7zp: the last reported selection's row ids (see the effect). */
+  const selectionIdsRef = useRef<string[]>([]);
   const allSelected =
     rows.length > 0 &&
     rows.every((row) => row.getIsSelected());
@@ -389,6 +397,29 @@ export function DataTable<T extends RowData>({
   const filterableColumns = columns.filter(
     (column) => (column.filterable ?? column.accessor !== undefined),
   );
+
+  /** §12.7zp: report the selection to the parent on every change (the
+   *  processed grid's "Edit Selected" dialog feeds off it). The effect
+   *  compares the selected ids so a no-op state update never fires a
+   *  redundant call. */
+  useEffect(() => {
+    if (onSelectionChange === undefined) return;
+    const currentIds = selectedRows.map((row) =>
+      getRowId(row),
+    );
+    const previousIds = selectionIdsRef.current;
+    const same =
+      currentIds.length === previousIds.length &&
+      currentIds.every((id, index) => id === previousIds[index]);
+    if (!same) {
+      selectionIdsRef.current = currentIds;
+      onSelectionChange(selectedRows);
+    }
+    // The ref holds the last reported ids; the effect keys off the
+    // derived selection, not the rows (the rows' identities are stable
+    // through getRowId).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedRows, onSelectionChange]);
 
   async function commitCell(row: T, column: DataTableColumn<T>, value: string) {
     setEditingCell(null);

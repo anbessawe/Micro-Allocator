@@ -12,8 +12,10 @@ import type {
   Category,
   DocumentKind,
   DocumentPreview,
+  ImportProcessResult,
   IncomeSource,
   MortgageSuggestion,
+  ProcessedRow,
 } from "@/types";
 
 vi.mock("@/lib/api", () => ({
@@ -75,6 +77,7 @@ function documentItem(
     accountSelections: {},
     accountDrafts: {},
     rowCategoryOverrides: {},
+    processed: null,
     tinRevealed: false,
     commitResult: null,
     seedBusy: false,
@@ -1382,4 +1385,174 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       7,
     );
   });
+
+  // -------------------------------------------------------------------------
+  // §12.7zp: the bank statement's processing stage (Send to Processing +
+  // the processed grid)
+  // -------------------------------------------------------------------------
+
+describe("DocumentImportItem — bank processing stage (§12.7zp)", () => {
+  function bankPreviewForProcessing(): DocumentPreview {
+    return preview({
+      kind: "bank_statement",
+      fields: {
+        account: "Navy Federal Checking",
+        rows: [
+          {
+            date: "2026-01-05",
+            description: "COFFEE SHOP",
+            amount: "-4.50",
+          },
+        ],
+        rows_status: [{ duplicate: false, errors: [] }],
+      },
+    });
+  }
+
+  function processedResult(
+    rows: Partial<ProcessedRow>[] = [],
+  ): ImportProcessResult {
+    return {
+      rows: rows.map((row, index) => ({
+        line: index + 2,
+        date: "2026-01-05",
+        description: "COFFEE SHOP",
+        amount: "-4.50",
+        category: "Food & Dining",
+        category_source: "bank",
+        bucket: "payment",
+        account_id: null,
+        account: null,
+        source_id: null,
+        leg: null,
+        leg_partner_line: null,
+        duplicate: false,
+        errors: [],
+        ...row,
+      })),
+      importable: rows.length,
+      duplicates: 0,
+      transfers_created: 0,
+      warnings: [],
+    };
+  }
+
+  function renderBankProcessed(
+    extra: Partial<DocumentQueueItem> = {},
+    props: Partial<React.ComponentProps<typeof DocumentImportItem>> = {},
+  ) {
+    const onProcess = vi.fn();
+    const onRowAccountOverride = vi.fn();
+    const onRowCategoryOverride = vi.fn();
+    const onRowSourceOverride = vi.fn();
+    render(
+      <DocumentImportItem
+        item={documentItem({
+          kind: "bank_statement",
+          preview: bankPreviewForProcessing(),
+          editedFields: { account: "Navy Federal Checking" },
+          ...extra,
+        })}
+        accounts={[ACCOUNT, OTHER_ACCOUNT]}
+        categories={CATEGORIES}
+        sources={SOURCES}
+        onRowCategoryOverride={onRowCategoryOverride}
+        onRowSourceOverride={onRowSourceOverride}
+        onRowAccountOverride={onRowAccountOverride}
+        onChangeKind={vi.fn()}
+        onRetry={vi.fn()}
+        onRemove={vi.fn()}
+        onEditedFieldChange={vi.fn()}
+        onToggleTin={vi.fn()}
+        onCommit={vi.fn()}
+        onProcess={onProcess}
+        {...props}
+      />,
+    );
+    return { onProcess, onRowAccountOverride, onRowCategoryOverride, onRowSourceOverride };
+  }
+
+  it("renders the processed grid instead of the bank rows grid once processed", () => {
+    renderBankProcessed({ processed: processedResult([{}]) });
+    expect(screen.getByText("COFFEE SHOP")).toBeInTheDocument();
+    expect(screen.getByText("1 importable")).toBeInTheDocument();
+    expect(screen.getByText("payment")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Send to Processing" }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the Send to Processing button enabled before processing and disabled after", () => {
+    renderBankProcessed();
+    expect(
+      screen.getByRole("button", { name: "Send to Processing" }),
+    ).toBeEnabled();
+    cleanup();
+    renderBankProcessed({ processed: processedResult([{}]) });
+    expect(
+      screen.getByRole("button", { name: "Send to Processing" }),
+    ).toBeDisabled();
+  });
+
+  it("routes the process POST through onProcess", () => {
+    const { onProcess } = renderBankProcessed();
+    fireEvent.click(screen.getByRole("button", { name: "Send to Processing" }));
+    expect(onProcess).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides the button on non-bank kinds (the W2 has no rows grid)", () => {
+    render(
+      <DocumentImportItem
+        item={documentItem({})}
+        onChangeKind={vi.fn()}
+        onRetry={vi.fn()}
+        onRemove={vi.fn()}
+        onEditedFieldChange={vi.fn()}
+        onToggleTin={vi.fn()}
+        onCommit={vi.fn()}
+        onProcess={vi.fn()}
+      />,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Send to Processing" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("applies an Edit Selected choice through the row overrides + onProcess", () => {
+    const { onProcess, onRowAccountOverride } = renderBankProcessed({
+      processed: processedResult([{}]),
+    });
+    // Select the row, open the dialog, apply an account re-link.
+    const checkboxes = screen.getAllByLabelText(/Select row/);
+    fireEvent.click(checkboxes[0] as HTMLElement);
+    fireEvent.click(screen.getByRole("button", { name: /Edit selected \(1\)/ }));
+    fireEvent.click(screen.getByLabelText("Account to apply"));
+    fireEvent.click(screen.getByRole("option", { name: "NFCU EveryDay Checking" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    // The plan row's line is the STATEMENT-level index (row 0 → line 2);
+    // the dialog's choice routes through the row key.
+    expect(onRowAccountOverride).toHaveBeenCalledWith(
+      "2026-01-05|COFFEE SHOP",
+      11,
+    );
+    expect(onProcess).toHaveBeenCalledTimes(1);
+  });
+
+  it("routes the dialog's category choice through onRowCategoryOverride", () => {
+    const { onRowCategoryOverride, onProcess } = renderBankProcessed({
+      processed: processedResult([{}]),
+    });
+    const checkboxes = screen.getAllByLabelText(/Select row/);
+    fireEvent.click(checkboxes[0] as HTMLElement);
+    fireEvent.click(screen.getByRole("button", { name: /Edit selected \(1\)/ }));
+    fireEvent.click(screen.getByLabelText("Category to apply"));
+    fireEvent.click(screen.getByRole("option", { name: "Entertainment" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(onRowCategoryOverride).toHaveBeenCalledWith(
+      "2026-01-05|COFFEE SHOP",
+      "Entertainment",
+    );
+    expect(onProcess).toHaveBeenCalledTimes(1);
+  });
+});
 });

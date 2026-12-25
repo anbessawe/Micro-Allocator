@@ -17,6 +17,7 @@ import type {
   DocumentPreview,
   ImportCommitResult,
   ImportPreview,
+  ImportProcessResult,
 } from "@/types";
 
 /** Maximum files queued per folder scan; the rest count as truncated. */
@@ -67,6 +68,8 @@ export type QueueItemStatus =
   | "queued"
   | "previewing"
   | "review"
+  | "processing"
+  | "processed"
   | "error"
   | "committing"
   | "committed";
@@ -114,6 +117,16 @@ export interface DocumentQueueItem extends QueueItemBase {
    *  the commit's fields.rows through the imports bridge. Optional so local
    *  test fixtures stay valid; the queue always initializes it. */
   rowSourceOverrides?: Record<string, number | null>;
+  /** §12.7zp: per-row account re-links from the Edit Selected dialog
+   *  (row key ``date|description`` → accounts row id; null = the group's
+   *  binding applies). Optional so local test fixtures stay valid; the
+   *  queue always initializes it. */
+  rowAccountOverrides?: Record<string, number | null>;
+  /** §12.7zp: the processed plan (the POST /api/imports/process result) —
+   *  the per-row bucket/account/leg derivations the commit will apply.
+   *  null until the user sends the item to processing; the processed grid
+   *  renders from it and the Edit Selected dialog patches it. */
+  processed: ImportProcessResult | null;
   /** §11.5b: whether this item's TIN/EIN row is revealed. */
   tinRevealed: boolean;
   commitResult: DocumentCommitResult | null;
@@ -142,6 +155,16 @@ export interface CsvQueueItem extends QueueItemBase {
    *  line number (null = unassigned). Optional so local test fixtures stay
    *  valid; the queue always initializes it. */
   sourceOverrides?: Record<number, number | null>;
+  /** §12.7zp: per-line account re-links from the Edit Selected dialog
+   *  (line → accounts row id; null = the request-level bind applies).
+   *  Optional so local test fixtures stay valid; the queue always
+   *  initializes it. */
+  accountOverrides?: Record<number, number | null>;
+  /** §12.7zp: the processed plan (the POST /api/imports/process result) —
+   *  the per-row bucket/account/leg derivations the commit will apply.
+   *  null until the user sends the item to processing; the processed grid
+   *  renders from it and the Edit Selected dialog patches it. */
+  processed: ImportProcessResult | null;
   commitResult: ImportCommitResult | null;
 }
 
@@ -354,6 +377,8 @@ const QUEUE_STATUS_LABELS: Record<QueueItemStatus, string> = {
   queued: "Queued",
   previewing: "Extracting…",
   review: "Review",
+  processing: "Processing…",
+  processed: "Processed",
   error: "Error",
   committing: "Committing…",
   committed: "Committed",

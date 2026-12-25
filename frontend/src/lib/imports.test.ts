@@ -10,6 +10,7 @@ import {
   batchDisplayName,
   batchSourceLabel,
   buildCommitRows,
+  buildProcessRows,
   categorySourceBadgeVariant,
   categorySourceLabel,
   categoryNameExists,
@@ -191,6 +192,56 @@ describe("buildCommitRows", () => {
     ];
     const committed = buildCommitRows(preview(rows), {});
     expect(committed.map((row) => row.amount)).toEqual(["-45.67", "1200.00"]);
+  });
+});
+
+describe("buildProcessRows (§12.7zp)", () => {
+  it("carries the category source, source_id and account_id re-links", () => {
+    const rows = [previewRow({ line: 9, category_source: "rule" })];
+    const processed = buildProcessRows(preview(rows), {}, { 9: 7 }, { 9: 3 });
+    expect(processed).toEqual([
+      {
+        line: 9,
+        date: "2025-01-15",
+        description: "Coffee shop",
+        amount: "-4.50",
+        category: "Coffee",
+        category_source: "rule",
+        source_id: 7,
+        account_id: 3,
+      },
+    ]);
+  });
+
+  it("defaults source_id and account_id to null", () => {
+    const rows = [previewRow({ line: 2 })];
+    const processed = buildProcessRows(preview(rows), {});
+    expect(processed[0]?.source_id).toBeNull();
+    expect(processed[0]?.account_id).toBeNull();
+    expect(processed[0]?.category_source).toBe("bank");
+  });
+
+  it("filters out error/duplicate rows like buildCommitRows", () => {
+    const rows = [
+      previewRow({ line: 1 }),
+      previewRow({ line: 2, errors: ["Missing date"] }),
+      previewRow({ line: 3, duplicate: true }),
+    ];
+    const processed = buildProcessRows(preview(rows), {});
+    expect(processed).toHaveLength(1);
+    expect(processed[0]?.line).toBe(1);
+  });
+
+  it("applies per-line category overrides and skips unresolved new rows", () => {
+    const rows = [
+      previewRow({ line: 7, category: null, category_source: "new" }),
+      previewRow({ line: 8, category: "Coffee" }),
+    ];
+    expect(buildProcessRows(preview(rows), {})).toHaveLength(1);
+    expect(buildProcessRows(preview(rows), {})[0]?.line).toBe(8);
+    const overridden = buildProcessRows(preview(rows), { 7: "Groceries" });
+    expect(overridden).toHaveLength(2);
+    expect(overridden[0]?.category).toBe("Groceries");
   });
 });
 

@@ -1862,6 +1862,23 @@ def _seed_mortgage_statements() -> None:
                 source_sha256="c" * 64,
             )
         )
+        # §12.7zp: the SAME NFCU loan under its parenthetical alias —
+        # "NFCU (Navy Federal Credit Union)" must key to the same loan
+        # (the key strips the trailing parenthetical). It sits BETWEEN the
+        # superseded and the newest statement (created_at), so the newest
+        # "NFCU" row still wins and the alias's row rides the loan's
+        # history as an older statement.
+        db.add(
+            models.MortgageStatement(
+                lender="NFCU (Navy Federal Credit Union)",
+                loan_number="8050512014",
+                total_payment=Decimal("1850.00"),
+                remaining_balance=Decimal("210000.00"),
+                interest_rate_percent=Decimal("6.125"),
+                source_sha256="d" * 64,
+                created_at=older + timedelta(minutes=1),
+            )
+        )
         db.commit()
     finally:
         db.close()
@@ -1884,6 +1901,11 @@ def test_debt_summary_two_loans_combined(client: TestClient) -> None:
     assert data["loan_count"] == 2
     assert len(data["loans"]) == 2
     by_lender = {row["statement"]["lender"]: row for row in data["loans"]}
+    # §12.7zp: the parenthetical-aliased NFCU row collapses into the same
+    # loan key — "NFCU (Navy Federal Credit Union)" never shows as a
+    # separate loan (loan_count stays 2; the alias's statements ride the
+    # NFCU loan's history).
+    assert "NFCU (Navy Federal Credit Union)" not in by_lender
     assert by_lender["NFCU"]["statement"]["loan_number"] == "8050512014"
     assert by_lender["NFCU"]["remaining_balance"] == "210000.00"
     assert by_lender["NFCU"]["monthly_payment"] == "1850.00"
@@ -1896,7 +1918,10 @@ def test_debt_summary_two_loans_combined(client: TestClient) -> None:
     assert by_lender["NFCU"]["paid_to_date_principal"] == "10000.00"
     assert by_lender["NFCU"]["paid_to_date_interest"] == "0.00"
     assert by_lender["NFCU"]["total_cost_to_date"] == "10000.00"
-    assert by_lender["NFCU"]["statements_on_record"] == 2
+    # §12.7zp: the alias's rows ride the loan's history — 3 statements
+    # (superseded 220,000 + newest 210,000 + the parenthetical-aliased
+    # copy), all keyed to the one NFCU loan.
+    assert by_lender["NFCU"]["statements_on_record"] == 3
     assert by_lender["NFCU"]["original_balance"] == "220000.00"
     # NewRez has a single statement — no history to reconstruct from.
     assert by_lender["NewRez"]["original_balance"] is None

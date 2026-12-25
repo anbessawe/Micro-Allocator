@@ -48,9 +48,13 @@ from api.schemas import (
     ImportPreviewRequest,
     ImportPreviewResponse,
     ImportPreviewRow,
+    ImportProcessRequest,
+    ImportProcessResponse,
     MerchantRuleCreate,
     MerchantRuleResponse,
     MerchantRuleUpdate,
+    ProcessedInputRow,
+    ProcessedRow,
     RerunRuleEngineResult,
 )
 from api.services.incomes import delete_allocations_for_transaction as _delete_allocations
@@ -1212,6 +1216,288 @@ def _collapse_label(value: str) -> str:
     return " ".join(value.strip().split())
 
 
+@dataclass
+class _PlannedRow:
+    """One row the commit would insert — every derivation pre-computed.
+
+    The shared plan unit between :func:`commit_import` and :func:`process_import`:
+    the same validation, dedupe, bucket derivation and transfer pairing run
+    once, and both paths read the SAME result — the processed review grid
+    shows exactly what the commit will do (the user's 2026-12-24 ask).
+    """
+
+    #: The originating commit row (the process path builds one per input).
+    row: ImportCommitRow
+    amount: Decimal
+    row_hash: str
+    #: The row-level account bind when the row carries its own
+    #: ``account_id`` (the Edit Selected dialog's re-link), else the
+    #: request-level bind — the same value the commit stamps.
+    account_id: Optional[int]
+    #: The resolved accounts row (display only; the process path fills it).
+    account: Optional[Account]
+    #: The row's category-suggestion source (the process path carries it on
+    #: the input row; the commit path defaults it to "fallback").
+    category_source: str
+    bucket: Optional[str]
+    #: ``"outflow"`` / ``"inflow"`` for a completed transfer pair leg,
+    #: ``"transfer"`` for an unpaired transfer leg, null otherwise.
+    leg: Optional[str]
+    #: The partner row's line in this pair; null for unpaired rows.
+    leg_partner_line: Optional[int]
+
+
+@dataclass
+class _ImportPlan:
+    """The full dry-run plan for one commit (or the process endpoint)."""
+
+    #: Rows in payload order (every input row), duplicates included.
+    planned: List[_PlannedRow]
+    #: The dedupe-skipped lines (already recorded).
+    skipped_lines: List[int]
+    #: The completed transfer pairs (indexes into ``insertable``).
+    pair_plans: List[Tuple[int, int]]
+    #: The insertable rows (subset of ``planned`` rows, payload order).
+    insertable: List[_PlannedRow]
+    #: Per-row validation errors (a row with errors never inserts; the
+    #: commit would 400 on it).
+    errors_by_line: Dict[int, List[str]]
+
+
+def _plan_import(
+    db: Session,
+    payload: ImportCommitRequest,
+    *,
+    account_override: Optional[Account] = None,
+) -> _ImportPlan:
+    """Run the commit's whole derivation chain WITHOUT inserting (§12.7zp).
+
+    Every check ``commit_import`` applies — the sign-class validation, the
+    multiset dedupe, the bucket derivation and the transfer pairing — runs
+    here once; ``commit_import`` consumes the plan to insert and
+    ``process_import`` returns it as the processed review rows. The account
+    the derivations see is ``account_override`` when given (the process
+    path resolves each row's own re-linked account) else the payload's
+    request-level ``account_id``; rows carrying their own ``account_id``
+    override the request bind individually.
+    """
+    categories = _category_map(db)
+    transfer_names = _transfer_categories(db)
+    sign_agnostic_names = _sign_agnostic_names(db)
+    category_buckets = _category_bucket_map(db)
+    source_ids = {row.source_id for row in payload.rows if row.source_id is not None}
+    for source_id in sorted(source_ids):
+        if db.get(IncomeSource, source_id) is None:
+            raise ValueError(f"Unknown income source '{source_id}'")
+    # §12.7zo: the tag inputs loaded once per commit — the bound account
+    # (None when unbound) and the name → bucket table for the fallback.
+    bound_account: Optional[Account] = account_override
+    if bound_account is None and payload.account_id is not None:
+        bound_account = db.get(Account, payload.account_id)
+        if bound_account is None:
+            raise ValueError(f"Unknown account '{payload.account_id}'")
+    errors_by_line: Dict[int, List[str]] = {}
+    validated: List[Tuple[ImportCommitRow, Decimal, str]] = []
+    for row in payload.rows:
+        errors: List[str] = []
+        if row.category not in categories:
+            errors.append(f"Line {row.line}: unknown category '{row.category}'")
+        amount = money(parse_decimal(row.amount, field="amount"), field="amount")
+        if amount == ZERO:
+            errors.append(f"Line {row.line}: amount must not be zero")
+        if (
+            row.category in categories
+            and row.category not in transfer_names
+            and row.category not in sign_agnostic_names
+        ):
+            is_income = categories[row.category]
+            if is_income and amount < ZERO:
+                errors.append(
+                    f"Line {row.line}: income categories require a positive amount"
+                )
+            if not is_income and amount > ZERO:
+                errors.append(
+                    f"Line {row.line}: payment categories require a negative amount"
+                )
+        row_hash = import_hash(payload.account, row.date, amount, row.description)
+        validated.append((row, amount, row_hash))
+        errors_by_line[row.line] = errors
+    # The plan's own rows only carry the per-row re-link account; the
+    # request-level bind applies to rows without one.
+    row_accounts: Dict[int, Account] = {}
+    account_ids = {
+        row.account_id for row in payload.rows if row.account_id is not None
+    }
+    for account_id in sorted(account_ids):
+        account_row = db.get(Account, account_id)
+        if account_row is None:
+            raise ValueError(f"Unknown account '{account_id}'")
+        row_accounts[account_id] = account_row
+    existing = _existing_hash_counts(db, [h for _, _, h in validated])
+    seen: Counter[str] = Counter()
+    skipped_lines: List[int] = []
+    planned: List[_PlannedRow] = []
+    insertable: List[_PlannedRow] = []
+    for row, amount, row_hash in validated:
+        # §12.7zp: the row-level re-link wins over the request-level bind.
+        row_account_id = row.account_id if row.account_id is not None else payload.account_id
+        row_account = (
+            row_accounts.get(row.account_id)
+            if row.account_id is not None
+            else bound_account
+        )
+        planned_row = _PlannedRow(
+            row=row,
+            amount=amount,
+            row_hash=row_hash,
+            account_id=row_account_id,
+            account=row_account,
+            # The process path carries the source on the input row; the
+            # commit path's rows never had one (the plan defaults it).
+            category_source=getattr(row, "category_source", "fallback"),
+            bucket=_transaction_bucket(
+                db,
+                payload.account,
+                row_account,
+                category_buckets.get(row.category.strip()),
+            ),
+            leg=None,
+            leg_partner_line=None,
+        )
+        planned.append(planned_row)
+        if seen[row_hash] < existing.get(row_hash, 0):
+            seen[row_hash] += 1
+            skipped_lines.append(row.line)
+            continue
+        seen[row_hash] += 1
+        insertable.append(planned_row)
+    pair_plans = _plan_transfer_pairs(
+        [(item.row, item.amount, item.row_hash) for item in insertable],
+        transfer_names,
+    )
+    # Stamp the pair legs (both directions + each leg's partner line) onto
+    # the insertable rows, then the surplus unpaired legs.
+    partner_by_index: Dict[int, int] = {}
+    for outflow_index, inflow_index in pair_plans:
+        insertable[outflow_index].leg = "outflow"
+        insertable[inflow_index].leg = "inflow"
+        partner_by_index[outflow_index] = inflow_index
+        partner_by_index[inflow_index] = outflow_index
+    for index, item in enumerate(insertable):
+        if item.row.category not in transfer_names:
+            continue
+        partner = partner_by_index.get(index)
+        if partner is None:
+            item.leg = "transfer"
+        else:
+            item.leg_partner_line = insertable[partner].row.line
+    for index, partner in partner_by_index.items():
+        # The reverse direction carries the partner's line too.
+        insertable[index].leg_partner_line = insertable[partner].row.line
+    return _ImportPlan(
+        planned=planned,
+        skipped_lines=skipped_lines,
+        pair_plans=pair_plans,
+        insertable=insertable,
+        errors_by_line=errors_by_line,
+    )
+
+
+def process_import(
+    db: Session, payload: ImportProcessRequest
+) -> ImportProcessResponse:
+    """§12.7zp: the processing dry run — what the commit would do, per row.
+
+    The review UI's "Send to Processing" step: the same validation, dedupe,
+    bucket derivation and transfer pairing as the commit, returned as
+    planned rows (category, bucket, account, leg) WITHOUT inserting
+    anything. Deterministic and AI-free — the result is exactly what the
+    commit will stamp, so the processed grid is the final shape the user
+    reviews before committing.
+    """
+    plan = _plan_import(
+        db,
+        ImportCommitRequest(
+            account=payload.account,
+            account_id=payload.account_id,
+            rows=[
+                ImportCommitRow(
+                    line=row.line,
+                    date=row.date,
+                    description=row.description,
+                    amount=row.amount,
+                    category=row.category,
+                    source_id=row.source_id,
+                    account_id=row.account_id,
+                )
+                for row in payload.rows
+            ],
+        ),
+    )
+    # The plan's rows never carry the input's ``category_source`` (the
+    # commit rows have none); map it back by line so the processed grid
+    # shows where each category came from.
+    category_source_by_line = {
+        row.line: row.category_source for row in payload.rows
+    }
+    accounts_by_id = {
+        account.id: account
+        for account in db.scalars(select(Account)).all()
+    }
+    warnings: List[str] = []
+    rows: List[ProcessedRow] = []
+    duplicates = 0
+    importable = 0
+    for item in plan.planned:
+        errors = plan.errors_by_line.get(item.row.line, [])
+        duplicate = item.row.line in plan.skipped_lines
+        if not errors and not duplicate:
+            importable += 1
+        if duplicate:
+            duplicates += 1
+        account_row = (
+            accounts_by_id.get(item.account_id) if item.account_id is not None else None
+        )
+        rows.append(
+            ProcessedRow(
+                line=item.row.line,
+                date=item.row.date.isoformat(),
+                description=item.row.description,
+                amount=format(item.amount, "f"),
+                category=item.row.category,
+                category_source=category_source_by_line.get(
+                    item.row.line, item.category_source
+                ),
+                bucket=item.bucket,
+                account_id=item.account_id,
+                account=(
+                    AccountResponse.model_validate(account_row)
+                    if account_row is not None
+                    else None
+                ),
+                source_id=item.row.source_id,
+                leg=item.leg,  # type: ignore[arg-type]
+                leg_partner_line=item.leg_partner_line,
+                duplicate=duplicate,
+                errors=errors,
+            )
+        )
+        if errors:
+            warnings.append(errors[0])
+    if not payload.account.strip():
+        warnings.append(
+            "No account supplied — duplicate detection still works for future "
+            "imports but cannot distinguish accounts."
+        )
+    return ImportProcessResponse(
+        rows=rows,
+        importable=importable,
+        duplicates=duplicates,
+        transfers_created=len(plan.pair_plans),
+        warnings=warnings,
+    )
+
+
 def commit_import(
     db: Session, payload: ImportCommitRequest, *, commit: bool = True
 ) -> ImportCommitResult:
@@ -1232,62 +1518,30 @@ def commit_import(
     Transfer row yet — the Banking-settings backfill pairs it later).
     """
     source = payload.source.strip() or IMPORT_SOURCE
-    categories = _category_map(db)
-    transfer_names = _transfer_categories(db)
-    sign_agnostic_names = _sign_agnostic_names(db)
-    # §12.7zo: the tag inputs loaded once per commit — the bound account
-    # (None when unbound) and the name → bucket table for the fallback.
-    bound_account: Optional[Account] = None
-    if payload.account_id is not None:
-        bound_account = db.get(Account, payload.account_id)
-    category_buckets = _category_bucket_map(db)
-    # §12.7zo: the review-selected income sources, validated once so a bad
-    # id fails the whole commit (a 400, not a silent unbound row).
-    source_ids = {row.source_id for row in payload.rows if row.source_id is not None}
-    for source_id in sorted(source_ids):
-        if db.get(IncomeSource, source_id) is None:
-            raise ValueError(f"Unknown income source '{source_id}'")
-    validated: List[Tuple[ImportCommitRow, Decimal, str]] = []
-    for row in payload.rows:
-        if row.category not in categories:
-            raise ValueError(f"Line {row.line}: unknown category '{row.category}'")
-        amount = money(parse_decimal(row.amount, field="amount"), field="amount")
-        if amount == ZERO:
-            raise ValueError(f"Line {row.line}: amount must not be zero")
-        if row.category not in transfer_names and row.category not in sign_agnostic_names:
-            is_income = categories[row.category]
-            if is_income and amount < ZERO:
-                raise ValueError(
-                    f"Line {row.line}: income categories require a positive amount"
-                )
-            if not is_income and amount > ZERO:
-                raise ValueError(
-                    f"Line {row.line}: payment categories require a negative amount"
-                )
-        row_hash = import_hash(payload.account, row.date, amount, row.description)
-        validated.append((row, amount, row_hash))
-
-    existing = _existing_hash_counts(db, [h for _, _, h in validated])
-    seen: Counter[str] = Counter()
-    skipped_lines: List[int] = []
+    # §12.7zp: the whole derivation chain (sign validation, multiset dedupe,
+    # bucket tag, transfer pairing) lives in the shared plan the process
+    # endpoint returns too — the commit inserts the plan's rows as-is, so
+    # the processed review grid shows exactly what this commit does.
+    plan = _plan_import(db, payload)
+    # Fail on the FIRST validation error (the pre-plan behavior: the commit
+    # 400s the whole payload, not just the bad row).
+    for line in sorted(plan.errors_by_line):
+        errors = plan.errors_by_line[line]
+        if errors:
+            raise ValueError(errors[0])
+    validated: List[Tuple[ImportCommitRow, Decimal, str]] = [
+        (item.row, item.amount, item.row_hash) for item in plan.insertable
+    ]
+    skipped_lines = list(plan.skipped_lines)
     created: List[Transaction] = []
     note_text = (
         f"Imported from {payload.filename}" if payload.filename else "Imported from CSV"
     )
-    # First pass: apply the multiset dedupe so we know which rows insert.
-    insertable: List[Tuple[ImportCommitRow, Decimal, str]] = []
-    for row, amount, row_hash in validated:
-        if seen[row_hash] < existing.get(row_hash, 0):
-            seen[row_hash] += 1
-            skipped_lines.append(row.line)
-            continue
-        seen[row_hash] += 1
-        insertable.append((row, amount, row_hash))
     # One batch groups every row this commit inserts so the history card can
     # list and revert the import as a unit. A fully-duplicate commit inserts
     # nothing and creates no batch.
     batch: Optional[ImportBatch] = None
-    if insertable:
+    if plan.insertable:
         batch = ImportBatch(
             source_kind="statement"
             if source == STATEMENT_IMPORT_SOURCE
@@ -1295,33 +1549,31 @@ def commit_import(
             filename=payload.filename,
             account=payload.account,
             source_label=source,
-            transaction_count=len(insertable),
+            transaction_count=len(plan.insertable),
         )
         db.add(batch)
         db.flush()
-    pair_plans = _plan_transfer_pairs(insertable, transfer_names)
-    for row, amount, row_hash in insertable:
+    pair_plans = plan.pair_plans
+    for item in plan.insertable:
         transaction = Transaction(
-            date=datetime.combine(row.date, time.min),
-            description=row.description.strip(),
-            amount=amount,
-            category=row.category.strip(),
-            subcategory=row.subcategory.strip(),
-            is_child_support=(row.category.strip() == "Child Support"),
+            date=datetime.combine(item.row.date, time.min),
+            description=item.row.description.strip(),
+            amount=item.amount,
+            category=item.row.category.strip(),
+            subcategory=item.row.subcategory.strip(),
+            is_child_support=(item.row.category.strip() == "Child Support"),
             source=source,
-            notes=row.notes.strip() or note_text,
-            import_hash=row_hash,
+            notes=item.row.notes.strip() or note_text,
+            import_hash=item.row_hash,
             import_batch_id=batch.id if batch is not None else None,
-            account_id=payload.account_id,
-            source_id=row.source_id,
+            # §12.7zp: the row-level re-link (Edit Selected dialog) wins
+            # over the request-level bind.
+            account_id=item.account_id,
+            source_id=item.row.source_id,
             # §12.7zo: the import-time bucket tag (account kind → the
-            # statement's generic label → the category's bucket).
-            bucket=_transaction_bucket(
-                db,
-                payload.account,
-                bound_account,
-                category_buckets.get(row.category.strip()),
-            ),
+            # statement's generic label → the category's bucket) — the
+            # plan pre-computed it (the process endpoint shows the same).
+            bucket=item.bucket,
             direction=None,
         )
         db.add(transaction)
@@ -1331,7 +1583,9 @@ def commit_import(
         created[inflow_index].direction = "inflow"
     try:
         db.flush()
-        pair_ids = _link_transfer_pairs(db, created, pair_plans, transfer_names)
+        pair_ids = _link_transfer_pairs(
+            db, created, pair_plans, _transfer_categories(db)
+        )
         transaction_ids = [transaction.id for transaction in created]
         if commit:
             db.commit()

@@ -43,7 +43,7 @@ import {
   mortgageScheduleSeed,
 } from "@/lib/documents";
 import { safeErrorMessage } from "@/lib/format";
-import { buildCommitRows } from "@/lib/imports";
+import { buildCommitRows, buildProcessRows } from "@/lib/imports";
 import {
   csvIsClean,
   defaultCsvAccount,
@@ -77,6 +77,7 @@ import type {
   DocumentPreview,
   ImportCommitResult,
   ImportPreview,
+  ImportProcessResult,
   IncomeSourcesResponse,
   MortgageSuggestion,
   RecurringEntry,
@@ -289,6 +290,12 @@ export function ImportsInbox() {
           item.key === key && item.pipeline === "csv" ? patch(item) : item,
         ),
       );
+      // Mirror into the synchronous snapshot so a handler that runs right
+      // after a patch (the Edit-Selected re-process flow) reads the patched
+      // item instead of the pre-patch closure.
+      queueRef.current = queueRef.current.map((item) =>
+        item.key === key && item.pipeline === "csv" ? patch(item) : item,
+      );
     },
     [],
   );
@@ -333,6 +340,8 @@ export function ImportsInbox() {
           preview: null,
           overrides: {},
           sourceOverrides: {},
+          accountOverrides: {},
+          processed: null,
           commitResult: null,
         });
       } else {
@@ -346,6 +355,8 @@ export function ImportsInbox() {
           accountDrafts: {},
           rowCategoryOverrides: {},
           rowSourceOverrides: {},
+          rowAccountOverrides: {},
+          processed: null,
           tinRevealed: false,
           commitResult: null,
           seedBusy: false,
@@ -521,6 +532,11 @@ export function ImportsInbox() {
         rowCategoryOverrides: {},
         // §12.7zo: a re-preview resets the per-row source choices.
         rowSourceOverrides: {},
+        // §12.7zp: a re-preview resets the processed plan + the Edit
+        // Selected dialog's re-links (the plan derives from the fresh
+        // preview).
+        rowAccountOverrides: {},
+        processed: null,
         commitResult: null,
         seedBusy: false,
         error: null,
@@ -584,6 +600,9 @@ export function ImportsInbox() {
       preview: null,
       editedFields: {},
       tinRevealed: false,
+      // §12.7zp: a kind change resets the processed plan + re-links too.
+      rowAccountOverrides: {},
+      processed: null,
       commitResult: null,
       seedBusy: false,
       error: null,
@@ -645,6 +664,11 @@ export function ImportsInbox() {
         csvText: payload.text ?? "",
         overrides: {},
         sourceOverrides: {},
+        // §12.7zp: a re-preview resets the processed plan + the Edit
+        // Selected dialog's re-links (the plan derives from the fresh
+        // preview).
+        accountOverrides: {},
+        processed: null,
         error: null,
       }));
     } catch (err) {
@@ -654,6 +678,8 @@ export function ImportsInbox() {
         preview: null,
         overrides: {},
         sourceOverrides: {},
+        accountOverrides: {},
+        processed: null,
         error: safeErrorMessage(err),
       }));
     }
@@ -691,6 +717,19 @@ export function ImportsInbox() {
     }));
   }
 
+  /** §12.7zp: a CSV's per-line account re-link (Edit Selected dialog;
+   *  null = the request-level bind applies). */
+  function handleCsvAccountOverride(
+    key: string,
+    line: number,
+    accountId: number | null,
+  ): void {
+    patchCsvItem(key, (item) => ({
+      ...item,
+      accountOverrides: { ...item.accountOverrides, [line]: accountId },
+    }));
+  }
+
   function handleEditedFieldChange(key: string, field: string, value: string): void {
     patchDocumentItem(key, (item) => ({
       ...item,
@@ -721,6 +760,22 @@ export function ImportsInbox() {
     patchDocumentItem(key, (item) => ({
       ...item,
       rowSourceOverrides: { ...item.rowSourceOverrides, [rowKey]: sourceId },
+    }));
+  }
+
+  /** §12.7zp: a bank statement's per-row account re-link (Edit Selected
+   *  dialog; null = the group's binding applies). */
+  function handleRowAccountOverride(
+    key: string,
+    rowKey: string,
+    accountId: number | null,
+  ): void {
+    patchDocumentItem(key, (item) => ({
+      ...item,
+      rowAccountOverrides: {
+        ...item.rowAccountOverrides,
+        [rowKey]: accountId,
+      },
     }));
   }
 
@@ -900,6 +955,7 @@ export function ImportsInbox() {
       item.preview.fields,
       item.rowCategoryOverrides,
       item.rowSourceOverrides,
+      item.rowAccountOverrides ?? {},
     );
     if (fields === null) {
       patchDocumentItem(item.key, (entry) => ({
@@ -940,6 +996,115 @@ export function ImportsInbox() {
       accounts.reload();
       // §12.7zk: the item leaves the queue once committed.
       markCommitted(item.key);
+    } catch (err) {
+      patchDocumentItem(item.key, (entry) => ({
+        ...entry,
+        status: "error",
+        error: safeErrorMessage(err),
+      }));
+    }
+  }
+
+  /**
+   * §12.7zp: send one CSV item to processing — the reviewed rows (with
+   * the per-line overrides) go through the dry-run plan POST; the plan
+   * lands on the item and the processed grid renders from it. The commit
+   * that follows consumes the same derivations.
+   */
+  async function processCsv(item: CsvQueueItem): Promise<void> {
+    if (item.preview === null) return;
+    const file = fileRefs.current.get(item.key);
+    if (file === undefined) return;
+    // The Edit-Selected flow patches the overrides and re-runs this handler
+    // in the SAME tick; the captured `item` may predate the patch, so read
+    // the current item from the synchronously-mirrored queue snapshot.
+    const current = itemByKey(item.key) as CsvQueueItem | undefined;
+    const entry = current ?? item;
+    if (entry.preview === null) return;
+    patchCsvItem(item.key, (existing) => ({ ...existing, status: "processing", error: null }));
+    try {
+      const rows = buildProcessRows(
+        entry.preview,
+        entry.overrides,
+        entry.sourceOverrides ?? {},
+        entry.accountOverrides ?? {},
+      );
+      const result = await api.post<ImportProcessResult>(
+        "/api/imports/process",
+        {
+          account: entry.account.trim(),
+          account_id: entry.accountId,
+          rows,
+        },
+      );
+      patchCsvItem(item.key, (existing) => ({
+        ...existing,
+        status: "processed",
+        processed: result,
+        error: null,
+      }));
+    } catch (err) {
+      patchCsvItem(item.key, (entry) => ({
+        ...entry,
+        status: "error",
+        error: safeErrorMessage(err),
+      }));
+    }
+  }
+
+  /**
+   * §12.7zp: send one bank statement to processing — the same dry-run plan
+   * as ``/api/imports/process`` via the statement endpoint (the edited
+   * fields + the per-row choices + the S1 binds + the saved account
+   * drafts). The plan lands on the item and the processed grid renders
+   * from it.
+   */
+  async function processDocument(item: DocumentQueueItem): Promise<void> {
+    const kind = item.kind;
+    if (kind === null || item.preview === null) return;
+    const file = fileRefs.current.get(item.key);
+    if (file === undefined) return;
+    const fields = commitFieldsFor(
+      kind,
+      item.editedFields,
+      item.preview.fields,
+      item.rowCategoryOverrides,
+      item.rowSourceOverrides,
+      item.rowAccountOverrides ?? {},
+    );
+    if (fields === null) {
+      patchDocumentItem(item.key, (entry) => ({
+        ...entry,
+        error:
+          "Fix the highlighted fields before processing — every value " +
+          "must be a number, a decimal, or empty.",
+      }));
+      return;
+    }
+    patchDocumentItem(item.key, (entry) => ({ ...entry, status: "processing", error: null }));
+    try {
+      const payload = await readPayload(file);
+      const accountIds = commitAccountIdsFor(item);
+      const accountSpecs = commitAccountSpecsFor(item);
+      const result = await api.post<ImportProcessResult>(
+        "/api/documents/process",
+        {
+          filename: payload.filename,
+          content_type: payload.content_type,
+          text: payload.text,
+          raw_base64: payload.raw_base64,
+          kind,
+          fields,
+          ...(accountIds !== undefined ? { account_ids: accountIds } : {}),
+          ...(accountSpecs !== undefined ? { account_specs: accountSpecs } : {}),
+        },
+      );
+      patchDocumentItem(item.key, (entry) => ({
+        ...entry,
+        status: "processed",
+        processed: result,
+        error: null,
+      }));
     } catch (err) {
       patchDocumentItem(item.key, (entry) => ({
         ...entry,
@@ -1036,6 +1201,7 @@ export function ImportsInbox() {
         item.preview.fields,
         item.rowCategoryOverrides,
         item.rowSourceOverrides,
+        item.rowAccountOverrides ?? {},
       );
       if (fields === null) {
         patchDocumentItem(item.key, (entry) => ({
@@ -1281,7 +1447,11 @@ export function ImportsInbox() {
                   }
                   onCategoryCreated={() => categories.reload()}
                   onAccountCreated={() => accounts.reload()}
+                  onAccountOverride={(line, accountId) =>
+                    handleCsvAccountOverride(item.key, line, accountId)
+                  }
                   onCommit={() => void commitCsv(csvItem)}
+                  onProcess={() => void processCsv(csvItem)}
                   onRemove={() => handleRemove(item.key)}
                   onRetry={() => handleRetry(item.key)}
                 />
@@ -1308,6 +1478,9 @@ export function ImportsInbox() {
                 onRowSourceOverride={(rowKey, sourceId) =>
                   handleRowSourceOverride(item.key, rowKey, sourceId)
                 }
+                onRowAccountOverride={(rowKey, accountId) =>
+                  handleRowAccountOverride(item.key, rowKey, accountId)
+                }
                 onSuggest={
                   documentItem.kind === "bank_statement"
                     ? () => suggestStatementRules(documentItem)
@@ -1327,6 +1500,7 @@ export function ImportsInbox() {
                 }
                 onToggleTin={() => handleToggleTin(item.key)}
                 onCommit={() => void commitDocument(documentItem)}
+                onProcess={() => void processDocument(documentItem)}
                 onSeedSchedule={(suggestion) =>
                   void seedMortgageSchedule(documentItem, suggestion)
                 }

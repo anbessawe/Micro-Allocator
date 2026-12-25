@@ -1058,6 +1058,65 @@ export interface ImportCommitRow {
   /** §12.7zo: the review-selected income source (null = unassigned). The
    *  commit validates the id against ``/api/incomes/sources``. */
   source_id?: number | null;
+  /** §12.7zp: the existing accounts row THIS row belongs to (the Edit
+   *  Selected dialog's per-row re-link). When set it wins over the
+   *  request-level bind. */
+  account_id?: number | null;
+}
+
+/** §12.7zp: one reviewed row going INTO the processing stage (the dry-run
+ *  input). The same reviewed state as :class:`ImportCommitRow` plus the
+ *  category's suggestion source; the backend returns the plan rows for
+ *  these and the commit stamps the same derivations. */
+export interface ProcessedInputRow {
+  line: number;
+  date: string;
+  description: string;
+  amount: string;
+  category: string;
+  /** Where the row's category came from (bank/mapped/new/rule/fallback) —
+   *  the plan echoes it back so the processed grid shows it. */
+  category_source: ImportCategorySource;
+  source_id: number | null;
+  /** The Edit-Selected dialog's per-row re-link (null = the request-level
+   *  bind applies). */
+  account_id: number | null;
+}
+
+/** §12.7zp: one row as the PROCESSING stage would commit it — every
+ *  derivation the commit applies (bucket, account, transfer pairing),
+ *  computed by the same functions the commit uses. */
+export interface ProcessedRow {
+  line: number;
+  date: string;
+  description: string;
+  amount: string;
+  category: string | null;
+  category_source: ImportCategorySource;
+  /** The bucket the commit will tag the transaction with (null = untagged). */
+  bucket: "deposit" | "payment" | "loan" | null;
+  account_id: number | null;
+  /** The resolved accounts row the transaction binds to (null = unbound). */
+  account: Account | null;
+  source_id: number | null;
+  /** Transfer-leg state: a pair direction, an unpaired transfer leg, or
+   *  null for non-transfer rows. */
+  leg: "outflow" | "inflow" | "transfer" | null;
+  /** The partner line of this row's transfer pair; null for unpaired rows. */
+  leg_partner_line: number | null;
+  duplicate: boolean;
+  errors: string[];
+}
+
+export interface ImportProcessResult {
+  rows: ProcessedRow[];
+  /** Rows the commit would insert (not duplicates, no errors). */
+  importable: number;
+  /** Rows already recorded (dedupe-skipped). */
+  duplicates: number;
+  /** Completed transfer pairs the commit would create. */
+  transfers_created: number;
+  warnings: string[];
 }
 
 export interface ImportCommitResult {

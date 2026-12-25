@@ -366,6 +366,8 @@ describe("queueStatusLabel", () => {
     expect(queueStatusLabel("queued")).toBe("Queued");
     expect(queueStatusLabel("previewing")).toBe("Extracting…");
     expect(queueStatusLabel("review")).toBe("Review");
+    expect(queueStatusLabel("processing")).toBe("Processing…");
+    expect(queueStatusLabel("processed")).toBe("Processed");
     expect(queueStatusLabel("error")).toBe("Error");
     expect(queueStatusLabel("committing")).toBe("Committing…");
     expect(queueStatusLabel("committed")).toBe("Committed");

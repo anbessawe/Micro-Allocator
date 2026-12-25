@@ -42,7 +42,11 @@ from api.schemas import (
     ImportCommitRequest,
     ImportCommitRow,
     ImportPreviewRequest,
+    ImportProcessRequest,
+    ImportProcessResponse,
     MortgageSuggestionResponse,
+    ProcessedInputRow,
+    ProcessedRow,
 )
 from api.services import imports as imports_service
 
@@ -546,6 +550,10 @@ class BankRow(BaseModel):
     #: §12.7zo: the review-selected income source (row key → id). Null =
     #: unassigned; the commit validates the id against the sources table.
     source_id: Optional[int] = None
+    #: §12.7zp: the row-level account re-link (Edit Selected dialog). Null =
+    #: the group's binding applies; a set id wins over the request-level
+    #: bind (the commit validates the id against the accounts table).
+    account_id: Optional[int] = None
 
     @field_validator(
         "date", "description", "amount", "account", "category", mode="before"
@@ -555,7 +563,7 @@ class BankRow(BaseModel):
         """Coerce a JSON null (or non-string cell) to the empty string."""
         return "" if value is None else value
 
-    @field_validator("source_id", mode="before")
+    @field_validator("source_id", "account_id", mode="before")
     @classmethod
     def _none_to_none(cls, value: object) -> Optional[int]:
         """Coerce a JSON null (or absent key) to ``None``."""
@@ -1931,6 +1939,15 @@ def _commit_bank(
                     # The commit validates the id against the sources table;
                     # an unmatched line simply rides unassigned.
                     source_id=source_row.source_id if source_row is not None else None,
+                    # §12.7zp: the row-level re-link (Edit Selected dialog)
+                    # wins over the group's binding — the plan pre-computed
+                    # the row's bucket from it, and the commit stamps the
+                    # same value (validated against the accounts table).
+                    account_id=(
+                        source_row.account_id
+                        if source_row is not None
+                        else None
+                    ),
                 )
             )
         if not commit_rows:
@@ -2177,6 +2194,223 @@ def commit_document(
         schedule_suggestion=schedule_suggestion,
         warnings=warnings,
     )
+
+
+def process_bank(
+    db: Session, payload: DocumentCommitRequest
+) -> ImportProcessResponse:
+    """§12.7zp: the bank statement's processing dry run — no DB writes.
+
+    The statement analogue of :func:`api.services.imports.process_import`:
+    the review UI sends a bank statement to processing and gets back every
+    row's FINAL shape (resolved category, bucket, account, transfer legs)
+    before committing. The derivation chain mirrors ``_commit_bank`` so the
+    processed grid shows exactly what the commit will do:
+
+    - the edited ``fields`` validate through the SAME
+      :func:`_validate_edited_fields` chain (missing/bad keys →
+      ``EditedFieldsError``, a 422 at the router);
+    - rows group by effective account label (``_bank_account_groups``);
+      per-row ``category`` choices ride the bridge CSV exactly like the
+      commit path, so a review-selected category outranks the rules;
+    - each group's rows go through the imports bridge (``_bank_bridge_csv``
+      → ``process_import``) with the group's effective account as the
+      request-level bind — the SAME bridge ``_commit_bank`` runs, so the
+      per-row category choices resolve exactly as the commit resolves them;
+    - the plan rows merge back at their original statement row indexes, so
+      the processed grid keeps the statement's own row order.
+    """
+    if payload.fields is None:
+        raise EditedFieldsError(
+            "Invalid edited fields: the process payload carries no fields."
+        )
+    fields_model, field_warnings = _validate_edited_fields(
+        payload.kind, payload.fields
+    )
+    assert isinstance(fields_model, BankStatementFields)
+    warnings: List[str] = list(field_warnings)
+
+    # S1 binding (same as the commit): the statement's account labels map
+    # to bound accounts row-by-row — the request-level bind for every
+    # group. The row-level re-link (``BankRow.account_id``) wins over the
+    # group bind per row.
+    group_account_ids = _resolve_group_account_ids(
+        db, fields_model, payload.account_ids, warnings
+    )
+    transfer_names = imports_service._transfer_categories(db)
+
+    planned_rows: List[ProcessedRow] = []
+    importable = 0
+    duplicates = 0
+    # Cross-group transfer pairing: a combined statement splits its legs
+    # into separate per-account plans, so the commit pairs them AFTER the
+    # per-group commits (``pair_legs``). Mirror that here — collect every
+    # group's planned transfer legs (with their statement row keys) and
+    # pair the same ``(date, abs(amount))`` keys across groups.
+    legs: List[Tuple[ProcessedRow, Decimal, int]] = []
+    for account, group in _bank_account_groups(fields_model):
+        group_rows = [row for _index, row in group]
+        # The same bridge CSV + account the commit's bridge runs. The
+        # bridge's line numbers are per-GROUP (its CSV header is line 1),
+        # so they collide across groups; each planned row is keyed by the
+        # statement-level row index instead (``group``'s index, 0-based,
+        # over ``fields.rows``).
+        bridge = imports_service.preview_import(
+            db,
+            ImportPreviewRequest(
+                csv_text=_bank_bridge_csv(group_rows), account=account
+            ),
+        )
+        # §12.7zo: the review-selected source ids ride the plan exactly
+        # like the commit's bridge — keyed by the group CSV's line number
+        # (the header is line 1, group row ``i`` lands on line ``i + 2``)
+        # so every preview row finds its own group row's source.
+        group_row_by_line = {
+            line_number: row for line_number, row in enumerate(group_rows, start=2)
+        }
+        # Rows the bridge rejected (an unparseable date/amount) still ride
+        # the plan as error-only rows: the commit would skip them, and the
+        # processed grid must show them with their error. They bypass the
+        # plan call (their cells fail ``ProcessedInputRow``'s own date/
+        # amount validation), so build their planned rows directly.
+        clean_rows = [
+            ProcessedInputRow(
+                line=preview_row.line,
+                date=preview_row.date,
+                description=preview_row.description,
+                amount=preview_row.amount,
+                # The review-selected category wins; the bridge's own
+                # suggestion applies when the row carries none.
+                category=preview_row.category or "Other Expenses",
+                category_source=preview_row.category_source,
+                source_id=(
+                    group_row_by_line[preview_row.line].source_id
+                    if preview_row.line in group_row_by_line
+                    else None
+                ),
+                # §12.7zp: the Edit-Selected dialog's re-link rides the plan
+                # (and the commit) — the row's bucket derives from it.
+                account_id=(
+                    group_row_by_line[preview_row.line].account_id
+                    if preview_row.line in group_row_by_line
+                    else None
+                ),
+            )
+            for preview_row in bridge.rows
+            if not preview_row.errors
+        ]
+        response = imports_service.process_import(
+            db,
+            ImportProcessRequest(
+                account=account,
+                # The S1 group bind (the commit's request-level bind for
+                # this group); the row-level re-link wins over it.
+                account_id=group_account_ids.get(account),
+                rows=clean_rows,
+            ),
+        )
+        planned_by_line: Dict[int, ProcessedRow] = {
+            planned.line: planned for planned in response.rows
+        }
+        for preview_row in bridge.rows:
+            statement_index = _group_row_index(group, preview_row.line)
+            statement_line = statement_index + 2
+            if preview_row.errors:
+                # The row the commit would skip — the plan carries its
+                # bridge error so the review grid shows it.
+                planned_rows.append(
+                    ProcessedRow(
+                        line=statement_line,
+                        date=preview_row.date,
+                        description=preview_row.description,
+                        amount=preview_row.amount,
+                        category=preview_row.category,
+                        category_source=preview_row.category_source,
+                        bucket=None,
+                        account_id=None,
+                        account=None,
+                        source_id=(
+                            group_row_by_line[preview_row.line].source_id
+                            if preview_row.line in group_row_by_line
+                            else None
+                        ),
+                        leg=None,
+                        leg_partner_line=None,
+                        duplicate=False,
+                        errors=list(preview_row.errors),
+                    )
+                )
+                continue
+            planned = planned_by_line[preview_row.line]
+            # Re-stamp the plan row's line to the statement-level index —
+            # the bridge's per-group lines collide across groups, and the
+            # processed grid keys rows by this line. The line is
+            # 1-based over the STATEMENT's rows (row 0 → line 2, matching
+            # the preview convention: line 1 = the header).
+            planned.line = statement_line
+            planned_rows.append(planned)
+            if not planned.errors and not planned.duplicate:
+                importable += 1
+            if planned.duplicate:
+                duplicates += 1
+            # EVERY transfer-category leg rides the cross-group pairing —
+            # a single-account statement's legs are already paired within
+            # the group's plan ("outflow"/"inflow"), and a combined
+            # statement's legs split across the per-group plans stay
+            # unpaired until this cross-group pass pairs them.
+            if planned.category in transfer_names:
+                legs.append(
+                    (planned, parse_decimal(planned.amount, field="amount"), statement_index)
+                )
+    # ``pair_legs``-equivalent across groups: a ``(date, abs(amount))`` key
+    # with exactly two legs becomes one pair (the negative leg first = the
+    # outflow/from leg); a surplus leg (odd count) stays unpaired, exactly
+    # like the commit's cross-group pairing.
+    grouped: Dict[
+        Tuple[date, Decimal], List[Tuple[ProcessedRow, Decimal, int]]
+    ] = {}
+    for planned, amount, statement_index in legs:
+        grouped.setdefault((planned.date, abs(amount)), []).append(
+            # The partner line is the STATEMENT-level line (row 0 → line
+            # 2), matching the plan rows' own re-stamped lines.
+            (planned, amount, statement_index + 2)
+        )
+    transfers_created = 0
+    for (_day, _amount), members in grouped.items():
+        if len(members) != 2:
+            continue
+        members.sort(key=lambda member: 0 if member[1] < Decimal("0") else 1)
+        first, second = members
+        # The group plan already stamped its own pair's legs; re-stamp
+        # both with the pair's partner lines (the cross-group pairing's
+        # outcome) and count it.
+        first[0].leg = "outflow"
+        second[0].leg = "inflow"
+        first[0].leg_partner_line = second[2]
+        second[0].leg_partner_line = first[2]
+        transfers_created += 1
+    return ImportProcessResponse(
+        rows=planned_rows,
+        importable=importable,
+        duplicates=duplicates,
+        transfers_created=transfers_created,
+        warnings=warnings,
+    )
+
+
+def _group_row_index(group: List[Tuple[int, "BankRow"]], bridge_line: int) -> int:
+    """The statement-level row index of one bridged group row.
+
+    The bridge CSV's line numbers are per-group (the header is line 1), so
+    the group CSV's line ``n`` maps to the group member at
+    ``group[n - 2]`` — the member's own index over ``fields.rows``. A line
+    outside the group's range degrades to the row's own position (the
+    fail-safe keeps the merge deterministic).
+    """
+    offset = bridge_line - 2
+    if 0 <= offset < len(group):
+        return int(group[offset][0])
+    return int(group[0][0]) if group else 0
 
 
 def list_documents(db: Session) -> List[DocumentImport]:
