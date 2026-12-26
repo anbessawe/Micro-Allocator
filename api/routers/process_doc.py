@@ -16,6 +16,7 @@ from api.routers._errors import bad_request
 from api.schemas import (
     DocumentCommitRequest,
     DocumentCommitResult,
+    DocumentDuplicateInfo,
     DocumentImportResponse,
     DocumentPreview,
     DocumentPreviewRequest,
@@ -40,6 +41,33 @@ def preview_document(
     raw = process_doc_service.decode_raw_base64(payload.raw_base64)
     try:
         return process_doc_service.preview_document(
+            db,
+            filename=payload.filename,
+            content_type=payload.content_type,
+            raw=raw,
+            provided_text=payload.text,
+            kind=payload.kind,
+        )
+    except ValueError as exc:
+        raise bad_request(exc) from exc
+
+
+@router.post("/duplicate-check", response_model=DocumentDuplicateInfo)
+def duplicate_check(
+    payload: DocumentPreviewRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> DocumentDuplicateInfo:
+    """§12.7zxc: the fingerprint-only duplicate check (NO LLM extraction).
+
+    The UI asks this BEFORE the preview: a duplicate answer surfaces the
+    "extract anyway?" ask; "keep" re-runs ``POST /preview`` (extraction
+    included), "discard" drops the item — so a discarded duplicate never
+    pays for the extraction.
+    """
+    raw = process_doc_service.decode_raw_base64(payload.raw_base64)
+    try:
+        return process_doc_service.duplicate_check(
             db,
             filename=payload.filename,
             content_type=payload.content_type,

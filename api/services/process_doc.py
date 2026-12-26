@@ -24,7 +24,13 @@ from datetime import date, datetime, timedelta, UTC
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -39,6 +45,7 @@ from api.schemas import (
     CommittedAccountLabel,
     DocumentCommitRequest,
     DocumentCommitResult,
+    DocumentDuplicateInfo,
     DocumentPreview,
     ImportCommitRequest,
     ImportCommitRow,
@@ -580,13 +587,23 @@ class MortgageFields(BaseModel):
         default=None, description="The monthly due day (1-31); null when absent."
     )
     total_payment: Optional[Decimal] = Field(
-        default=None, description="The total monthly payment, or null."
+        default=None,
+        description=(
+            "The total monthly payment — the statement's 'Regular Monthly "
+            "Payment', 'Payment Due', 'Total Due' or 'TOTAL' amount; null "
+            "when the statement shows no payment amount."
+        ),
     )
     principal: Optional[Decimal] = Field(
         default=None, description="The principal portion, or null."
     )
     interest: Optional[Decimal] = Field(
-        default=None, description="The interest portion, or null."
+        default=None,
+        description=(
+            "The interest portion of the payment; when the statement shows "
+            "no breakdown, the 'Current Year Interest Paid' (year-to-date "
+            "interest) amount; null when absent."
+        ),
     )
     escrow: Optional[Decimal] = Field(
         default=None, description="The escrow/taxes+insurance portion, or null."
@@ -604,6 +621,18 @@ class MortgageFields(BaseModel):
     def _none_to_empty(cls, value: object) -> object:
         """Accept a cleared optional text field sent as JSON null."""
         return "" if value is None else value
+
+    @model_validator(mode="before")
+    @classmethod
+    def _lender_name_alias(cls, data: object) -> object:
+        """Map the LLM's intermittent ``lender_name`` spelling onto
+        ``lender`` — the consumer-loan-bill statements emit it, and a
+        dropped alias fails the whole extraction (the fail-safe never
+        emits partials). Only fires when ``lender`` is absent."""
+        if isinstance(data, dict) and "lender_name" in data and "lender" not in data:
+            data = dict(data)
+            data["lender"] = data["lender_name"]
+        return data
 
 
 class BankRow(BaseModel):
@@ -810,13 +839,20 @@ def tax1099_prompt() -> str:
 
 def mortgage_prompt() -> str:
     """Extraction prompt for a mortgage statement (§12.7zw: the field
-    semantics ride the schema's ``Field(description=...)``)."""
+    semantics ride the schema's ``Field(description=...)``). §12.7zxd:
+    the consumer-loan-bill statements' amount wording rides here — the
+    statement prints "Regular Monthly Payment" / "TOTAL" / "Current Year
+    Interest Paid" lines the bare schema words left the model guessing."""
     return (
         "Extract the mortgage statement summary from the document as JSON "
         "matching the schema. Send every money value as a decimal string "
         "without currency symbols; use null when a field is absent. "
         "statement_date is ISO (YYYY-MM-DD); interest_rate_percent is a "
-        "percent (e.g. 6.5 for 6.5%); due_day is 1-31."
+        "percent (e.g. 6.5 for 6.5%); due_day is 1-31. "
+        "When the statement shows a 'Regular Monthly Payment', 'Payment "
+        "Due' or 'TOTAL' amount, that is the total_payment. When it shows "
+        "'Current Year Interest Paid' or an interest breakdown, that is "
+        "the interest."
     )
 
 
@@ -1543,6 +1579,46 @@ def decode_raw_base64(value: Optional[str]) -> bytes:
         return base64.b64decode(value, validate=True)
     except binascii.Error as exc:
         raise ValueError("raw_base64 is not valid base64") from exc
+
+
+def duplicate_check(
+    db: Session,
+    *,
+    filename: str,
+    content_type: str,
+    raw: bytes,
+    provided_text: Optional[str],
+    kind: Optional[str],
+) -> DocumentDuplicateInfo:
+    """§12.7zxc: the fingerprint-only duplicate check (NO LLM extraction).
+
+    Prepares the document text (PDF parse / OCR / pasted text — the same
+    chain the preview runs), computes the sha256 fingerprint and matches it
+    against the committed audit rows. Returns the sniffed kind, the page
+    count and the duplicate answer so the UI can ask "extract anyway?"
+    BEFORE the expensive extraction fires; a "keep" answer re-runs the
+    normal :func:`preview_document` (extraction included).
+    """
+    page_texts, _source, _ocr_confidences = prepare_document_text(
+        filename=filename, content_type=content_type, raw=raw, provided_text=provided_text
+    )
+    joined = "\n\n".join(page_texts)
+    resolved_kind = kind if kind is not None else sniff_pdf(joined)
+    fingerprint = (
+        hashlib.sha256(raw).hexdigest()
+        if raw
+        else hashlib.sha256(joined.encode("utf-8")).hexdigest()
+    )
+    existing = db.scalars(
+        select(DocumentImport).where(DocumentImport.source_sha256 == fingerprint)
+    ).first()
+    return DocumentDuplicateInfo(
+        kind=resolved_kind if resolved_kind in DOCUMENT_KINDS else "",
+        fingerprint=fingerprint,
+        page_count=len(page_texts),
+        duplicate=existing is not None,
+        duplicate_of=existing.filename if existing is not None else None,
+    )
 
 
 def _entry_year(ts: str) -> Optional[int]:

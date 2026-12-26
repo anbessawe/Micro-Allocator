@@ -13,6 +13,7 @@ import type { AccountDraft } from "@/components/forms/AccountCreateForm";
 import type {
   Category,
   DocumentCommitResult,
+  DocumentDuplicateInfo,
   DocumentKind,
   DocumentPreview,
   ImportCommitResult,
@@ -61,11 +62,15 @@ export interface ScanPlan {
 
 /**
  * Item lifecycle (contract decision 3):
- * ``queued`` → ``previewing`` → ``review`` | ``error``;
- * ``committing`` → ``committed``.
+ * ``queued`` → ``checking`` → ``previewing`` → ``review`` | ``error``;
+ * ``committing`` → ``committed``. §12.7zxc: ``checking`` is the
+ * fingerprint-only duplicate check that runs BEFORE the preview — a
+ * duplicate document asks "extract anyway?" while the extraction is still
+ * unspent; "keep" re-runs the preview.
  */
 export type QueueItemStatus =
   | "queued"
+  | "checking"
   | "previewing"
   | "review"
   | "processing"
@@ -132,6 +137,10 @@ export interface DocumentQueueItem extends QueueItemBase {
    *  null until the user sends the item to processing; the processed grid
    *  renders from it and the Edit Selected dialog patches it. */
   processed: ImportProcessResult | null;
+  /** §12.7zxc: the duplicate check's answer while the item is ``checking``
+   *  (the "extract anyway?" ask's data: ``duplicate_of`` names the prior
+   *  import). null until the check returns / after it is answered. */
+  duplicateInfo: DocumentDuplicateInfo | null;
   /** §11.5b: whether this item's TIN/EIN row is revealed. */
   tinRevealed: boolean;
   commitResult: DocumentCommitResult | null;
@@ -385,6 +394,7 @@ export function defaultReplacementName(
 
 const QUEUE_STATUS_LABELS: Record<QueueItemStatus, string> = {
   queued: "Queued",
+  checking: "Checking duplicate…",
   previewing: "Extracting…",
   review: "Review",
   processing: "Processing…",

@@ -2723,6 +2723,30 @@ class DocumentPreviewRequest(BaseModel):
         return value.strip()
 
 
+class DocumentDuplicateInfo(BaseModel):
+    """§12.7zxc: the duplicate check's answer, BEFORE the LLM extraction runs.
+
+    ``POST /api/documents/duplicate-check`` computes the document's sha256
+    fingerprint and matches it against the committed audit rows. When the
+    document is a duplicate the UI asks "extract anyway?"; a "keep" answer
+    re-runs the normal preview (extraction included). This endpoint keeps
+    the expensive extraction off the table for a duplicate the user discards.
+    """
+
+    #: Sniffed or user-chosen kind ("" when the text carries no kind keyword
+    #: and no explicit kind was sent — the UI then sends one to the check).
+    kind: str = ""
+    #: The sha256 fingerprint the check matched against ("" when the
+    #: fingerprint could not be computed — e.g. an empty upload with no text).
+    fingerprint: str = ""
+    #: Page count of the prepared text (PDF pages or the pasted text).
+    page_count: int = 0
+    #: True when a committed audit row already carries this fingerprint.
+    duplicate: bool
+    #: The prior import's filename (null when not a duplicate).
+    duplicate_of: Optional[str] = None
+
+
 class DocumentPreview(BaseModel):
     kind: Literal["w2", "tax_1099", "mortgage", "bank_statement"]
     filename: str

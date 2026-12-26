@@ -77,6 +77,7 @@ function documentItem(
     accountDrafts: {},
     rowCategoryOverrides: {},
     processed: null,
+    duplicateInfo: null,
     tinRevealed: false,
     commitResult: null,
     seedBusy: false,
@@ -254,28 +255,84 @@ describe("DocumentImportItem — warnings and review badges", () => {
     ).toBeInTheDocument();
   });
 
-  it("asks about the duplicate document with Keep/Discard (§12.7zw-next)", () => {
-    const { handlers } = renderReviewed({
-      duplicate: true,
-      duplicate_of: "w2-2024.pdf",
-    });
+  it("asks about the duplicate document BEFORE the extraction (§12.7zxc)", () => {
+    const keep = vi.fn();
+    const discard = vi.fn();
+    render(
+      <DocumentImportItem
+        item={documentItem({
+          status: "checking",
+          preview: null,
+          duplicateInfo: {
+            kind: "w2",
+            fingerprint: "abc",
+            page_count: 1,
+            duplicate: true,
+            duplicate_of: "w2-2024.pdf",
+          },
+        })}
+        onChangeKind={vi.fn()}
+        onRetry={vi.fn()}
+        onRemove={vi.fn()}
+        onEditedFieldChange={vi.fn()}
+        onToggleTin={vi.fn()}
+        onCommit={vi.fn()}
+        onKeepDuplicate={keep}
+        onDiscardDuplicate={discard}
+      />,
+    );
     expect(screen.getByText("Duplicate document")).toBeInTheDocument();
     expect(
       screen.getByText(/Extract anyway\?/),
     ).toBeInTheDocument();
-    // Discard removes the item (the parent drops it from the queue).
-    fireEvent.click(screen.getByRole("button", { name: /Discard/ }));
-    expect(handlers.onRemove).toHaveBeenCalledTimes(1);
+    // The ask names the prior import and fires BEFORE the preview (the
+    // extraction has not run — the item carries no preview).
+    expect(
+      screen.getByText(/matches previously imported "w2-2024.pdf"/),
+    ).toBeInTheDocument();
+    // "Keep & extract" routes the keep answer to the parent (the
+    // extraction starts); "Discard" drops the item — neither ever renders
+    // the review body (the item stays in ``checking`` until the parent
+    // re-runs the pipeline).
+    fireEvent.click(screen.getByRole("button", { name: /Keep & extract/ }));
+    expect(keep).toHaveBeenCalledTimes(1);
+    fireEvent.click(
+      screen.getByRole("button", { name: /Discard/ }),
+    );
+    expect(discard).toHaveBeenCalledTimes(1);
   });
 
-  it("Keep & review hides the ask and keeps the commit available (§12.7zw-next)", () => {
-    const { handlers } = renderReviewed({ duplicate: true });
-    fireEvent.click(screen.getByRole("button", { name: /Keep & review/ }));
-    expect(screen.queryByText("Duplicate document")).not.toBeInTheDocument();
-    expect(handlers.onRemove).not.toHaveBeenCalled();
-    expect(
-      screen.getByRole("button", { name: /^Commit$/i }),
-    ).toBeInTheDocument();
+  it("Keep & extract hands the extraction to the parent (§12.7zxc)", () => {
+    const keep = vi.fn();
+    const discard = vi.fn();
+    render(
+      <DocumentImportItem
+        item={documentItem({
+          status: "checking",
+          preview: null,
+          duplicateInfo: {
+            kind: "w2",
+            fingerprint: "abc",
+            page_count: 1,
+            duplicate: true,
+            duplicate_of: null,
+          },
+        })}
+        onChangeKind={vi.fn()}
+        onRetry={vi.fn()}
+        onRemove={vi.fn()}
+        onEditedFieldChange={vi.fn()}
+        onToggleTin={vi.fn()}
+        onCommit={vi.fn()}
+        onKeepDuplicate={keep}
+        onDiscardDuplicate={discard}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Keep & extract/ }));
+    expect(keep).toHaveBeenCalledTimes(1);
+    // A keep with no filename still names the prior import generically.
+    expect(screen.getByText(/matches previously imported file/)).toBeInTheDocument();
+    expect(discard).not.toHaveBeenCalled();
   });
 
   it("shows the OCR confidence line and badge", () => {
@@ -365,6 +422,12 @@ describe("DocumentImportItem — lifecycle states", () => {
     renderWithItem(documentItem({ status: "previewing" }));
     expect(screen.getByRole("status")).toBeInTheDocument();
     expect(screen.getByText("Extracting…")).toBeInTheDocument();
+  });
+
+  it("shows the checking state while the duplicate check runs (§12.7zxc)", () => {
+    renderWithItem(documentItem({ status: "checking", preview: null }));
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.getByText("Checking for duplicates…")).toBeInTheDocument();
   });
 
   it("shows the error alert with Retry on a failed preview", () => {

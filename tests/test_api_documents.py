@@ -45,6 +45,7 @@ from api.services.process_doc import (
     Tax1099Fields,
     W2Fields,
 )
+from api.services.process_doc import mortgage_prompt
 from api.database import SessionLocal
 from api.models import MortgageStatement
 from api.services.process_doc import suggest_account_label
@@ -1404,6 +1405,110 @@ def test_preview_flags_duplicate_of_previously_committed_file(
     assert any("w2-original.txt" in warning for warning in body["warnings"])
 
 
+def test_duplicate_check_flags_previously_committed_file(
+    client: TestClient, monkeypatch
+) -> None:
+    """§12.7zxc: the fingerprint-only check (no LLM) flags a prior import.
+
+    The check must run WITHOUT extraction: a counting extractor proves the
+    check itself stays unspent, and a fresh (never committed) document
+    answers ``duplicate=False``.
+    """
+    _login(client)
+    calls = {"count": 0}
+
+    def counting_extract(prompt, schema_model, *, context="", model=None, timeout=None):
+        calls["count"] += 1
+        return ai_extract.ExtractResult(_good_w2(), None)
+
+    monkeypatch.setattr(ai_extract, "extract_structured", counting_extract)
+    committed = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "w2-original.txt",
+            "content_type": "text/plain",
+            "text": W2_TEXT,
+            "kind": "w2",
+        },
+    )
+    assert committed.status_code == 201, committed.text
+
+    # Same content under a new filename: the fingerprint matches the
+    # committed audit row — the check flags it before any extraction.
+    check = client.post(
+        "/api/documents/duplicate-check",
+        json={
+            "filename": "w2-reupload.txt",
+            "content_type": "text/plain",
+            "text": W2_TEXT,
+            "kind": "w2",
+        },
+    )
+    assert check.status_code == 200, check.text
+    body = check.json()
+    assert body["duplicate"] is True
+    assert body["duplicate_of"] == "w2-original.txt"
+    assert body["kind"] == "w2"
+    assert body["fingerprint"] != ""
+    assert body["page_count"] == 1
+    # The extraction stays unspent: only the commit's fake extract fired —
+    # the check added no calls of its own.
+    assert calls["count"] == 1
+
+    # A fresh document (never committed) answers duplicate=False — the
+    # check runs with the same kind-independent fingerprint chain.
+    fresh = client.post(
+        "/api/documents/duplicate-check",
+        json={
+            "filename": "never-seen.txt",
+            "content_type": "text/plain",
+            "text": W2_TEXT + "\n\nfresh content",
+            "kind": "w2",
+        },
+    )
+    assert fresh.status_code == 200, fresh.text
+    assert fresh.json()["duplicate"] is False
+    assert fresh.json()["duplicate_of"] is None
+    # Still unspent after the second check.
+    assert calls["count"] == 1
+
+
+def test_duplicate_check_sniffs_kind_without_an_explicit_one(
+    client: TestClient,
+) -> None:
+    """§12.7zxc: the check sniffs the kind so the UI can show it while the
+    ask renders (an explicit kind rides through unchanged)."""
+    _login(client)
+    check = client.post(
+        "/api/documents/duplicate-check",
+        json={
+            "filename": "statement.txt",
+            "content_type": "text/plain",
+            "text": "Bank of the Sierra\nAccount Number: 1234567890\nStatement period\n",
+        },
+    )
+    assert check.status_code == 200, check.text
+    body = check.json()
+    # A bank-statement text sniffs to bank_statement; the fingerprint still
+    # computes (a fresh document is not a duplicate).
+    assert body["kind"] == "bank_statement"
+    assert body["duplicate"] is False
+    assert body["fingerprint"] != ""
+
+    # An explicit kind rides through: the check reports it unchanged.
+    explicit = client.post(
+        "/api/documents/duplicate-check",
+        json={
+            "filename": "mystery.txt",
+            "content_type": "text/plain",
+            "text": "some puzzling document text",
+            "kind": "mortgage",
+        },
+    )
+    assert explicit.status_code == 200, explicit.text
+    assert explicit.json()["kind"] == "mortgage"
+
+
 def test_list_and_delete_document_audit_rows(client: TestClient, monkeypatch) -> None:
     _login(client)
     monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(_good_w2()))
@@ -2156,6 +2261,38 @@ def test_mortgage_schedule_suggestion_requires_total_payment(
     )
     assert response.status_code == 422, response.text
     assert "no total payment" in response.json()["detail"]
+
+
+def test_mortgage_fields_accept_the_lender_name_alias() -> None:
+    """§12.7zxd: the LLM intermittently emits ``lender_name`` instead of
+    ``lender`` — the model validator maps it, never failing the whole
+    extraction on a renamed key (the fail-safe never emits partials)."""
+    fields = MortgageFields.model_validate_json(
+        '{"lender_name": "Navy Federal Credit Union", "loan_number": "430016189022-94",'
+        ' "statement_date": "2025-10-11", "due_day": 11,'
+        ' "total_payment": "1857.79", "interest": "0.00",'
+        ' "remaining_balance": "21728.61", "interest_rate_percent": "4.79"}'
+    )
+    assert fields.lender == "Navy Federal Credit Union"
+    assert fields.total_payment == Decimal("1857.79")
+    assert fields.interest == Decimal("0.00")
+    # A lender the model emitted correctly stays untouched.
+    direct = MortgageFields.model_validate_json(
+        '{"lender": "PIEDMONT MORTGAGE", "loan_number": "PM-1"}'
+    )
+    assert direct.lender == "PIEDMONT MORTGAGE"
+
+
+def test_mortgage_prompt_names_the_consumer_loan_bill_amounts() -> None:
+    """§12.7zxd: the statement's own amount wording rides the prompt — the
+    bare field descriptions left the model guessing null for the
+    'Regular Monthly Payment' / 'Current Year Interest Paid' lines a
+    consumer-loan bill prints."""
+    prompt = mortgage_prompt()
+    assert "Regular Monthly Payment" in prompt
+    assert "Current Year Interest Paid" in prompt
+    # The money-encoding convention survives the addition.
+    assert "decimal string" in prompt
 
 
 def test_mortgage_schedule_suggestion_unknown_statement_404(

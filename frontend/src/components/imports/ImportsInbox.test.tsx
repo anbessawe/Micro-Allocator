@@ -14,6 +14,7 @@ import type { EntryLike } from "@/lib/importQueue";
 import type {
   Account,
   Category,
+  DocumentDuplicateInfo,
   DocumentPreview,
   ImportCommitResult,
   ImportPreview,
@@ -137,6 +138,19 @@ function documentPreview(
   };
 }
 
+function documentDuplicateInfo(
+  overrides: Partial<DocumentDuplicateInfo> = {},
+): DocumentDuplicateInfo {
+  return {
+    kind: "w2",
+    fingerprint: "abc123",
+    page_count: 1,
+    duplicate: false,
+    duplicate_of: null,
+    ...overrides,
+  };
+}
+
 function previewRow(
   overrides: Partial<ImportPreviewRow> = {},
 ): ImportPreviewRow {
@@ -207,6 +221,9 @@ function stubApi(options: {
   previews?: Record<string, DocumentPreview | Error>;
   defaultPreview?: DocumentPreview;
   csvPreview?: ImportPreview;
+  /** Duplicate-check responses keyed by the posted filename (§12.7zxc). */
+  duplicates?: Record<string, DocumentDuplicateInfo>;
+  defaultDuplicate?: DocumentDuplicateInfo;
 }) {
   vi.mocked(api.get).mockImplementation((path: string) => {
     if (path === "/api/tracker/categories") {
@@ -228,6 +245,15 @@ function stubApi(options: {
   });
   vi.mocked(api.post).mockImplementation(
     (path: string, body?: unknown): Promise<unknown> => {
+      if (path === "/api/documents/duplicate-check") {
+        const record = (body ?? {}) as { filename?: string };
+        const name = record.filename ?? "";
+        return Promise.resolve(
+          options.duplicates?.[name] ??
+            options.defaultDuplicate ??
+            documentDuplicateInfo(),
+        );
+      }
       if (path === "/api/documents/preview") {
         const record = (body ?? {}) as { filename?: string };
         const name = record.filename ?? "";
@@ -377,10 +403,15 @@ describe("ImportsInbox — scanning + document auto-preview", () => {
           .mock.calls.filter(([path]) => path === "/api/documents/preview"),
       ).toHaveLength(1);
     });
-    // Override the sniffed kind: the re-preview must carry the explicit kind.
+    // Override the sniffed kind: the re-preview chain re-checks duplicates
+    // first (§12.7zxc), then previews WITH the explicit kind.
     fireEvent.click(screen.getByRole("combobox", { name: /document type/i }));
     fireEvent.click(screen.getByText("Mortgage statement"));
     await waitFor(() => {
+      const checkCalls = vi
+        .mocked(api.post)
+        .mock.calls.filter(([path]) => path === "/api/documents/duplicate-check");
+      expect(checkCalls).toHaveLength(2);
       const bodies = vi
         .mocked(api.post)
         .mock.calls.filter(([path]) => path === "/api/documents/preview")
@@ -401,6 +432,141 @@ describe("ImportsInbox — scanning + document auto-preview", () => {
       expect(screen.getByText("Preview failed")).toBeInTheDocument();
     });
     expect(screen.getByText("Extraction failed: LLM down.")).toBeInTheDocument();
+  });
+});
+
+describe("ImportsInbox — duplicate check before extraction (§12.7zxc)", () => {
+  it("posts the duplicate check before the preview", async () => {
+    stubApi({});
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("statements/w2.txt", "w2 text")]);
+    await waitFor(() => {
+      const checkCalls = vi
+        .mocked(api.post)
+        .mock.calls.filter(([path]) => path === "/api/documents/duplicate-check");
+      expect(checkCalls).toHaveLength(1);
+      expect(checkCalls[0]?.[1]).toMatchObject({ filename: "w2.txt" });
+    });
+    // The check sniffs the kind: the request carries no explicit kind.
+    const checkBody = vi
+      .mocked(api.post)
+      .mock.calls.find(([path]) => path === "/api/documents/duplicate-check")
+      ?. [1] as Record<string, unknown> | undefined;
+    expect(checkBody?.["kind"]).toBeUndefined();
+    // A clean check flows straight into the preview.
+    await waitFor(() => {
+      const previewCalls = vi
+        .mocked(api.post)
+        .mock.calls.filter(([path]) => path === "/api/documents/preview");
+      expect(previewCalls).toHaveLength(1);
+    });
+  });
+
+  it("a duplicate parks the item with the ask — no preview POST yet", async () => {
+    stubApi({
+      duplicates: {
+        "w2.txt": documentDuplicateInfo({
+          duplicate: true,
+          duplicate_of: "w2-2024.txt",
+        }),
+      },
+    });
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("statements/w2.txt", "w2 text")]);
+    // The ask renders in the checking state (the extraction unspent).
+    const card = await within(itemCard("statements/w2.txt")).findByText(
+      "Duplicate document",
+    );
+    expect(card).toBeInTheDocument();
+    expect(
+      screen.getByText(/Extract anyway\?/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/matches previously imported "w2-2024.txt"/),
+    ).toBeInTheDocument();
+    // The preview has NOT been posted — the extraction stays unspent until
+    // "Keep & extract".
+    const previewCalls = vi
+      .mocked(api.post)
+      .mock.calls.filter(([path]) => path === "/api/documents/preview");
+    expect(previewCalls).toHaveLength(0);
+  });
+
+  it("Keep & extract starts the extraction from the ask", async () => {
+    stubApi({
+      duplicates: {
+        "w2.txt": documentDuplicateInfo({
+          duplicate: true,
+          duplicate_of: "w2-2024.txt",
+        }),
+      },
+    });
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("statements/w2.txt", "w2 text")]);
+    await within(itemCard("statements/w2.txt")).findByText("Duplicate document");
+    fireEvent.click(
+      within(itemCard("statements/w2.txt")).getByRole("button", {
+        name: /Keep & extract/,
+      }),
+    );
+    // The preview posts now (the item carries the sniffed kind).
+    await waitFor(() => {
+      const previewCalls = vi
+        .mocked(api.post)
+        .mock.calls.filter(([path]) => path === "/api/documents/preview");
+      expect(previewCalls).toHaveLength(1);
+      expect(previewCalls[0]?.[1]).toMatchObject({ filename: "w2.txt" });
+    });
+    // The ask is gone; the review body renders.
+    await waitFor(() => {
+      expect(
+        within(itemCard("statements/w2.txt")).queryByText("Duplicate document"),
+      ).toBeNull();
+    });
+  });
+
+  it("Discard drops the item without ever previewing it", async () => {
+    stubApi({
+      duplicates: {
+        "w2.txt": documentDuplicateInfo({
+          duplicate: true,
+          duplicate_of: "w2-2024.txt",
+        }),
+      },
+    });
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("statements/w2.txt", "w2 text")]);
+    await within(itemCard("statements/w2.txt")).findByText("Duplicate document");
+    fireEvent.click(
+      within(itemCard("statements/w2.txt")).getByRole("button", {
+        name: /Discard/,
+      }),
+    );
+    // The item leaves the queue; the preview never posts.
+    await waitFor(() => {
+      expect(screen.queryByText("statements/w2.txt")).toBeNull();
+    });
+    const previewCalls = vi
+      .mocked(api.post)
+      .mock.calls.filter(([path]) => path === "/api/documents/preview");
+    expect(previewCalls).toHaveLength(0);
+  });
+
+  it("a duplicate-check failure falls back to the retryable error item", async () => {
+    stubApi({});
+    // The check rejects (the preview mock is irrelevant — it never posts).
+    vi.mocked(api.post).mockImplementation((path: string): Promise<unknown> => {
+      if (path === "/api/documents/duplicate-check") {
+        return Promise.reject(new Error("Check failed: LLM down."));
+      }
+      return Promise.resolve({});
+    });
+    render(<ImportsInbox />);
+    selectFiles([fakeFile("bad.txt")]);
+    await waitFor(() => {
+      expect(screen.getByText("Preview failed")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Check failed: LLM down.")).toBeInTheDocument();
   });
 });
 

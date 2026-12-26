@@ -1224,6 +1224,21 @@ export interface ImportAliasesResponse {
 
 export type DocumentKind = "w2" | "tax_1099" | "mortgage" | "bank_statement";
 
+/** §12.7zxc: the fingerprint-only duplicate check's answer (the ask fires
+ *  BEFORE the LLM extraction; a "keep" answer re-runs the preview). */
+export interface DocumentDuplicateInfo {
+  /** Sniffed or user-chosen kind; "" when the text carries no kind keyword. */
+  kind: string;
+  /** The sha256 fingerprint the check matched against. */
+  fingerprint: string;
+  /** Page count of the prepared text. */
+  page_count: number;
+  /** True when a committed audit row already carries this fingerprint. */
+  duplicate: boolean;
+  /** The prior import's filename (null when not a duplicate). */
+  duplicate_of: string | null;
+}
+
 export interface DocumentPreview {
   kind: DocumentKind;
   filename: string;

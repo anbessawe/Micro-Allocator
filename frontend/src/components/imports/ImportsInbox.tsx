@@ -71,6 +71,7 @@ import type {
   Category,
   CategorySuggestionAcceptResult,
   DocumentCommitResult,
+  DocumentDuplicateInfo,
   DocumentKind,
   DocumentPreview,
   ImportCommitResult,
@@ -347,6 +348,11 @@ export function ImportsInbox() {
         items.push({
           ...base,
           pipeline: "document",
+          // §12.7zxc: a document starts in ``checking`` — the sequential
+          // runner fires the fingerprint-only duplicate check first; the
+          // preview (extraction) only runs when the item is not a
+          // duplicate or the user answered "keep".
+          status: "checking" as const,
           kind: null,
           preview: null,
           editedFields: {},
@@ -357,6 +363,7 @@ export function ImportsInbox() {
           rowAccountOverrides: {},
           rowLegOverrides: {},
           processed: null,
+          duplicateInfo: null,
           tinRevealed: false,
           commitResult: null,
           seedBusy: false,
@@ -493,6 +500,82 @@ export function ImportsInbox() {
 
   /* --------------------------- sequential preview runner --------------------- */
 
+  /**
+   * §12.7zxc: the sequential runner's first leg — the fingerprint-only
+   * duplicate check (NO extraction). A duplicate parks the item in the
+   * ``checking`` state with the ask (the extraction stays unspent until
+   * "Keep & extract"); a clean document flows straight into the preview.
+   */
+  async function checkDocumentDuplicate(
+    queued: QueuedFile,
+  ): Promise<"duplicate" | "clean" | "failed"> {
+    const key = itemKey(queued.scan);
+    try {
+      const payload = await readPayload(queued.file);
+      const body: Record<string, unknown> = {
+        filename: payload.filename,
+        content_type: payload.content_type,
+      };
+      if (payload.text !== null) body["text"] = payload.text;
+      if (payload.raw_base64 !== null) {
+        body["raw_base64"] = payload.raw_base64;
+      }
+      // The check sniffs the kind (a user override rides along so the
+      // response's kind matches what the preview will use).
+      if (queued.kind !== null) body["kind"] = queued.kind;
+      const info = await api.post<DocumentDuplicateInfo>(
+        "/api/documents/duplicate-check",
+        body,
+      );
+      patchDocumentItem(key, (item) => ({
+        ...item,
+        duplicateInfo: info,
+        // The sniffed kind seeds the item so the card shows it while the
+        // ask renders (a "keep" answer re-previews with it).
+        kind: item.kind ?? (info.kind === "" ? null : (info.kind as DocumentKind)),
+        error: null,
+      }));
+      return info.duplicate ? "duplicate" : "clean";
+    } catch (err) {
+      patchItem(key, (item) => ({
+        ...item,
+        status: "error",
+        error: safeErrorMessage(err),
+      }));
+      return "failed";
+    }
+  }
+
+  /** §12.7zxc: the ask's "Keep & extract" — the extraction starts now
+   *  (the preview re-runs with the item's kind; the ask clears with it). */
+  async function keepDuplicate(key: string): Promise<void> {
+    const item = itemByKey(key);
+    if (item === undefined || item.pipeline !== "document") return;
+    const file = fileFor(item);
+    if (file === undefined) return;
+    patchDocumentItem(key, (entry) => ({
+      ...entry,
+      status: "previewing",
+      duplicateInfo: null,
+      error: null,
+    }));
+    await previewDocument({
+      scan: {
+        path: item.path,
+        size: item.size,
+        lastModified: item.lastModified,
+      },
+      file,
+      kind: item.kind,
+    });
+  }
+
+  /** §12.7zxc: the ask's "Discard" — the item leaves the queue without
+   *  ever paying for the extraction. */
+  function discardDuplicate(key: string): void {
+    handleRemove(key);
+  }
+
   async function previewDocument(queued: QueuedFile): Promise<void> {
     const key = itemKey(queued.scan);
     try {
@@ -517,6 +600,7 @@ export function ImportsInbox() {
         status: "review",
         kind: result.kind,
         preview: result,
+        duplicateInfo: null,
         editedFields: editableFieldsFor(result.kind, result.fields),
         // S1: pre-select every label the preview matched to an existing
         // account; unmatched labels start unbound (the commit's silent
@@ -559,7 +643,13 @@ export function ImportsInbox() {
       while (pendingRef.current.length > 0) {
         const next = pendingRef.current.shift();
         if (next === undefined) break;
-        await previewDocument(next);
+        // §12.7zxc: the duplicate check runs FIRST — a duplicate parks in
+        // ``checking`` (the ask renders, the extraction stays unspent);
+        // a clean document flows straight into the preview.
+        const outcome = await checkDocumentDuplicate(next);
+        if (outcome === "clean") {
+          await previewDocument(next);
+        }
         setProcessedCount((value) => value + 1);
       }
     } finally {
@@ -594,9 +684,11 @@ export function ImportsInbox() {
     if (item === undefined || item.pipeline !== "document") return;
     const file = fileFor(item);
     if (file === undefined) return;
+    // §12.7zxc: a kind change re-checks duplicates too (the fingerprint
+    // is kind-independent, but the re-preview chain starts clean).
     patchDocumentItem(key, (entry) => ({
       ...entry,
-      status: "previewing",
+      status: "checking",
       kind,
       preview: null,
       editedFields: {},
@@ -607,6 +699,7 @@ export function ImportsInbox() {
       processed: null,
       commitResult: null,
       seedBusy: false,
+      duplicateInfo: null,
       error: null,
     }));
     pendingRef.current.push({
@@ -628,7 +721,14 @@ export function ImportsInbox() {
       void previewCsv(item as CsvQueueItem);
       return;
     }
-    patchDocumentItem(key, (entry) => ({ ...entry, status: "previewing", error: null }));
+    // §12.7zxc: a retry re-runs the duplicate check first — the check is
+    // the gate every document preview passes through.
+    patchDocumentItem(key, (entry) => ({
+      ...entry,
+      status: "checking",
+      duplicateInfo: null,
+      error: null,
+    }));
     pendingRef.current.push({
       scan: { path: item.path, size: item.size, lastModified: item.lastModified },
       file,
@@ -1525,6 +1625,8 @@ export function ImportsInbox() {
                 onToggleTin={() => handleToggleTin(item.key)}
                 onCommit={() => void commitDocument(documentItem)}
                 onProcess={() => void processDocument(documentItem)}
+                onKeepDuplicate={() => void keepDuplicate(item.key)}
+                onDiscardDuplicate={() => discardDuplicate(item.key)}
                 onSeedSchedule={(suggestion) =>
                   void seedMortgageSchedule(documentItem, suggestion)
                 }

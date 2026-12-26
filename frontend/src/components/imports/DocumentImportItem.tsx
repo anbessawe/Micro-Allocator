@@ -529,6 +529,16 @@ export interface DocumentImportItemProps {
    *  the item; the processed grid renders from it. */
   onProcess?: () => void;
   /**
+   * §12.7zxc: the duplicate-document ask's answers. The ask fires in the
+   * ``checking`` state (the fingerprint-only duplicate check ran, the
+   * extraction has NOT): "Keep & extract" routes through the parent to
+   * re-run the preview (the extraction starts); "Discard" drops the item
+   * (already imported: the same file fingerprint committed before).
+   */
+  onKeepDuplicate?: () => void;
+  /** §12.7zxc: the ask's Discard answer (removes the item from the queue). */
+  onDiscardDuplicate?: () => void;
+  /**
    * §12.7f follow-up: seeds the mortgage schedule from the commit's
    * schedule suggestion (the confirmation panel's one-step action).
    */
@@ -564,6 +574,8 @@ export function DocumentImportItem({
   onCommit,
   onProcess,
   onSeedSchedule,
+  onKeepDuplicate,
+  onDiscardDuplicate,
 }: DocumentImportItemProps) {
   const preview = item.preview;
   const kind = item.kind ?? preview?.kind ?? null;
@@ -611,12 +623,10 @@ export function DocumentImportItem({
   const rowCategoryOverrides = item.rowCategoryOverrides ?? {};
   /** §12.7zo: the per-row income-source overrides (same row-key contract). */
   const rowSourceOverrides = item.rowSourceOverrides ?? {};
-  /** §12.7zw-next: the row-end Edit dialog + the duplicate-document ask's
-   *  answer state. */
+  /** §12.7zw-next: the row-end Edit dialog's state (§12.7zxc: the
+   *  duplicate ask's answer routes through the parent's handlers — the
+   *  ``checking`` status IS the answer gate). */
   const [editingRow, setEditingRow] = useState<BankRow | null>(null);
-  const [duplicateChoice, setDuplicateChoice] = useState<
-    "keep" | "discard" | null
-  >(null);
   /** The saved draft's display name (the precedence rule applied to the
    *  draft's own fields — no account row exists yet). */
   function draftDisplayName(draft: AccountDraft): string {
@@ -635,13 +645,13 @@ export function DocumentImportItem({
       open: true,
     });
   }
-  /** The duplicate ask shows only in the review state (a committed/duplicate
-   *  item that already answered hides the banner again). */
+  /** §12.7zxc: the duplicate ask fires in the ``checking`` state — the
+   *  fingerprint-only duplicate check ran, the extraction has NOT. The
+   *  item's ``duplicateInfo`` carries the prior import's filename. */
   const duplicateAsk =
-    preview !== null &&
-    preview.duplicate &&
-    item.status === "review" &&
-    duplicateChoice === null;
+    item.status === "checking" &&
+    item.duplicateInfo !== null &&
+    item.duplicateInfo.duplicate;
   // Every editable value must be a valid whole number/decimal/empty before
   // the commit fires; `commitFieldsFor` returns null otherwise. Derived
   // inline (not stored state) so re-previews with a new kind re-validate.
@@ -655,12 +665,12 @@ export function DocumentImportItem({
     onCommit();
   }
 
-  /** §12.7zw-next: the duplicate-document ask — "Keep & review" keeps the
-   *  item (the banner hides; the commit stays available), "Discard" drops
-   *  it (already imported: the same file fingerprint committed before). */
+  /** §12.7zxc: the duplicate ask's answers — "Keep & extract" routes to
+   *  the parent's keep handler (the extraction starts), "Discard" drops the
+   *  item (already imported: the same file fingerprint committed before). */
   function answerDuplicate(choice: "keep" | "discard") {
-    setDuplicateChoice(choice);
-    if (choice === "discard") onRemove();
+    if (choice === "keep") onKeepDuplicate?.();
+    else onDiscardDuplicate?.();
   }
 
   /** §12.7zw-next: the row-end Edit dialog's Apply — the row's own
@@ -726,6 +736,17 @@ export function DocumentImportItem({
   })();
 
   const body = () => {
+    if (item.status === "checking") {
+      return (
+        <LoadingState
+          label={
+            duplicateAsk
+              ? "Duplicate check done — awaiting your answer…"
+              : "Checking for duplicates…"
+          }
+        />
+      );
+    }
     if (item.status === "previewing") {
       return <LoadingState label="Extracting…" />;
     }
@@ -1259,15 +1280,15 @@ export function DocumentImportItem({
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
-        {duplicateAsk && preview !== null && (
+        {duplicateAsk && item.duplicateInfo !== null && (
           <Alert variant="warning">
             <TriangleAlert className="size-4" />
             <AlertTitle>Duplicate document</AlertTitle>
             <AlertDescription>
               <p>
                 This document matches previously imported
-                {preview.duplicate_of !== null
-                  ? ` "${preview.duplicate_of}"`
+                {item.duplicateInfo.duplicate_of !== null
+                  ? ` "${item.duplicateInfo.duplicate_of}"`
                   : " file"}
                 . Extract anyway?
               </p>
@@ -1277,7 +1298,7 @@ export function DocumentImportItem({
                   size="sm"
                   onClick={() => answerDuplicate("keep")}
                 >
-                  Keep & review
+                  Keep & extract
                 </Button>
                 <Button
                   type="button"
