@@ -1351,7 +1351,23 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     // Column order: 0 = checkbox, 1 = Date, 2 = Description, 3 = Account,
     // 4 = Amount, 5 = Category, 6 = Source, 7 = Bucket, 8 = Leg, 9 = Status.
     const legCell = within(dataRow).getAllByRole("cell")[8] as HTMLElement;
-    expect(legCell.textContent).toContain("Outflow");
+    expect(legCell.textContent).toContain("Paired");
+  });
+
+  it("renders Unpaired in the Leg column when the row has no leg", async () => {
+    // The locked display rule: the Leg column says only "Paired" or
+    // "Unpaired" — a row with no derived leg (and no override) renders
+    // the Unpaired badge.
+    renderBankItem();
+    await waitFor(
+      () => {
+        expect(screen.getByText("COFFEE SHOP")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    const dataRow = firstDataRow();
+    const legCell = within(dataRow).getAllByRole("cell")[8] as HTMLElement;
+    expect(legCell.textContent).toContain("Unpaired");
   });
 
   it("pre-fills the row-end Edit dialog with the leg override (§12.7zxh)", async () => {

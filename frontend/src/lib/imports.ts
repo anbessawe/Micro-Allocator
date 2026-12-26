@@ -210,13 +210,13 @@ export function rowStatusLabel(status: RowStatus): string {
   return status;
 }
 
-/** Human-readable label for a transfer-leg badge (§12.7zs: shared by the
- *  preview grids and the processed grid). */
-export function legLabel(leg: "outflow" | "inflow" | "transfer" | null): string | null {
-  if (leg === "outflow") return "Outflow";
-  if (leg === "inflow") return "Inflow";
-  if (leg === "transfer") return "Transfer (unpaired)";
-  return null;
+/** The leg column's display rule: a row is Paired when its EFFECTIVE leg is
+ *  one half of a completed transfer pair — outflow or inflow (the backend
+ *  only sets ``leg_partner_line`` for paired rows); everything else (a null
+ *  leg or the legacy neutral ``"transfer"`` stamp) is Unpaired. Shared by
+ *  the two preview grids (override > derived) and the processed grid. */
+export function isPairedLeg(leg: "outflow" | "inflow" | "transfer" | null): boolean {
+  return leg === "outflow" || leg === "inflow";
 }
 
 /**

@@ -349,7 +349,7 @@ describe("CsvImportItem — preview body", () => {
     });
     const dataRow = firstDataRow();
     const cells = within(dataRow).getAllByRole("cell");
-    expect(cells.some((cell) => cell.textContent?.includes("Outflow"))).toBe(
+    expect(cells.some((cell) => cell.textContent?.includes("Paired"))).toBe(
       true,
     );
   });
@@ -364,6 +364,17 @@ describe("CsvImportItem — preview body", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByLabelText("Leg for this row")).toHaveTextContent(
       "Inflow",
+    );
+  });
+
+  it("renders Unpaired when the row has no derived leg", () => {
+    // The locked display rule: the Leg column says only "Paired" or
+    // "Unpaired" — a null leg (and the neutral "transfer" stamp) renders
+    // the Unpaired badge.
+    renderItemWithPreview([row(), row({ line: 2, leg: "transfer" })], []);
+    const cells = within(firstDataRow()).getAllByRole("cell");
+    expect(cells.some((cell) => cell.textContent?.includes("Unpaired"))).toBe(
+      true,
     );
   });
 

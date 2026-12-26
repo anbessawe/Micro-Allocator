@@ -118,10 +118,12 @@ describe("ProcessedGrid (§12.7zp)", () => {
       }),
     ]);
     expect(screen.getByText("ACME PAYROLL")).toBeInTheDocument();
-    // The transfer row shows its pair badge; the unpaired leg gets the
-    // warning variant (the commit stamps it, the backfill pairs it later).
-    expect(screen.getByText("Outflow")).toBeInTheDocument();
-    expect(screen.getByText("Transfer (unpaired)")).toBeInTheDocument();
+    // The paired leg shows its Paired badge; the neutral "transfer" stamp
+    // renders as Unpaired (the grid's locked display rule — the state,
+    // not the direction). The rowless base row (null leg) is Unpaired too,
+    // so the count is two.
+    expect(screen.getByText("Paired")).toBeInTheDocument();
+    expect(screen.getAllByText("Unpaired")).toHaveLength(2);
     // The bound account renders its display name.
     expect(screen.getByText("EveryDay Checking")).toBeInTheDocument();
   });

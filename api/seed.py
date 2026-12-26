@@ -228,6 +228,14 @@ def sign_bucket(kind: str, amount: Decimal) -> Optional[str]:
 #: longer pattern wins on deposit rows) — see ``DEFAULT_MERCHANT_RULES``.
 ZELLE_INCOME_PATTERN = "zelle payment from"
 
+#: Idempotent priority re-point (§12.7zxi): a production DB seeded before
+#: the priority was introduced still carries the row at priority 0 —
+#: bump it to the seeded priority ONLY while the row matches the old
+#: seeded shape (category Utilities + priority 0); a user-edited row
+#: (different category OR a manually-set priority) is kept as-is.
+_LEGACY_RULE_REPOINT_PRIORITY = {"gpc": 1}
+
+
 #: Seeded merchant rules. The descriptions live in the bank statements the
 #: user imports, so the rules make the category deterministic for each
 #: merchant family (D10 transfer family + §12.7x spend families built from
@@ -306,7 +314,15 @@ DEFAULT_MERCHANT_RULES = (
     ("t-mobile", "Utilities"),
     ("dekalb", "Utilities"),
     ("georgia natural", "Utilities"),
-    ("gpc", "Utilities"),
+    # §12.7zxi: the real GPC statement rows read "Paid To - Gpc Gpc EFT
+    # Chk …" — they match BOTH this rule AND the D10 "paid to" → Transfers
+    # rule, and the rule sort tiebreaks equal priority by pattern length
+    # descending ("paid to" = 7 chars beats "gpc" = 3), so the utility row
+    # used to derive as Transfers and the pairing pass then stamped it
+    # "Transfer (unpaired)". PRIORITY breaks the tie before the length
+    # tiebreak: "gpc" sits at priority 1, beating the priority-0 "paid to"
+    # regardless of pattern length.
+    ("gpc", "Utilities", 1),
     # §12.7y (the full statement scan): every family below was taken from
     # the user's real data — the 26 eStmt debit statements and the two
     # Capital One CSV exports (Amazon ×99, Spotify ×12, Kindercare ×41,
@@ -661,13 +677,37 @@ def seed_defaults(db: Session) -> None:
         # the other seeded gas patterns when one matches.
         "mobil": ("Transportation", "Shopping"),
     }
-    for pattern, category in DEFAULT_MERCHANT_RULES:
+    for entry in DEFAULT_MERCHANT_RULES:
+        pattern, category = entry[0], entry[1]
+        # §12.7zxi: the tuple entries are ``(pattern, category)``; the
+        # priority-carrying ones append the priority as a third element
+        # (least invasive: the loop reads it explicitly instead of widening
+        # every pair to a triple).
+        priority = int(entry[2]) if len(entry) > 2 else 0
+        # The OLD seeded shape a legacy row must still carry for the
+        # priority re-point below to touch it: the seeded category at
+        # priority 0. ``_LEGACY_RULE_REPOINT`` already migrated its row's
+        # category, so a pattern present there checks the NEW category.
+        old_shape_category = category
+        repoint = _LEGACY_RULE_REPOINT.get(pattern)
+        if repoint is not None:
+            old_shape_category = repoint[1]
         existing = existing_rules.get(pattern)
         if existing is not None:
-            repoint = _LEGACY_RULE_REPOINT.get(pattern)
             if repoint is not None and existing.category == repoint[0]:
                 existing.category = repoint[1]
+            # §12.7zxi: the idempotent priority re-point — a legacy DB row
+            # still carrying the OLD seeded shape (the seeded category at
+            # priority 0) converges on the seeded priority; a user-edited
+            # row (a different category OR a manually-set priority) is kept.
+            repoint_priority = _LEGACY_RULE_REPOINT_PRIORITY.get(pattern)
+            if (
+                repoint_priority is not None
+                and existing.priority == 0
+                and existing.category == old_shape_category
+            ):
+                existing.priority = repoint_priority
             continue
         if db.query(FinancialCategory.id).filter_by(name=category).first() is None:
             continue
-        db.add(MerchantRule(pattern=pattern, category=category, priority=0))
+        db.add(MerchantRule(pattern=pattern, category=category, priority=priority))

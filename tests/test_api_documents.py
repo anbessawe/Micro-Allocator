@@ -1271,6 +1271,79 @@ def test_bank_preview_rows_status_is_per_account(
     }
 
 
+def test_bank_preview_repair_gates_on_the_effective_category(
+    client: TestClient, monkeypatch
+) -> None:
+    """§12.7zxi: the preview re-pair's leg collection uses the row's
+    EFFECTIVE category — a row carrying a review category override
+    (``fields.rows``' ``category``) exits the pairing when the override is
+    NOT a transfer category, exactly like the PROCESS stage
+    (``preview_row.category or "Other Expenses"``) and the COMMIT's bridge
+    (``_bank_bridge_csv``) already do.
+
+    The gpc checking row (−112.64) matches the transfer-keyed pair by
+    amount, but the user re-categorised it to "Utilities": the grid must
+    show NO leg for it (the stale transfer leg bug) and the cross-account
+    pair forms between the savings outflow and the checking "Transfer From
+    Shares" inflow."""
+    _login(client)
+    checking = "EveryDay Checking - 7077096985"
+    savings = "Membership Savings - 3097190072"
+    bank = BankStatementFields(
+        account="Navy Federal Checking + Savings",
+        rows=[
+            BankRow(
+                date="2026-06-05",
+                description="Transfer From Shares",
+                amount="112.64",
+                account=checking,
+            ),
+            BankRow(
+                date="2026-06-05",
+                description="Paid To - Gpc Gpc EFT Chk 11100001",
+                amount="-112.64",
+                account=checking,
+                # The user's review override — NOT a transfer category.
+                category="Utilities",
+            ),
+            BankRow(
+                date="2026-06-05",
+                description="Transfer To Checking",
+                amount="-112.64",
+                account=savings,
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    preview = client.post("/api/documents/preview", json=_bank_preview_body(bank))
+    assert preview.status_code == 200, preview.text
+    statuses = preview.json()["fields"]["rows_status"]
+    # The gpc row exits the pairing: its status carries the DERIVED
+    # category (the grid renders the row's own override), but the leg is
+    # None — the cross-account pair forms between the OTHER two rows
+    # instead. (The row's review override rides the bridge CSV's Category
+    # column, so the derived status is the override's own category with
+    # ``category_source`` "bank" — the pairing decision reads the EFFECTIVE
+    # category either way, and the override is a non-transfer category, so
+    # the row is OUT of the leg collection.)
+    assert statuses[1] == {
+        "duplicate": False,
+        "errors": [],
+        "category": "Utilities",
+        "category_source": "bank",
+        "bucket": "payment",
+        "leg": None,
+        "source_id": None,
+        "leg_partner_line": None,
+    }
+    # The cross-account money move pairs: the checking inflow (line 2)
+    # ↔ the savings outflow (line 4).
+    assert statuses[0]["leg"] == "inflow"
+    assert statuses[0]["leg_partner_line"] == 4
+    assert statuses[2]["leg"] == "outflow"
+    assert statuses[2]["leg_partner_line"] == 2
+
+
 def test_commit_edited_fields_accept_null_optional_text(
     client: TestClient, monkeypatch
 ) -> None:

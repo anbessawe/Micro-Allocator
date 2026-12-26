@@ -10,7 +10,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { accountDisplayName } from "@/lib/accounts";
-import { legLabel } from "@/lib/imports";
+import { isPairedLeg } from "@/lib/imports";
 import type { Account, IncomeSource } from "@/types";
 
 /** The "keep this row's own" sentinel for the dialog's selects. */
@@ -85,6 +85,12 @@ export function PreviewRowEditDialog({
   const sortedSources = [...sources].sort((left, right) =>
     left.name.localeCompare(right.name),
   );
+
+  // The Leg select's "keep this row's own" option reads as the row's own
+  // PAIRED/UNPAIRED state (the grid's display rule): the pre-fill carries
+  // the row's own effective leg, and "keep" never overwrites it — so the
+  // option is labeled with the state the user is keeping.
+  const keepLegLabel = isPairedLeg(initial.leg) ? "Paired" : "Unpaired";
 
   function submit() {
     onApply({
@@ -199,19 +205,13 @@ export function PreviewRowEditDialog({
             }
           >
             <SelectTrigger id="preview-row-edit-leg" aria-label="Leg for this row">
-              <SelectValue placeholder="Keep this row's own" />
+              <SelectValue placeholder={keepLegLabel} />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value={KEEP_VALUE}>Keep this row's own</SelectItem>
-              <SelectItem value="outflow">
-                {legLabel("outflow") ?? "Outflow"}
-              </SelectItem>
-              <SelectItem value="inflow">
-                {legLabel("inflow") ?? "Inflow"}
-              </SelectItem>
-              <SelectItem value="transfer">
-                {legLabel("transfer") ?? "Transfer"}
-              </SelectItem>
+              <SelectItem value={KEEP_VALUE}>{keepLegLabel}</SelectItem>
+              <SelectItem value="outflow">Outflow</SelectItem>
+              <SelectItem value="inflow">Inflow</SelectItem>
+              <SelectItem value="transfer">Transfer</SelectItem>
             </SelectContent>
           </Select>
         </Field>

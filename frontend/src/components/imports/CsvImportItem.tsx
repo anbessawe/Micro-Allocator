@@ -35,7 +35,7 @@ import {
   categorySourceLabel,
   importSummary,
   invalidRows,
-  legLabel,
+  isPairedLeg,
   newCategoryRows,
   rowStatus,
   rowStatusLabel,
@@ -213,21 +213,15 @@ function makePreviewColumns(
         // so the preview must show it too.
         const leg =
           row.line in legOverrides ? legOverrides[row.line] : row.leg;
-        return legLabel(leg) ?? "";
+        return isPairedLeg(leg) ? "Paired" : "Unpaired";
       },
       width: "sm",
       cell: (row) => {
         const leg = row.line in legOverrides ? legOverrides[row.line] : row.leg;
-        const label = legLabel(leg);
-        if (label === null) {
-          return row.leg_partner_line !== null
-            ? `↔ line ${row.leg_partner_line}`
-            : "—";
-        }
-        return (
-          <Badge variant={leg === "transfer" ? "warning" : "outline"}>
-            {label}
-          </Badge>
+        return isPairedLeg(leg) ? (
+          <Badge variant="outline">Paired</Badge>
+        ) : (
+          <Badge variant="secondary">Unpaired</Badge>
         );
       },
     },

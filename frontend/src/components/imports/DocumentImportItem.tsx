@@ -55,7 +55,7 @@ import {
   UNBOUND_VALUE,
 } from "@/lib/accounts";
 import { formatPercent } from "@/lib/format";
-import { legLabel } from "@/lib/imports";
+import { isPairedLeg } from "@/lib/imports";
 import type { DocumentQueueItem } from "@/lib/importQueue";
 import { queueStatusLabel } from "@/lib/importQueue";
 import type {
@@ -437,23 +437,17 @@ function makeBankPreviewColumns(options: {
         const key = bankRowKey(row);
         const leg =
           key in options.legOverrides ? options.legOverrides[key] : row.leg;
-        return legLabel(leg) ?? "";
+        return isPairedLeg(leg) ? "Paired" : "Unpaired";
       },
       width: "sm",
       cell: (row) => {
         const key = bankRowKey(row);
         const leg =
           key in options.legOverrides ? options.legOverrides[key] : row.leg;
-        const label = legLabel(leg);
-        if (label === null) {
-          return row.legPartnerLine !== null
-            ? `↔ line ${row.legPartnerLine}`
-            : "—";
-        }
-        return (
-          <Badge variant={leg === "transfer" ? "warning" : "outline"}>
-            {label}
-          </Badge>
+        return isPairedLeg(leg) ? (
+          <Badge variant="outline">Paired</Badge>
+        ) : (
+          <Badge variant="secondary">Unpaired</Badge>
         );
       },
     },

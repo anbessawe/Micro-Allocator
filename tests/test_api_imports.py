@@ -514,14 +514,19 @@ def test_merchant_rules_crud_and_precedence(client: TestClient) -> None:
     listed = client.get("/api/imports/rules")
     assert listed.status_code == 200
     # Ordering contract: priority desc, then pattern asc, then id — so the
-    # high-priority "zzz" (5) leads and the priority-0 zzz siblings sit in
-    # the alphabetical slot of the seeded block (right after "withdrwl").
+    # high-priority "zzz" (5) leads, the seeded priority-1 "gpc" (§12.7zxi
+    # — the priority beats the "paid to" length tiebreak) sits next, and
+    # the priority-0 zzz siblings sit in the alphabetical slot of the
+    # seeded block (right after "withdrwl").
     names = [item["pattern"] for item in listed.json()]
     assert names[0] == "zzz"
+    # §12.7zxi: the priority-1 "gpc" rule leads the priority-0 block —
+    # priority desc puts it right after the user's priority-5 "zzz".
+    assert names[1] == "gpc"
     user_patterns = {"zzz", "zzz cafe", "zzz shop"}
     assert user_patterns <= set(names)
     # All priority-0 rules (seeded + the zzz siblings) sort by pattern.
-    assert names[1:] == sorted(name for name in names[1:])
+    assert names[2:] == sorted(name for name in names[2:])
 
     preview = _preview(
         client,
@@ -1528,6 +1533,78 @@ def test_boa_card_payment_family_is_seed_transfers(client: TestClient) -> None:
         assert committed.status_code == 201, (description, committed.text)
 
 
+def test_seed_gpc_rule_priority_beats_the_paid_to_tiebreak(client: TestClient) -> None:
+    """§12.7zxi: the real GPC checking rows read "Paid To - Gpc Gpc EFT
+    Chk …" — they match BOTH the "paid to" → Transfers rule (7 chars) and
+    the "gpc" → Utilities rule (3 chars). The rule sort tiebreaks equal
+    priority by pattern length descending, so the SHORTER "gpc" pattern
+    used to lose and the utility row derived as Transfers (then the pairing
+    pass stamped it "Transfer (unpaired)"). The seed now carries "gpc" at
+    priority 1 — priority beats the length tiebreak, the row derives as
+    Utilities (category_source "rule")."""
+    _login(client)
+    rules = client.get("/api/imports/rules").json()
+    by_pattern = {rule["pattern"]: rule for rule in rules}
+    assert by_pattern["gpc"]["category"] == "Utilities"
+    assert by_pattern["gpc"]["priority"] == 1
+    assert by_pattern["paid to"]["category"] == "Transfers"
+    assert by_pattern["paid to"]["priority"] == 0
+    preview = _preview(
+        client,
+        "Date,Description,Amount\n2026-06-05,Paid To - Gpc Gpc EFT Chk 11100001,-112.64\n",
+    )
+    row = preview["rows"][0]
+    assert row["category"] == "Utilities"
+    assert row["category_source"] == "rule"
+    # The utility expense never rides the transfer pairing (no leg).
+    assert row["leg"] is None
+
+
+def test_seed_gpc_priority_repoint_is_idempotent(client: TestClient) -> None:
+    """§12.7zxi legacy re-point: a production DB whose existing gpc row
+    still carries the OLD seeded shape (category Utilities at priority 0)
+    gets its priority bumped to 1 on the next ``seed_defaults`` run — but
+    a USER-EDITED row (any other priority) is kept as-is."""
+    from api.seed import seed_defaults
+    from api.database import SessionLocal
+
+    _login(client)
+
+    def _gpc_rule() -> dict:
+        rules = client.get("/api/imports/rules").json()
+        return next(rule for rule in rules if rule["pattern"] == "gpc")
+
+    # The fresh seed inserts the priority-1 row.
+    assert _gpc_rule()["priority"] == 1
+
+    # Simulate the legacy production row: the old seeded shape
+    # (Utilities @ priority 0). One seed run must bump it back to 1.
+    legacy = _gpc_rule()
+    edited = client.put(
+        f"/api/imports/rules/{legacy['id']}",
+        json={"category": "Utilities", "priority": 0},
+    )
+    assert edited.status_code == 200, edited.text
+    assert _gpc_rule()["priority"] == 0
+    with SessionLocal() as db:
+        seed_defaults(db)
+        db.commit()
+    assert _gpc_rule()["priority"] == 1
+
+    # A user-edited priority (2) is NOT the old seeded shape → kept.
+    current = _gpc_rule()
+    edited = client.put(
+        f"/api/imports/rules/{current['id']}",
+        json={"priority": 2},
+    )
+    assert edited.status_code == 200, edited.text
+    with SessionLocal() as db:
+        seed_defaults(db)
+        db.commit()
+    assert _gpc_rule()["priority"] == 2
+    assert _gpc_rule()["category"] == "Utilities"
+
+
 def test_atm_deposit_row_sinks_to_refund(client: TestClient) -> None:
     """§12.7zi: the BOA debit statements carry positive ``BKOFAMERICA ATM
     … DEPOSIT`` rows — cash ARRIVING at the ATM (the bank's deposit line),
@@ -1587,6 +1664,11 @@ _SEED_RULE_GOLDEN_ROWS = [
     ("GEORGIA NATURAL DES:UTIL PAYMT ID:051543525132432", "Utilities"),
     ("DEKALB CO GA DES:UTL WTRSWR ID:3135229", "Utilities"),
     ("GPC DES:GPC EFT ID:3261796073CHM", "Utilities"),
+    # §12.7zxi: the real GPC checking row reads "Paid To - Gpc Gpc EFT
+    # Chk …" — it matches BOTH the "paid to" (7 chars) and "gpc" (3
+    # chars) rules; the priority-1 "gpc" rule beats the length tiebreak,
+    # so the utility expense must NOT file under Transfers.
+    ("Paid To - Gpc Gpc EFT Chk 11100001", "Utilities"),
     # §12.7y (the full statement scan): the new-category families, one row
     # per family from the user's real data.
     ("AMAZON RETA* BC16870J2", "Shopping"),

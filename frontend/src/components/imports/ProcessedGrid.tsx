@@ -12,7 +12,7 @@ import { formatDate, formatSignedMoney } from "@/lib/format";
 import {
   categorySourceBadgeVariant,
   categorySourceLabel,
-  legLabel,
+  isPairedLeg,
 } from "@/lib/imports";
 import { accountDisplayName } from "@/lib/accounts";
 import type {
@@ -198,21 +198,14 @@ export function ProcessedGrid({
     {
       id: "leg",
       header: "Leg",
-      accessor: (row) => legLabel(row.leg) ?? "",
+      accessor: (row) => (isPairedLeg(row.leg) ? "Paired" : "Unpaired"),
       width: "sm",
-      cell: (row) => {
-        const label = legLabel(row.leg);
-        if (label === null) {
-          return row.leg_partner_line !== null
-            ? `↔ line ${row.leg_partner_line}`
-            : "—";
-        }
-        return (
-          <Badge variant={row.leg === "transfer" ? "warning" : "outline"}>
-            {label}
-          </Badge>
-        );
-      },
+      cell: (row) =>
+        isPairedLeg(row.leg) ? (
+          <Badge variant="outline">Paired</Badge>
+        ) : (
+          <Badge variant="secondary">Unpaired</Badge>
+        ),
     },
     {
       id: "status",

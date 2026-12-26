@@ -1546,6 +1546,18 @@ def _fields_payload(
             # ``(date, abs(amount))`` keys statement-wide, mirroring
             # ``process_bank``'s dry-run pass exactly (the partner line is
             # the statement-level line: row 0 → line 2).
+            # §12.7zxi: the leg collection gates on the row's EFFECTIVE
+            # category — the user's review override
+            # (``fields_model.rows[index].category``) when set, else the
+            # BRIDGE-DERIVED one. The PROCESS stage
+            # (``category=preview_row.category or "Other Expenses"``) and
+            # the COMMIT's bridge (``_bank_bridge_csv``) both carry the
+            # row's own category, so a row the user re-categorised to a
+            # non-transfer category must exit the pairing at preview too
+            # (a "Utilities" override on a transfer-keyed row no longer
+            # shows a stale transfer leg). The status dicts keep shipping
+            # the DERIVED category + ``category_source`` (the grid renders
+            # the override itself); only the membership decision changes.
             # One entry per transfer-category leg: (status dict, parsed
             # amount, statement row index, group account label).
             legs: List[Tuple[Dict[str, Any], Decimal, int, str]] = []
@@ -1559,7 +1571,7 @@ def _fields_payload(
                 )
                 if len(bridge.rows) != len(group_rows):
                     continue
-                for (index, _row), bridged in zip(group, bridge.rows):
+                for (index, row), bridged in zip(group, bridge.rows):
                     statuses[index] = {
                         "duplicate": bool(bridged.duplicate),
                         "errors": list(bridged.errors),
@@ -1578,8 +1590,22 @@ def _fields_payload(
                         # before writeback so the grid stays unchanged).
                         "_date": bridged.date,
                     }
+                    # §12.7zxi: the pairing membership uses the row's
+                    # EFFECTIVE category — the review override (the row's
+                    # own ``category`` field) wins; "" means no override,
+                    # so the bridge-derived category applies. The PROCESS
+                    # stage (``preview_row.category or "Other Expenses"``)
+                    # and the COMMIT's bridge (``_bank_bridge_csv``) both
+                    # carry the row's own category, so a row the user
+                    # re-categorised to a non-transfer category must exit
+                    # the pairing at preview too — otherwise the grid shows
+                    # a stale transfer leg that Processing/commit drop.
+                    # The status dicts keep shipping the DERIVED category +
+                    # ``category_source`` (the grid renders the override
+                    # itself); only the membership decision changes.
+                    effective_category = row.category.strip() or bridged.category
                     if (
-                        bridged.category in transfer_names
+                        effective_category in transfer_names
                         and not bridged.errors
                         and not bridged.duplicate
                     ):

@@ -18,6 +18,7 @@ import {
   fallbackRows,
   importSummary,
   invalidRows,
+  isPairedLeg,
   newCategoryGroups,
   newCategoryRows,
   purgeToastMessage,
@@ -590,6 +591,18 @@ describe("category source labels and variants", () => {
     expect(categorySourceBadgeVariant("new")).toBe("warning");
     expect(categorySourceBadgeVariant("rule")).toBe("outline");
     expect(categorySourceBadgeVariant("fallback")).toBe("warning");
+  });
+});
+
+describe("isPairedLeg (the Leg column's display rule)", () => {
+  it("a completed transfer half (outflow/inflow) is paired", () => {
+    expect(isPairedLeg("outflow")).toBe(true);
+    expect(isPairedLeg("inflow")).toBe(true);
+  });
+
+  it("a null leg and the neutral transfer stamp are unpaired", () => {
+    expect(isPairedLeg("transfer")).toBe(false);
+    expect(isPairedLeg(null)).toBe(false);
   });
 });
 
