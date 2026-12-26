@@ -3908,6 +3908,136 @@ def test_process_bank_pairs_within_a_single_account_statement(
     assert second["leg_partner_line"] == 2
 
 
+def test_process_bank_cross_account_preference_defeats_the_group_plan(
+    client: TestClient,
+) -> None:
+    """§12.7zxh: a 3-member ``(date, |amount|)`` key — the checking
+    account's own coincidence ("Paid To - Capital One") matched the
+    checking inflow within the group plan, but the statement-level pass
+    re-pairs: the savings outflow takes the checking inflow and the
+    displaced same-account leg stays unpaired (the neutral stamp). Its
+    true counterpart lands on another statement for the reconciliation
+    section's auto-match."""
+    _login(client)
+    checking = "EveryDay Checking - 7077096985"
+    savings = "Membership Savings - 3097190072"
+    response = _process_bank(
+        client,
+        fields={
+            "account": "Navy Federal Checking + Savings",
+            "rows": [
+                {
+                    "date": "2025-12-15",
+                    "description": "Transfer From Shares",
+                    "amount": "6087.02",
+                    "account": checking,
+                },
+                {
+                    "date": "2025-12-15",
+                    "description": "Paid To - Capital One",
+                    "amount": "-6087.02",
+                    "account": checking,
+                },
+                {
+                    "date": "2025-12-15",
+                    "description": "Transfer To Checking",
+                    "amount": "-6087.02",
+                    "account": savings,
+                },
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    # ONE transfer forms — the cross-account money move.
+    assert body["transfers_created"] == 1
+    assert body["importable"] == 3
+    inflow_row, displaced, outflow_row = body["rows"]
+    # The checking inflow (line 2) pairs with the savings outflow (line
+    # 4); the displaced checking outflow (line 3) keeps the neutral
+    # stamp and NO partner.
+    assert inflow_row["line"] == 2
+    assert inflow_row["leg"] == "inflow"
+    assert inflow_row["leg_partner_line"] == 4
+    assert displaced["line"] == 3
+    assert displaced["leg"] == "transfer"
+    assert displaced["leg_partner_line"] is None
+    assert outflow_row["line"] == 4
+    assert outflow_row["leg"] == "outflow"
+    assert outflow_row["leg_partner_line"] == 2
+
+
+def test_commit_bank_cross_account_preference_repoints_the_transfer(
+    client: TestClient, monkeypatch
+) -> None:
+    """§12.7zxh commit side: the statement's cross-group repair steals the
+    checking account's within-group pair — the savings outflow + checking
+    inflow become ONE Transfer (from = savings, to = checking) and the
+    displaced "Paid To - Capital One" leg stays unpaired (neutral)."""
+    from api.database import SessionLocal
+
+    _login(client)
+    checking = "EveryDay Checking - 7077096985"
+    savings = "Membership Savings - 3097190072"
+    bank = BankStatementFields(
+        account="Navy Federal Checking + Savings",
+        rows=[
+            BankRow(
+                date="2026-01-02",
+                description="Transfer From Shares",
+                amount="6087.02",
+                account=checking,
+            ),
+            BankRow(
+                date="2026-01-02",
+                description="Paid To - Capital One",
+                amount="-6087.02",
+                account=checking,
+            ),
+            BankRow(
+                date="2026-01-02",
+                description="Transfer To Checking",
+                amount="-6087.02",
+                account=savings,
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    commit = client.post("/api/documents/commit", json=_bank_preview_body(bank))
+    assert commit.status_code == 201, commit.text
+    with SessionLocal() as db:
+        transfers = db.query(models.Transfer).all()
+        # ONE transfer for the key — the repointed row, no orphan.
+        assert len(transfers) == 1
+        transfer = transfers[0]
+        assert transfer.note == "Transfer To Checking"
+        assert str(transfer.amount) == "6087.02"
+        from_account = db.get(models.Account, transfer.from_account_id)
+        to_account = db.get(models.Account, transfer.to_account_id)
+        assert from_account is not None
+        assert to_account is not None
+        # Money leaves the SAVINGS account and enters the checking one.
+        assert from_account.label == savings
+        assert to_account.label == checking
+        legs = (
+            db.query(models.Transaction)
+            .where(models.Transaction.transfer_pair_id == transfer.id)
+            .all()
+        )
+        assert len(legs) == 2
+        directions = {leg.description: leg.direction for leg in legs}
+        assert directions["Transfer To Checking"] == "outflow"
+        assert directions["Transfer From Shares"] == "inflow"
+        # The displaced checking outflow: unpaired, neutral stamp.
+        displaced = (
+            db.query(models.Transaction)
+            .filter(models.Transaction.description == "Paid To - Capital One")
+            .one()
+        )
+        assert displaced.transfer_pair_id is None
+        assert displaced.direction == "transfer"
+
+
 def test_process_bank_respects_the_row_level_leg_override(
     client: TestClient,
 ) -> None:

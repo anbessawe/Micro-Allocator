@@ -2634,13 +2634,18 @@ def _commit_bank(
     # NFCU "Transfer From Shares" + "Transfer To Checking") land in
     # separate per-account commits, so pair the flushed legs here — the
     # caller's commit persists the Transfer rows with everything else.
+    # §12.7zxh: the cross-account REPAIR — the per-group commits paired
+    # greedily WITHIN each account; this pass makes the combined
+    # statement's money move (savings outflow ↔ checking inflow) win the
+    # key and leaves the displaced same-account leg unpaired for the
+    # reconciliation section's auto-match.
     transfer_legs = [
         leg
         for leg in accumulator.fresh_legs
         if leg is not None and leg.category in transfer_names
     ]
     if transfer_legs:
-        process_csv_service.pair_legs(db, transfer_legs)
+        process_csv_service.pair_legs(db, transfer_legs, cross_account=True)
     return (
         accumulator.imported,
         accumulator.skipped_duplicates,
@@ -2880,9 +2885,10 @@ def process_bank(
     # Cross-group transfer pairing: a combined statement splits its legs
     # into separate per-account plans, so the commit pairs them AFTER the
     # per-group commits (``pair_legs``). Mirror that here — collect every
-    # group's planned transfer legs (with their statement row keys) and
-    # pair the same ``(date, abs(amount))`` keys across groups.
-    legs: List[Tuple[ProcessedRow, Decimal, int]] = []
+    # group's planned transfer legs (with their statement row keys AND
+    # the group's account identity) and re-pair the same
+    # ``(date, abs(amount))`` keys across groups.
+    legs: List[Tuple[ProcessedRow, Decimal, int, object]] = []
     groups = _bank_account_groups(fields_model)
     # §12.7zv: the enrichment half rides the LAST group's plan call — the
     # merged suggestions stay the single source (the inner calls with
@@ -3013,44 +3019,74 @@ def process_bank(
             # a single-account statement's legs are already paired within
             # the group's plan ("outflow"/"inflow"), and a combined
             # statement's legs split across the per-group plans stay
-            # unpaired until this cross-group pass pairs them.
+            # unpaired until this cross-group pass pairs them. The
+            # account identity (§12.7zxh) is the row's resolved account
+            # when bound, else the group's own label — the cross-account
+            # preference needs SOMETHING that tells the two groups' legs
+            # apart while the dry run is still unbound.
             if planned.category in transfer_names:
                 legs.append(
-                    (planned, parse_decimal(planned.amount, field="amount"), statement_index)
+                    (
+                        planned,
+                        parse_decimal(planned.amount, field="amount"),
+                        statement_index,
+                        planned.account_id if planned.account_id is not None else account,
+                    )
                 )
-    # ``pair_legs``-equivalent across groups: a ``(date, abs(amount))`` key
-    # with exactly two legs becomes one pair (the negative leg first = the
-    # outflow/from leg); a surplus leg (odd count) stays unpaired, exactly
-    # like the commit's cross-group pairing. ``derive.plan_pairs`` (the
-    # same-sign variant) + ``derive.stamp_pairs`` run the SAME shared
-    # algorithm the CSV plan runs — no third hand-synced copy here.
+    # §12.7zxh: the cross-account REPAIR — mirrors the commit's
+    # ``pair_legs(cross_account=True)``. The per-group plans paired
+    # greedily WITHIN each account; this statement-level pass re-pairs
+    # every multi-member ``(date, abs(amount))`` key so the combined
+    # statement's money move (savings outflow ↔ checking inflow) wins
+    # the key and the displaced same-account leg stays unpaired (the
+    # neutral "transfer" stamp, its true counterpart landing on another
+    # statement for the reconciliation section's auto-match).
     grouped: Dict[
-        Tuple[date, Decimal], List[Tuple[ProcessedRow, Decimal, int]]
+        Tuple[date, Decimal], List[Tuple[ProcessedRow, Decimal, int, object]]
     ] = {}
-    for planned, amount, statement_index in legs:
+    for planned, amount, statement_index, identity in legs:
         grouped.setdefault((planned.date, abs(amount)), []).append(
             # The partner line is the STATEMENT-level line (row 0 → line
             # 2), matching the plan rows' own re-stamped lines.
-            (planned, amount, statement_index + 2)
+            (planned, amount, statement_index + 2, identity)
         )
     transfers_created = 0
     for (_day, _amount), members in grouped.items():
-        if len(members) != 2:
+        if len(members) < 2:
             continue
-        # Negative leg first = money leaves = outflow; the shared stamp
-        # keeps a user-seeded leg and complements the unseeded partner.
-        members.sort(key=lambda member: 0 if member[1] < Decimal("0") else 1)
+        plans = derive.cross_account_pair_plan(
+            [
+                (
+                    member[1],
+                    member[3],
+                    member[0].leg
+                    if member[0].leg in (derive.LEG_OUTFLOW, derive.LEG_INFLOW)
+                    else None,
+                )
+                for member in members
+            ]
+        )
+        # Every member of a multi-member key re-derives its leg from THIS
+        # pass — the group plan's stamps lose. Reset first (the displaced
+        # legs keep the neutral stamp below); a USER-SEEDED leg keeps its
+        # own value (``leg_seeded`` — ``stamp_pairs`` protects it). The
+        # shared ``stamp_pairs`` then stamps the pairs (the unseeded
+        # partner receives the pair's complement).
+        for member in members:
+            member[0].leg_partner_line = None
+            if not member[0].leg_seeded:
+                member[0].leg = derive.LEG_TRANSFER
         row_list = [member[0] for member in members]
-        amount_list = [member[1] for member in members]
-        pair = derive.plan_pairs(row_list, amount_list, transfer_names, same_sign=True)
-        if not pair:
-            continue
-        partner_by_index = derive.stamp_pairs(row_list, pair, transfer_names)
+        pair_plans = [
+            derive.PairPlan(outflow_index=out_index, inflow_index=in_index)
+            for out_index, in_index in plans
+        ]
+        partner_by_index = derive.stamp_pairs(row_list, pair_plans, transfer_names)
         for index, member in enumerate(members):
             partner = partner_by_index.get(index)
             if partner is not None:
                 member[0].leg_partner_line = members[partner][2]
-        transfers_created += 1
+        transfers_created += len(pair_plans)
     return ImportProcessResponse(
         rows=planned_rows,
         importable=importable,

@@ -79,6 +79,62 @@ def test_plan_pairs_same_sign_order_driven() -> None:
     assert pairs[0].inflow_index == 1
 
 
+# ---------------------------------------------------------------------------
+# §12.7zxh — the cross-account pairing preference (the statement-level
+# re-pair: the savings outflow ↔ the checking inflow wins the key)
+# ---------------------------------------------------------------------------
+
+
+def test_cross_account_pair_plan_prefers_the_cross_account_pair() -> None:
+    """A 3-member ``(date, |amount|)`` key — the checking account's own
+    coincidence loses to the savings outflow ↔ checking inflow move."""
+    members = [
+        (Decimal("6087.02"), 1, None),  # checking inflow ("Transfer From Shares")
+        (Decimal("-6087.02"), 1, None),  # checking outflow ("Paid To - Capital One")
+        (Decimal("-6087.02"), 2, None),  # savings outflow ("Transfer To Checking")
+    ]
+    pairs = derive.cross_account_pair_plan(members)
+    # The savings outflow (index 2) takes the checking inflow (index 0);
+    # the same-account competitor (index 1) stays unpaired.
+    assert pairs == [(2, 0)]
+
+
+def test_cross_account_pair_plan_falls_back_to_same_account() -> None:
+    """No cross candidate → the two legs pair regardless of accounts (the
+    single-account statement's own pair — unchanged behavior)."""
+    members = [
+        (Decimal("-250.00"), 1, None),
+        (Decimal("250.00"), 1, None),
+    ]
+    pairs = derive.cross_account_pair_plan(members)
+    assert pairs == [(0, 1)]
+
+
+def test_cross_account_pair_plan_honors_the_seeded_side() -> None:
+    """A stamped/seeded direction decides the side: a POSITIVE leg stamped
+    ``outflow`` is the outflow and pairs with the negative leg."""
+    members = [
+        (Decimal("6087.02"), 1, "outflow"),  # the user's explicit leg
+        (Decimal("-6087.02"), 2, None),
+    ]
+    pairs = derive.cross_account_pair_plan(members)
+    assert pairs == [(0, 1)]
+
+
+def test_cross_account_pair_plan_each_leg_pairs_once() -> None:
+    """Two outflows + one inflow: one pair forms (cross-account first),
+    the second outflow stays unpaired."""
+    members = [
+        (Decimal("-100.00"), 1, None),  # account-1 outflow (same as the inflow)
+        (Decimal("100.00"), 2, None),  # account-2 inflow
+        (Decimal("-100.00"), 2, None),  # account-2 outflow (surplus)
+    ]
+    pairs = derive.cross_account_pair_plan(members)
+    # Pass 1 pairs the cross-account outflow (index 0, account 1) with
+    # the inflow (index 1, account 2); the surplus (index 2) stays out.
+    assert pairs == [(0, 1)]
+
+
 def test_stamp_pairs_derived_directions() -> None:
     """Unseeded legs get the derived stamp: outflow first, inflow second."""
     rows = [

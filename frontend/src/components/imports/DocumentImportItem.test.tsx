@@ -1333,6 +1333,52 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     expect(categoryCell.textContent).toContain("Food & Dining");
   });
 
+  it("renders the leg override in the Leg column (§12.7zxh)", async () => {
+    // The row-end Edit dialog's leg choice rides the commit — the preview
+    // grid must show it, not just the derived stamp (the reported "role
+    // not reflected" bug). The preview's derived leg is null; the
+    // override "outflow" wins the cell.
+    renderBankItem({
+      rowLegOverrides: { "2026-01-05|COFFEE SHOP": "outflow" },
+    });
+    await waitFor(
+      () => {
+        expect(screen.getByText("COFFEE SHOP")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    const dataRow = firstDataRow();
+    // Column order: 0 = checkbox, 1 = Date, 2 = Description, 3 = Account,
+    // 4 = Amount, 5 = Category, 6 = Source, 7 = Bucket, 8 = Leg, 9 = Status.
+    const legCell = within(dataRow).getAllByRole("cell")[8] as HTMLElement;
+    expect(legCell.textContent).toContain("Outflow");
+  });
+
+  it("pre-fills the row-end Edit dialog with the leg override (§12.7zxh)", async () => {
+    const onRowLegOverride = vi.fn();
+    renderBankItem(
+      {
+        rowLegOverrides: { "2026-01-05|COFFEE SHOP": "inflow" },
+      },
+      { onRowLegOverride },
+    );
+    await waitFor(
+      () => {
+        expect(screen.getByText("COFFEE SHOP")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    // Open the row-end Edit dialog — the Leg select pre-fills the user's
+    // own effective value (the override wins over the derived stamp).
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    await waitFor(() => {
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+    });
+    expect(screen.getByLabelText("Leg for this row")).toHaveTextContent(
+      "Inflow",
+    );
+  });
+
   it("the rows grid renders without categories (legacy stubs)", async () => {
     renderBankItem();
     await waitFor(

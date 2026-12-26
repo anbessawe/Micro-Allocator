@@ -76,6 +76,10 @@ function makePreviewColumns(
   sourceOverrides: Record<number, number | null>,
   sources: IncomeSource[],
   onSourceOverride: (line: number, sourceId: number | null) => void,
+  /** §12.7zxh: the row-end Edit dialog's per-line leg overrides — the
+   *  user's choice renders in the Leg column (override wins over the
+   *  derived stamp), the same contract the Category column uses. */
+  legOverrides: Record<number, "outflow" | "inflow" | "transfer" | null>,
 ): DataTableColumn<ImportPreviewRow>[] {
   const categoryNames = [...new Set(categories.map((c) => c.name))].sort();
   const sourceNames = [...sources].sort((left, right) =>
@@ -203,17 +207,25 @@ function makePreviewColumns(
     {
       id: "leg",
       header: "Leg",
-      accessor: (row) => legLabel(row.leg) ?? "",
+      accessor: (row) => {
+        // §12.7zxh: the user's leg override (the row-end Edit dialog)
+        // wins over the derived stamp — the override rides the commit,
+        // so the preview must show it too.
+        const leg =
+          row.line in legOverrides ? legOverrides[row.line] : row.leg;
+        return legLabel(leg) ?? "";
+      },
       width: "sm",
       cell: (row) => {
-        const label = legLabel(row.leg);
+        const leg = row.line in legOverrides ? legOverrides[row.line] : row.leg;
+        const label = legLabel(leg);
         if (label === null) {
           return row.leg_partner_line !== null
             ? `↔ line ${row.leg_partner_line}`
             : "—";
         }
         return (
-          <Badge variant={row.leg === "transfer" ? "warning" : "outline"}>
+          <Badge variant={leg === "transfer" ? "warning" : "outline"}>
             {label}
           </Badge>
         );
@@ -473,7 +485,12 @@ export function CsvImportItem({
       category: category ?? null,
       sourceId: sourceId ?? null,
       accountId: accountId ?? null,
-      leg: row.leg ?? null,
+      // §12.7zxh: the leg override wins over the derived stamp — the
+      // dialog pre-fills the row's OWN effective value.
+      leg:
+        row.line in (item.legOverrides ?? {})
+          ? item.legOverrides?.[row.line] ?? null
+          : row.leg ?? null,
     };
   }
 
@@ -726,6 +743,7 @@ export function CsvImportItem({
                 item.sourceOverrides ?? {},
                 sources,
                 (line, sourceId) => onSourceOverride?.(line, sourceId),
+                item.legOverrides ?? {},
               )}
               height={420}
               emptyMessage="No rows parsed from this file."

@@ -1762,6 +1762,8 @@ def commit_import(
 def pair_legs(
     db: Session,
     legs: Sequence[Transaction],
+    *,
+    cross_account: bool = False,
 ) -> List[int]:
     """Pair transfer legs into Transfer rows, whichever commit made them.
 
@@ -1777,14 +1779,31 @@ def pair_legs(
     A group with a surplus leg leaves the surplus unpaired. Legs already
     carrying a ``transfer_pair_id`` are skipped (only fresh, unpaired
     legs are considered). Returns the created Transfer ids.
+
+    ``cross_account=True`` (§12.7zxh) runs the statement-level REPAIR
+    instead: every leg of a key is a candidate (paired legs included —
+    the per-group commits paired greedily WITHIN each account), the
+    cross-account money move wins the key via
+    :func:`derive.cross_account_pair_plan`, the displaced same-account
+    leg unlinks with the neutral ``transfer`` stamp, and the Transfer
+    row is REPOINTED (reused, never orphaned). Legs whose pair partner
+    sits outside the input group (an earlier commit) are frozen.
     """
     keys: Dict[Tuple[date, Decimal], List[Transaction]] = defaultdict(list)
+    if cross_account:
+        for transaction in legs:
+            amount = parse_decimal(transaction.amount, field="transactions.amount")
+            keys[(transaction.date.date(), abs(amount))].append(transaction)
+        transfer_ids: List[int] = []
+        for (_day, _amount), group in keys.items():
+            transfer_ids.extend(_repair_key_cross_account(db, group))
+        return transfer_ids
     for transaction in legs:
         if transaction.transfer_pair_id is not None:
             continue
         amount = parse_decimal(transaction.amount, field="transactions.amount")
         keys[(transaction.date.date(), abs(amount))].append(transaction)
-    transfer_ids: List[int] = []
+    transfer_ids = []
     for (_day, _amount), group in keys.items():
         if len(group) != 2:
             continue
@@ -1812,6 +1831,114 @@ def pair_legs(
         outflow_leg.direction = derive.LEG_OUTFLOW
         inflow_leg.direction = derive.LEG_INFLOW
         transfer_ids.append(transfer.id)
+    return transfer_ids
+
+
+def _repair_key_cross_account(
+    db: Session, group: Sequence[Transaction]
+) -> List[int]:
+    """§12.7zxh: re-pair one ``(date, abs(amount))`` key's legs, cross-account first.
+
+    The statement's per-group commits pair greedily WITHIN each account;
+    this pass repairs the result — the cross-account money move (the
+    savings outflow ↔ the checking inflow) wins the key, the displaced
+    same-account leg unlinks with the neutral ``transfer`` stamp, and
+    the Transfer row is REPOINTED (the outflow leg's existing Transfer
+    survives with the new pair; a Transfer whose every leg left is
+    deleted, so no orphan rows remain). Legs whose pair partner sits
+    outside the group (an earlier commit) are frozen — this pass never
+    steals across commits.
+    """
+    if len(group) < 2:
+        return []
+    member_ids = {transaction.id for transaction in group}
+    # Freeze legs whose partner sits outside this group: their pair
+    # belongs to an earlier commit and this pass must not disturb it.
+    members: List[Transaction] = []
+    for transaction in group:
+        if transaction.transfer_pair_id is not None:
+            partners = db.scalars(
+                select(Transaction).where(
+                    Transaction.transfer_pair_id == transaction.transfer_pair_id
+                )
+            ).all()
+            if any(
+                partner.id != transaction.id and partner.id not in member_ids
+                for partner in partners
+            ):
+                continue
+        members.append(transaction)
+    if len(members) < 2:
+        return []
+    plans = derive.cross_account_pair_plan(
+        [
+            (
+                parse_decimal(member.amount, field="transactions.amount"),
+                member.account_id,
+                member.direction
+                if member.direction in (derive.LEG_OUTFLOW, derive.LEG_INFLOW)
+                else None,
+            )
+            for member in members
+        ]
+    )
+    # Remember each member's current Transfer (for the repoint), then
+    # detach every candidate — the plans re-stamp from scratch.
+    old_transfer_ids: Dict[int, Optional[int]] = {
+        index: member.transfer_pair_id for index, member in enumerate(members)
+    }
+    for member in members:
+        member.transfer_pair_id = None
+    transfer_ids: List[int] = []
+    paired_indexes: set = set()
+    for out_index, in_index in plans:
+        out_leg = members[out_index]
+        in_leg = members[in_index]
+        amount = parse_decimal(out_leg.amount, field="transactions.amount")
+        transfer: Optional[Transfer] = None
+        if old_transfer_ids[out_index] is not None:
+            # The outflow leg's existing Transfer is REPOINTED to the new
+            # pair — its displaced partner unlinks below; no orphan row.
+            transfer = db.get(Transfer, old_transfer_ids[out_index])
+        if transfer is None:
+            transfer = Transfer(
+                from_account_id=out_leg.account_id,
+                to_account_id=in_leg.account_id,
+                amount=abs(money(amount, field="transactions.amount")),
+                transfer_date=out_leg.date,
+                note=out_leg.description,
+            )
+            db.add(transfer)
+            db.flush()
+        else:
+            transfer.from_account_id = out_leg.account_id
+            transfer.to_account_id = in_leg.account_id
+            transfer.amount = abs(money(amount, field="transactions.amount"))
+            transfer.transfer_date = out_leg.date
+            transfer.note = out_leg.description
+        out_leg.transfer_pair_id = transfer.id
+        in_leg.transfer_pair_id = transfer.id
+        out_leg.direction = derive.LEG_OUTFLOW
+        in_leg.direction = derive.LEG_INFLOW
+        transfer_ids.append(transfer.id)
+        paired_indexes.add(out_index)
+        paired_indexes.add(in_index)
+    # The displaced legs: unpaired, neutral stamp.
+    for index, member in enumerate(members):
+        if index not in paired_indexes:
+            member.transfer_pair_id = None
+            member.direction = derive.LEG_TRANSFER
+    # Old Transfers whose every leg left are deleted (no orphan rows).
+    for transfer_id in {
+        tid for tid in old_transfer_ids.values() if tid is not None
+    }:
+        remaining = db.scalars(
+            select(Transaction).where(Transaction.transfer_pair_id == transfer_id)
+        ).all()
+        if not remaining:
+            stale = db.get(Transfer, transfer_id)
+            if stale is not None:
+                db.delete(stale)
     return transfer_ids
 
 

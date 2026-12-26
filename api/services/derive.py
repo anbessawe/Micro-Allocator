@@ -221,6 +221,80 @@ def plan_pairs(
     return pairs
 
 
+def cross_account_pair_plan(
+    members: Sequence[Tuple[Decimal, object, Optional[str]]],
+) -> List[Tuple[int, int]]:
+    """One pair per ``(date, abs(amount))`` key's legs — cross-account first.
+
+    §12.7zxh: the statement-level pairing preference. Each member is
+    ``(amount, account_identity, side)``, where ``account_identity`` is
+    the leg's bound account id — or the group's account label while the
+    leg is still unbound (a dry run) — and ``side`` is the leg's
+    already-stamped direction hint (``"outflow"``/``"inflow"``, a user
+    seed OR a group-plan stamp) or ``None`` (the sign decides). Returns
+    ``(outflow_index, inflow_index)`` pairs.
+
+    Deterministic two-pass greedy:
+
+    - pass 1 pairs legs on DIFFERENT accounts — the combined statement's
+      money move (the savings outflow ↔ the checking inflow). A
+      same-account coincidence (checking's own "Paid To" outflow
+      matching the checking inflow) loses the key and stays unpaired;
+      its true counterpart lives on another statement and the
+      reconciliation section's auto-match pairs it later.
+    - pass 2 pairs whatever remains regardless of accounts (the
+      single-account statement's own pair — unchanged behavior).
+    - phase 3 pairs same-side leftovers order-driven (negative leg
+      first, then member order) — the historical same-sign path the
+      golden fixture pins for same-sign statement legs.
+    - inside a pass, members pair in the given order; each leg pairs
+      at most once.
+    """
+    sides: List[int] = []
+    for amount, _identity, side in members:
+        if side == LEG_OUTFLOW:
+            sides.append(0)
+        elif side == LEG_INFLOW:
+            sides.append(1)
+        else:
+            sides.append(0 if amount < ZERO else 1)
+    pairs: List[Tuple[int, int]] = []
+    consumed: set = set()
+    for prefer_cross in (True, False):
+        for out_index, (_amount, identity, _side) in enumerate(members):
+            if out_index in consumed or sides[out_index] != 0:
+                continue
+            for in_index, (_other_amount, other_identity, _other_side) in enumerate(
+                members
+            ):
+                if in_index in consumed or sides[in_index] != 1:
+                    continue
+                if prefer_cross and other_identity == identity:
+                    continue
+                pairs.append((out_index, in_index))
+                consumed.add(out_index)
+                consumed.add(in_index)
+                break
+    # Phase 3: same-side leftovers pair order-driven — the historical
+    # same-sign path (the negative leg first, then member order; the
+    # golden fixture pins it for same-sign statement legs). A SIDE-HINTED
+    # leftover (the user's stamped outflow/inflow) outranks an unsigned
+    # one for the role. A lone leftover stays unpaired; a pair of
+    # leftovers takes the first as the outflow role.
+    leftovers = [index for index in range(len(members)) if index not in consumed]
+
+    def leftover_sort_key(index: int) -> Tuple[int, int, int]:
+        amount = members[index][0]
+        side = members[index][2]
+        hinted = 0 if side == LEG_OUTFLOW else 1 if side == LEG_INFLOW else 2
+        return (hinted, 0 if amount < ZERO else 1, index)
+
+    leftovers.sort(key=leftover_sort_key)
+    for position in range(0, len(leftovers) - 1, 2):
+        pairs.append((leftovers[position], leftovers[position + 1]))
+    return pairs
+
+
 def stamp_pairs(
     rows: List[LegRow],
     pairs: Sequence[PairPlan],

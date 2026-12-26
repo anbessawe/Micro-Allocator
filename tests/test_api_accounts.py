@@ -1367,6 +1367,240 @@ def test_pair_legs_picks_negative_leg_as_outflow(client: TestClient) -> None:
         assert db.get(Transaction, second_id).direction == "inflow"
 
 
+def test_pair_legs_cross_account_steals_the_within_group_pair(
+    client: TestClient,
+) -> None:
+    """§12.7zxh: ``cross_account=True`` repairs a key whose legs were
+    paired WITHIN one account — the savings outflow takes the checking
+    inflow, the displaced same-account leg unlinks with the neutral
+    ``transfer`` stamp, and the SAME Transfer row is repointed (no
+    orphan row survives)."""
+
+    from api.models import Transaction, Transfer
+    from api.services.process_csv import pair_legs
+
+    _login(client)
+    checking_account = _create_account(client)
+    savings_account = _create_account(
+        client,
+        institution="Navy Federal",
+        kind="savings",
+        account_number="3097190072",
+        label="NFCU Savings",
+    )
+    day = datetime(2026, 1, 2, 12, 0, tzinfo=UTC)
+
+    checking_in = Transaction(
+        date=day,
+        description="Transfer From Shares",
+        amount="6087.02",
+        category="Transfers",
+        account_id=checking_account["id"],
+    )
+    checking_out = Transaction(
+        date=day,
+        description="Paid To - Capital One",
+        amount="-6087.02",
+        category="Transfers",
+        account_id=checking_account["id"],
+    )
+    savings_out = Transaction(
+        date=day,
+        description="Transfer To Checking",
+        amount="-6087.02",
+        category="Transfers",
+        account_id=savings_account["id"],
+    )
+    with SessionLocal() as db:
+        db.add(checking_in)
+        db.add(checking_out)
+        db.add(savings_out)
+        db.flush()
+        # The within-group greedy pairing first (the per-group commits'
+        # behavior): the checking account's own coincidence wins the key.
+        pair_legs(db, [checking_in, checking_out])
+        # The statement-level repair steals it.
+        pair_legs(db, [checking_in, checking_out, savings_out], cross_account=True)
+        db.commit()
+
+        transfers = db.query(Transfer).all()
+        # ONE transfer — the repointed row, no orphan.
+        assert len(transfers) == 1
+        transfer = transfers[0]
+        assert transfer.note == "Transfer To Checking"
+        assert transfer.from_account_id == savings_account["id"]
+        assert transfer.to_account_id == checking_account["id"]
+        assert savings_out.transfer_pair_id == transfer.id
+        assert savings_out.direction == "outflow"
+        assert checking_in.transfer_pair_id == transfer.id
+        assert checking_in.direction == "inflow"
+        # The displaced checking outflow: unpaired, neutral stamp.
+        assert checking_out.transfer_pair_id is None
+        assert checking_out.direction == "transfer"
+
+
+# ---------------------------------------------------------------------------
+# §12.7zxh — the reconciliation section's auto-match (the Auto reconcile
+# button's endpoint)
+# ---------------------------------------------------------------------------
+
+
+def test_auto_reconcile_requires_auth(client: TestClient) -> None:
+    assert client.post("/api/accounts/reconciliation/auto").status_code == 401
+
+
+def test_auto_reconcile_pairs_equal_amount_legs_across_accounts(
+    client: TestClient,
+) -> None:
+    """The checking card payment's outflow pairs with the card statement's
+    inflow — even days apart (the amounts match, the accounts differ)."""
+
+    from api.models import Transaction
+    from api.database import SessionLocal
+
+    _login(client)
+    checking_account = _create_account(client)
+    card_account = _create_account(
+        client,
+        institution="Capital One",
+        kind="credit_card",
+        account_number="4400660027202802",
+        label="CapOne Card",
+    )
+    out_leg = Transaction(
+        date=datetime(2026, 12, 15, 12, 0, tzinfo=UTC),
+        description="Paid To - Capital One",
+        amount="-6087.02",
+        category="Transfers",
+        account_id=checking_account["id"],
+        direction="transfer",
+    )
+    in_leg = Transaction(
+        date=datetime(2026, 12, 18, 12, 0, tzinfo=UTC),
+        description="PAYMENT THANK YOU",
+        amount="6087.02",
+        category="Transfers",
+        account_id=card_account["id"],
+        direction="transfer",
+    )
+    with SessionLocal() as db:
+        db.add(out_leg)
+        db.add(in_leg)
+        db.commit()
+
+    response = client.post("/api/accounts/reconciliation/auto")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"paired": 1}
+
+    body = _reconciliation(client)
+    assert body["flagged_transfer_count"] == 0
+    assert len(body["transfers"]) == 1
+    row = body["transfers"][0]["transfer"]
+    assert row["from_label"] == "BOA Checking"
+    assert row["to_label"] == "CapOne Card"
+    assert row["note"] == "Paid To - Capital One"
+
+    with SessionLocal() as db:
+        paired_out = db.get(Transaction, out_leg.id)
+        paired_in = db.get(Transaction, in_leg.id)
+        assert paired_out is not None and paired_in is not None
+        assert paired_out.direction == "outflow"
+        assert paired_in.direction == "inflow"
+        assert paired_out.transfer_pair_id is not None
+        assert paired_out.transfer_pair_id == paired_in.transfer_pair_id
+
+
+def test_auto_reconcile_skips_same_account_and_non_transfer_legs(
+    client: TestClient,
+) -> None:
+    """Same-account legs and non-transfer rows never pair — the mortgage
+    payment's counterpart is a category change, not a transfer."""
+
+    from api.models import Transaction
+
+    _login(client)
+    account = _create_account(client)
+    day = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
+    with SessionLocal() as db:
+        db.add(
+            Transaction(
+                date=day,
+                description="Paid To - Capital One",
+                amount="-100.00",
+                category="Transfers",
+                account_id=account["id"],
+            )
+        )
+        db.add(
+            Transaction(
+                date=day,
+                description="Another outflow",
+                amount="-100.00",
+                category="Transfers",
+                account_id=account["id"],
+            )
+        )
+        db.add(
+            Transaction(
+                date=day,
+                description="Mortgage payment",
+                amount="-100.00",
+                category="Mortgage",
+                account_id=account["id"],
+            )
+        )
+        db.commit()
+
+    response = client.post("/api/accounts/reconciliation/auto")
+    assert response.status_code == 200, response.text
+    # The two same-account transfer legs never pair; the Mortgage row is
+    # not a transfer candidate at all.
+    assert response.json() == {"paired": 0}
+
+
+def test_auto_reconcile_ignores_paired_legs(client: TestClient) -> None:
+    """A leg already carrying a ``transfer_pair_id`` is not a candidate —
+    the auto-match only pairs the leftovers."""
+
+    from api.models import Transaction
+    from api.services.process_csv import pair_legs
+
+    _login(client)
+    checking_account = _create_account(client)
+    savings_account = _create_account(
+        client,
+        institution="Navy Federal",
+        kind="savings",
+        account_number="3097190072",
+        label="NFCU Savings",
+    )
+    day = datetime(2026, 1, 2, 12, 0, tzinfo=UTC)
+    checking_in = Transaction(
+        date=day,
+        description="Transfer From Shares",
+        amount="250.00",
+        category="Transfers",
+        account_id=checking_account["id"],
+    )
+    savings_out = Transaction(
+        date=day,
+        description="Transfer To Checking",
+        amount="-250.00",
+        category="Transfers",
+        account_id=savings_account["id"],
+    )
+    with SessionLocal() as db:
+        db.add(checking_in)
+        db.add(savings_out)
+        db.flush()
+        pair_legs(db, [checking_in, savings_out])
+        db.commit()
+
+    response = client.post("/api/accounts/reconciliation/auto")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"paired": 0}
+
+
 # ---------------------------------------------------------------------------
 # Reconciliation (S3 / §5.4/R4)
 # ---------------------------------------------------------------------------

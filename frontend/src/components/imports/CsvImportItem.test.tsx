@@ -339,6 +339,34 @@ describe("CsvImportItem — preview body", () => {
     expect(handlers.onOverride).not.toHaveBeenCalled();
   });
 
+  it("renders the leg override in the Leg column (§12.7zxh)", () => {
+    // The row-end Edit dialog's leg choice rides the commit — the preview
+    // grid must show it, not just the derived stamp (the reported "role
+    // not reflected" bug). The row's derived leg is the neutral
+    // "transfer"; the override "outflow" wins the cell.
+    renderItemWithPreview([row({ leg: "transfer" })], [], {
+      legOverrides: { 1: "outflow" },
+    });
+    const dataRow = firstDataRow();
+    const cells = within(dataRow).getAllByRole("cell");
+    expect(cells.some((cell) => cell.textContent?.includes("Outflow"))).toBe(
+      true,
+    );
+  });
+
+  it("pre-fills the row-end Edit dialog with the leg override (§12.7zxh)", () => {
+    renderItemWithPreview([row({ leg: "transfer" })], [], {
+      legOverrides: { 1: "inflow" },
+    });
+    // Open the row-end Edit dialog — the Leg select pre-fills the user's
+    // own effective value (the override wins over the derived stamp).
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByLabelText("Leg for this row")).toHaveTextContent(
+      "Inflow",
+    );
+  });
+
   it("renders the invalid-rows block with the line errors", () => {
     renderItemWithPreview([
       row(),

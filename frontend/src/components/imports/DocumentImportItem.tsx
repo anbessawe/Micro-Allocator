@@ -305,6 +305,10 @@ function bankRowStatus(row: BankRow): "ready" | "duplicate" | "error" {
 function makeBankPreviewColumns(options: {
   overrides: Record<string, string>;
   sourceOverrides: Record<string, number | null>;
+  /** §12.7zxh: the row-end Edit dialog's per-row leg overrides — the
+   *  user's choice renders in the Leg column (override wins over the
+   *  derived stamp), the same contract the Category column uses. */
+  legOverrides: Record<string, "outflow" | "inflow" | "transfer" | null>;
   categories: string[];
   sources: { id: number; name: string }[];
   onOverride: (rowKey: string, category: string) => void;
@@ -425,17 +429,29 @@ function makeBankPreviewColumns(options: {
     {
       id: "leg",
       header: "Leg",
-      accessor: (row) => legLabel(row.leg) ?? "",
+      accessor: (row) => {
+        // §12.7zxh: the user's leg override (the row-end Edit dialog)
+        // wins over the derived stamp — the override rides the commit,
+        // so the preview must show it too (the reported "role not
+        // reflected" bug).
+        const key = bankRowKey(row);
+        const leg =
+          key in options.legOverrides ? options.legOverrides[key] : row.leg;
+        return legLabel(leg) ?? "";
+      },
       width: "sm",
       cell: (row) => {
-        const label = legLabel(row.leg);
+        const key = bankRowKey(row);
+        const leg =
+          key in options.legOverrides ? options.legOverrides[key] : row.leg;
+        const label = legLabel(leg);
         if (label === null) {
           return row.legPartnerLine !== null
             ? `↔ line ${row.legPartnerLine}`
             : "—";
         }
         return (
-          <Badge variant={row.leg === "transfer" ? "warning" : "outline"}>
+          <Badge variant={leg === "transfer" ? "warning" : "outline"}>
             {label}
           </Badge>
         );
@@ -624,6 +640,9 @@ export function DocumentImportItem({
   const rowCategoryOverrides = item.rowCategoryOverrides ?? {};
   /** §12.7zo: the per-row income-source overrides (same row-key contract). */
   const rowSourceOverrides = item.rowSourceOverrides ?? {};
+  /** §12.7zxh: the per-row leg overrides (same row-key contract) — the
+   *  Leg column renders the user's choice, not just the derived stamp. */
+  const rowLegOverrides = item.rowLegOverrides ?? {};
   /** §12.7zw-next: the row-end Edit dialog's state (§12.7zxc: the
    *  duplicate ask's answer routes through the parent's handlers — the
    *  ``checking`` status IS the answer gate). */
@@ -716,7 +735,13 @@ export function DocumentImportItem({
       category: category ?? null,
       sourceId: sourceId ?? null,
       accountId: accountId ?? null,
-      leg: row.leg ?? null,
+      // §12.7zxh: the leg override wins over the derived stamp — the
+      // dialog pre-fills the row's OWN effective value (same contract
+      // as the Category/Source/Account pre-selections above).
+      leg:
+        key in rowLegOverrides
+          ? rowLegOverrides[key]
+          : row.leg ?? null,
     };
   }
 
@@ -1134,6 +1159,7 @@ export function DocumentImportItem({
                 columns={makeBankPreviewColumns({
                   overrides: rowCategoryOverrides,
                   sourceOverrides: rowSourceOverrides,
+                  legOverrides: rowLegOverrides,
                   categories: categoryNames,
                   sources,
                   onOverride: (rowKey, category) =>

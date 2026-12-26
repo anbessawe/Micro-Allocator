@@ -207,6 +207,20 @@ def get_reconciliation(
     return reconciliation_service.reconciliation_report(db)
 
 
+@router.post("/reconciliation/auto")
+def auto_reconcile_transfers(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> dict:
+    """§12.7zxh: pair leftover equal-amount transfer legs across accounts.
+
+    The reconciliation section's Auto reconcile button: the import left a
+    same-amount leg unpaired because its counterpart lives on another
+    statement (the checking card payment ↔ the card statement's inflow);
+    this deterministically pairs those leftovers. ``{"paired": n}``.
+    """
+    return {"paired": reconciliation_service.auto_reconcile_transfers(db)}
+
+
 @router.get("/cash", response_model=CashPositionResponse)
 def cash_position(
     db: Session = Depends(get_db), _user: str = Depends(require_user)

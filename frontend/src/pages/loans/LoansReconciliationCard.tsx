@@ -1,4 +1,6 @@
-import { HandCoins, RefreshCw } from "lucide-react";
+import { useState } from "react";
+
+import { HandCoins, Link2, RefreshCw } from "lucide-react";
 
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
@@ -10,7 +12,9 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { formatMoney } from "@/lib/format";
+import { api } from "@/lib/api";
+import { formatMoney, safeErrorMessage } from "@/lib/format";
+import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import type { LoanReconciliationRow, ReconciliationResponse } from "@/types";
 
@@ -40,11 +44,43 @@ interface LoansReconciliationCardProps {
  * The Loans section's reconciliation card (§12.7zo): each bound loan payment
  * schedule vs its bound outflows over the last 24 months — expected schedule
  * amounts, matched/mismatched/unscheduled counts, deterministic (no LLM).
+ *
+ * §12.7zxh: the Auto reconcile button pairs the leftover equal-amount
+ * transfer legs the import left unpaired (the checking card payment whose
+ * inflow lands on the card's own statement) — a deterministic post-commit
+ * match, never an import-time control.
  */
 export function LoansReconciliationCard({
   reconciliation,
 }: LoansReconciliationCardProps) {
   const data = reconciliation.data;
+  /** §12.7zxh: the auto-match request is in flight (the button disables
+   *  with it and the toast reports the paired count after). */
+  const [autoBusy, setAutoBusy] = useState(false);
+
+  async function autoReconcile() {
+    setAutoBusy(true);
+    try {
+      const result = await api.post<{ paired: number }>(
+        "/api/accounts/reconciliation/auto",
+      );
+      if (result.paired > 0) {
+        toast.success(
+          `Auto-reconciled ${result.paired} transfer pair${
+            result.paired === 1 ? "" : "s"
+          }`,
+        );
+      } else {
+        toast("No unpaired legs with matching amounts across accounts.");
+      }
+      reconciliation.reload();
+    } catch (err) {
+      toast.error(safeErrorMessage(err));
+    } finally {
+      setAutoBusy(false);
+    }
+  }
+
   return (
     <Card>
       <CardHeader className="flex-row items-start justify-between gap-3">
@@ -56,24 +92,37 @@ export function LoansReconciliationCard({
           <CardDescription>
             Each bound loan payment schedule vs its bound outflows over the
             last 24 months — expected schedule amounts vs the bound
-            transactions, deterministically (no LLM).
+            transactions, deterministically (no LLM). Auto reconcile pairs
+            the leftover equal-amount transfer legs across accounts (a card
+            payment's outflow with the card statement's inflow).
           </CardDescription>
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={reconciliation.reload}
-          disabled={reconciliation.loading}
-        >
-          <RefreshCw
-            className={cn(
-              "size-3.5",
-              reconciliation.loading && "animate-spin",
-            )}
-          />
-          Refresh
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => void autoReconcile()}
+            disabled={autoBusy}
+          >
+            <Link2 className="size-3.5" />
+            {autoBusy ? "Reconciling…" : "Auto reconcile"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={reconciliation.reload}
+            disabled={reconciliation.loading}
+          >
+            <RefreshCw
+              className={cn(
+                "size-3.5",
+                reconciliation.loading && "animate-spin",
+              )}
+            />
+            Refresh
+          </Button>
+        </div>
       </CardHeader>
       <CardContent className="space-y-4">
         {reconciliation.loading && !data && (

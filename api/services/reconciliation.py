@@ -30,7 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
-from api.models import Account, RecurringEntry, Transaction, Transfer
+from api.models import Account, FinancialCategory, RecurringEntry, Transaction, Transfer
 from api.schemas import (
     DepositReconciliationRow,
     LoanReconciliationRow,
@@ -38,6 +38,7 @@ from api.schemas import (
     TransferRow,
     TransferReconciliationRow,
 )
+from api.services import derive
 from api.services import sections as sections_service
 
 ZERO = Decimal("0.00")
@@ -407,6 +408,99 @@ def _bound_payment_schedules() -> List[RecurringEntry]:
     single entry point and reloads the cache each call.
     """
     return _BOUND_SCHEDULES
+
+
+def _transfer_category_names(db: Session) -> frozenset:
+    """The names of every ``is_transfer`` category (the auto-match guard)."""
+    rows = db.scalars(
+        select(FinancialCategory).where(FinancialCategory.is_transfer.is_(True))
+    ).all()
+    return frozenset(str(row.name) for row in rows)
+
+
+def auto_reconcile_transfers(db: Session) -> int:
+    """Pair leftover equal-amount transfer legs across accounts (§12.7zxh).
+
+    The reconciliation section's auto match. Import pairing leaves a leg
+    unpaired when its true counterpart lives on ANOTHER statement (the
+    checking card payment whose inflow lands days later on the card's own
+    statement) — this pairs those leftovers deterministically:
+
+    - candidates: account-bound transfer-category transactions with no
+      ``transfer_pair_id`` (the neutral ``transfer`` stamp or a displaced
+      leg), ordered ``(date, id)``.
+    - each negative (outflow) leg takes the first unconsumed positive
+      (inflow) leg on a DIFFERENT account; the Transfer's from/to sides,
+      date, note and amount follow the outflow leg (``pair_legs``'
+      convention).
+    - same-account legs and non-transfer rows never pair (a mortgage
+      payment's counterpart is a category change, not a transfer).
+
+    Returns the number of Transfer rows created. Commits the session.
+    """
+    transfer_names = _transfer_category_names(db)
+    legs = list(
+        db.scalars(
+            select(Transaction)
+            .where(
+                Transaction.transfer_pair_id.is_(None),
+                Transaction.account_id.is_not(None),
+            )
+            .order_by(Transaction.date.asc(), Transaction.id.asc())
+        ).all()
+    )
+    by_amount: Dict[Decimal, List[Transaction]] = defaultdict(list)
+    for transaction in legs:
+        if transaction.category not in transfer_names:
+            continue
+        amount = money(
+            parse_decimal(transaction.amount, field="transactions.amount"),
+            field="transactions.amount",
+        )
+        if amount == ZERO:
+            continue
+        by_amount[abs(amount)].append(transaction)
+    paired = 0
+    for amount_key in sorted(by_amount):
+        group = by_amount[amount_key]
+        negatives = [
+            transaction
+            for transaction in group
+            if parse_decimal(transaction.amount, field="transactions.amount") < ZERO
+        ]
+        positives = [
+            transaction
+            for transaction in group
+            if parse_decimal(transaction.amount, field="transactions.amount") > ZERO
+        ]
+        consumed: set = set()
+        for out_leg in negatives:
+            out_amount = parse_decimal(
+                out_leg.amount, field="transactions.amount"
+            )
+            for in_leg in positives:
+                if in_leg.id in consumed:
+                    continue
+                if in_leg.account_id == out_leg.account_id:
+                    continue
+                transfer = Transfer(
+                    from_account_id=out_leg.account_id,
+                    to_account_id=in_leg.account_id,
+                    amount=abs(money(out_amount, field="transactions.amount")),
+                    transfer_date=out_leg.date,
+                    note=out_leg.description,
+                )
+                db.add(transfer)
+                db.flush()
+                out_leg.transfer_pair_id = transfer.id
+                out_leg.direction = derive.LEG_OUTFLOW
+                in_leg.transfer_pair_id = transfer.id
+                in_leg.direction = derive.LEG_INFLOW
+                consumed.add(in_leg.id)
+                paired += 1
+                break
+    db.commit()
+    return paired
 
 
 def reconciliation_report(db: Session) -> ReconciliationResponse:
