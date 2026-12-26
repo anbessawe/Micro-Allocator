@@ -42,12 +42,13 @@ from api.services.process_doc import (
     BankRow,
     BankStatementFields,
     MortgageFields,
+    PaymentHistoryRow,
     Tax1099Fields,
     W2Fields,
 )
 from api.services.process_doc import mortgage_prompt
 from api.database import SessionLocal
-from api.models import MortgageStatement
+from api.models import MortgageStatement, MortgageStatementPayment
 from api.services.process_doc import suggest_account_label
 from tests.test_api_imports import _patch_gate
 
@@ -726,6 +727,125 @@ def test_commit_mortgage_and_warnings(client: TestClient, monkeypatch) -> None:
     assert any("negative" in w for w in warnings)
     assert any("outside 1-31" in w for w in warnings)
     assert any("0-20%" in w for w in warnings)
+
+
+def test_mortgage_preview_captures_the_payment_history(
+    client: TestClient, monkeypatch
+) -> None:
+    """§slice A: the Payment History / Transaction Ledger section lands in
+    ``fields.payment_history`` — its own home — instead of year-to-date
+    history sums masquerading as the current payment's breakdown (the
+    reported bug). The due-payment fields sum to the total (the warning
+    stays silent); the history rows ride the preview payload."""
+    _login(client)
+    fields = MortgageFields(
+        lender="NAVY FEDERAL CREDIT UNION",
+        loan_number="8050512014",
+        statement_date="2026-12-18",
+        due_day=1,
+        total_payment="2511.13",
+        principal="828.14",
+        interest="1004.39",
+        escrow="678.60",
+        remaining_balance="198000.00",
+        interest_rate_percent="4.7500",
+        payment_history=[
+            PaymentHistoryRow(
+                payment_date="2026-11-01",
+                principal_and_interest="1800.00",
+                escrow="700.00",
+                total="2500.00",
+                ytd_interest="11000.00",
+            ),
+            PaymentHistoryRow(
+                payment_date="2026-12-01",
+                principal_and_interest="1800.00",
+                escrow="700.00",
+                total="2500.00",
+                ytd_interest="12000.00",
+            ),
+        ],
+    )
+    preview = _preview(
+        client,
+        "Mortgage statement — Loan number 8050512014, escrow analysis",
+        monkeypatch,
+        fields,
+    )
+    history = preview["fields"]["payment_history"]
+    assert len(history) == 2
+    assert history[0]["payment_date"] == "2026-11-01"
+    assert history[0]["principal_and_interest"] == "1800.00"
+    assert history[1]["ytd_interest"] == "12000.00"
+    # The due-payment fields carry the CURRENT payment (the sum matches
+    # the total — no warning).
+    assert preview["fields"]["total_payment"] == "2511.13"
+    assert preview["warnings"] == []
+
+
+def test_mortgage_commit_fingerprint_upserts(
+    client: TestClient, monkeypatch
+) -> None:
+    """§slice A: the mortgage commit is a fingerprint UPSERT — committing
+    the same document twice updates ONE statement row (the statements
+    table used to be insert-only and doubled the row) and REPLACES the
+    history children instead of appending a second copy."""
+    _login(client)
+    fields = MortgageFields(
+        lender="NAVY FEDERAL CREDIT UNION",
+        loan_number="8050512014",
+        statement_date="2026-12-18",
+        due_day=1,
+        total_payment="2511.13",
+        principal="828.14",
+        interest="1004.39",
+        escrow="678.60",
+        remaining_balance="198000.00",
+        interest_rate_percent="4.7500",
+        payment_history=[
+            PaymentHistoryRow(
+                payment_date="2026-11-01",
+                principal_and_interest="1800.00",
+                escrow="700.00",
+                total="2500.00",
+                ytd_interest="11000.00",
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(fields))
+    first = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "mortgage.txt",
+            "content_type": "text/plain",
+            "text": "Mortgage statement from NFCU",
+            "kind": "mortgage",
+        },
+    )
+    assert first.status_code == 201, first.text
+    second = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "mortgage.txt",
+            "content_type": "text/plain",
+            "text": "Mortgage statement from NFCU",
+            "kind": "mortgage",
+        },
+    )
+    assert second.status_code == 201, second.text
+
+    with SessionLocal() as db:
+        statements = db.query(MortgageStatement).all()
+        assert len(statements) == 1  # the upsert did NOT double the row
+        payments = db.query(MortgageStatementPayment).all()
+        assert len(payments) == 1  # the history was replaced, not appended
+
+    listed = client.get("/api/documents/mortgage-statements")
+    assert listed.status_code == 200
+    rows = listed.json()
+    assert len(rows) == 1
+    assert len(rows[0]["payments"]) == 1
+    assert rows[0]["payments"][0]["principal_and_interest"] == "1800.00"
 
 
 def test_commit_bank_statement_dedupes(client: TestClient, monkeypatch) -> None:

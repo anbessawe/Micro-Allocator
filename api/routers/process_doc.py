@@ -7,11 +7,12 @@ from typing import List, Optional
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api.auth import require_user
 from api.database import get_db, parse_decimal
-from api.models import MortgageStatement
+from api.models import MortgageStatement, MortgageStatementPayment
 from api.routers._errors import bad_request
 from api.schemas import (
     DocumentCommitRequest,
@@ -21,6 +22,7 @@ from api.schemas import (
     DocumentPreview,
     DocumentPreviewRequest,
     ImportProcessResponse,
+    MortgagePaymentResponse,
     MortgagePlannerResponse,
     MortgageStatementResponse,
     MortgageSuggestionResponse,
@@ -158,11 +160,29 @@ def list_mortgage_statements(
     db: Session = Depends(get_db),
     _user: str = Depends(require_user),
 ) -> List[MortgageStatementResponse]:
-    """Committed mortgage statements, newest first (Payments summary feed)."""
-    return [
-        MortgageStatementResponse.model_validate(row)
-        for row in process_doc_service.list_mortgage_statements(db)
-    ]
+    """Committed mortgage statements, newest first (Payments summary feed).
+
+    §slice A: each response also carries the statement's ``payments``
+    (the ``mortgage_statement_payments`` children, statement order) —
+    the models carry no ORM relationship (the file is pure mapped
+    columns), so the children are queried per statement here.
+    """
+    responses: List[MortgageStatementResponse] = []
+    for row in process_doc_service.list_mortgage_statements(db):
+        response = MortgageStatementResponse.model_validate(row)
+        response.payments = [
+            MortgagePaymentResponse.model_validate(child)
+            for child in db.scalars(
+                select(MortgageStatementPayment)
+                .where(MortgageStatementPayment.statement_id == row.id)
+                .order_by(
+                    MortgageStatementPayment.payment_date.asc(),
+                    MortgageStatementPayment.id.asc(),
+                )
+            ).all()
+        ]
+        responses.append(response)
+    return responses
 
 
 @router.delete("/mortgage-statements/{statement_id}")

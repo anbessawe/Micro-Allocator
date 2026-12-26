@@ -31,12 +31,21 @@ from pydantic import (
     Field,
     field_validator,
 )
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from api.config import get_settings
 from api.database import money, parse_decimal
-from api.models import Account, DocumentImport, ImportBatch, LedgerEntry, MortgageStatement, TaxDocument, Transaction
+from api.models import (
+    Account,
+    DocumentImport,
+    ImportBatch,
+    LedgerEntry,
+    MortgageStatement,
+    MortgageStatementPayment,
+    TaxDocument,
+    Transaction,
+)
 from api.schemas import (
     AccountCreate,
     AccountResponse,
@@ -58,6 +67,7 @@ from api.schemas import (
 )
 from api.services import derive
 from api.services import process_csv as process_csv_service
+from api.statement_map import MORTGAGE_MAP, render_sections
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +141,15 @@ _MORTGAGE_MONEY_FIELDS = (
     "interest",
     "escrow",
     "remaining_balance",
+)
+#: §slice A: the money fields on :class:`PaymentHistoryRow`, quantized to
+#: cents like every other money field (the ``payment_date`` is not money —
+#: it rides the statement-date parse instead).
+_PAYMENT_HISTORY_MONEY_FIELDS = (
+    "principal_and_interest",
+    "escrow",
+    "total",
+    "ytd_interest",
 )
 
 
@@ -682,14 +701,69 @@ class Tax1099Fields(BaseModel):
         return "" if value is None else value
 
 
+class PaymentHistoryRow(BaseModel):
+    """Canonical item: ONE past-payment line of a mortgage statement (§slice A).
+
+    The statement's Payment History / Transaction Ledger section lands here
+    — its own home — instead of year-to-date history sums masquerading as
+    the current payment's breakdown (the fields the LLM used to shoveel
+    them into now come from the Payment Summary section ONLY, per
+    :data:`api.statement_map.MORTGAGE_MAP`). The field descriptions ARE
+    the extraction contract (they ride ``model_json_schema()`` into the
+    prompt). Money is a decimal string or null; dates are ISO strings or
+    null — a row a statement never prints stays null.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    payment_date: Optional[str] = Field(
+        default=None,
+        description=(
+            "The payment date as ISO (YYYY-MM-DD); null when the statement "
+            "shows no date for the row."
+        ),
+    )
+    principal_and_interest: Optional[Decimal] = Field(
+        default=None,
+        description=(
+            "The row's principal-and-interest amount; null when the row "
+            "shows none."
+        ),
+    )
+    escrow: Optional[Decimal] = Field(
+        default=None,
+        description="The row's escrow/taxes+insurance amount, or null.",
+    )
+    total: Optional[Decimal] = Field(
+        default=None,
+        description="The row's total payment amount, or null.",
+    )
+    ytd_interest: Optional[Decimal] = Field(
+        default=None,
+        description=(
+            "The year-to-date interest paid THROUGH this payment (the "
+            "statement's cumulative interest column); null when the row "
+            "shows none."
+        ),
+    )
+
+    @field_validator("payment_date", mode="before")
+    @classmethod
+    def _none_to_none(cls, value: object) -> Optional[str]:
+        """Coerce a cleared date cell sent as JSON null to ``None``."""
+        return None if value is None else str(value)
+
+
 class MortgageFields(BaseModel):
-    """Canonical item: ONE mortgage statement's summary (§12.7zw).
+    """Canonical item: ONE mortgage statement's summary (§12.7zw, §slice A).
 
     The LLM fills this shape — the field descriptions ARE the extraction
     contract (they ride ``model_json_schema()`` into the prompt); the
     per-kind prompt carries only the cross-cutting conventions (the money
-    encoding). A payment-schedule line is not the statement summary and is
-    never emitted as one.
+    encoding) + the section map (which statement section feeds which
+    field). A payment-schedule line is not the statement summary and is
+    never emitted as one; the past payments live in
+    :attr:`payment_history`, never in the due-payment fields.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -735,12 +809,32 @@ class MortgageFields(BaseModel):
         default=None,
         description="The interest rate as a percent (e.g. 6.5 for 6.5%), or null.",
     )
+    #: §slice A: the statement's past-payments breakdown — the Payment
+    #: History / Transaction Ledger rows. A declared field on the model,
+    #: so the §11.5a edited-fields path (which validates the client's
+    #: full fields object against it) accepts the list instead of
+    #: dropping it through ``extra="ignore"``.
+    payment_history: List[PaymentHistoryRow] = Field(
+        default_factory=list,
+        description=(
+            "The statement's past-payment history — one row per payment "
+            "from the Payment History / Transaction Ledger section. NOT "
+            "the due-payment summary: a year-to-date or history figure "
+            "never fills total_payment/principal/interest/escrow."
+        ),
+    )
 
     @field_validator("loan_number", mode="before")
     @classmethod
     def _none_to_empty(cls, value: object) -> object:
         """Accept a cleared optional text field sent as JSON null."""
         return "" if value is None else value
+
+    @field_validator("payment_history", mode="before")
+    @classmethod
+    def _none_to_empty_history(cls, value: object) -> object:
+        """Accept a cleared history list sent as JSON null."""
+        return [] if value is None else value
 
 
 class BankRow(BaseModel):
@@ -1164,7 +1258,10 @@ def mortgage_prompt() -> str:
     semantics ride the schema's ``Field(description=...)``). §12.7zxd:
     the consumer-loan-bill statements' amount wording rides here — the
     statement prints "Regular Monthly Payment" / "TOTAL" / "Current Year
-    Interest Paid" lines the bare schema words left the model guessing."""
+    Interest Paid" lines the bare schema words left the model guessing.
+    §slice A: the section map (:data:`api.statement_map.MORTGAGE_MAP`)
+    rides too — the due-payment fields come from the Payment Summary
+    section ONLY and the past payments land in ``payment_history``."""
     return (
         "Extract the mortgage statement summary from the document as JSON "
         "matching the schema. Send every money value as a decimal string "
@@ -1174,7 +1271,10 @@ def mortgage_prompt() -> str:
         "When the statement shows a 'Regular Monthly Payment', 'Payment "
         "Due' or 'TOTAL' amount, that is the total_payment. When it shows "
         "'Current Year Interest Paid' or an interest breakdown, that is "
-        "the interest."
+        "the interest. payment_history holds one row per past payment "
+        "(the Payment History / Transaction Ledger section); each row's "
+        "money values are decimal strings, its payment_date is ISO.\n"
+        + render_sections(MORTGAGE_MAP)
     )
 
 
@@ -1424,6 +1524,27 @@ def _coerce_mortgage(fields: MortgageFields) -> MortgageFields:
             ).isoformat()
         except ValueError:
             updates["statement_date"] = None
+    # §slice A: the payment-history rows are untrusted input like every
+    # other field — each row's money quantizes to cents and its date
+    # normalizes to ISO. An unparseable date degrades to null (the row
+    # survives; the date cell does not), mirroring the statement-date
+    # repair above.
+    history: List[PaymentHistoryRow] = []
+    for row in fields.payment_history:
+        row_updates: Dict[str, Any] = {}
+        for name in _PAYMENT_HISTORY_MONEY_FIELDS:
+            value = getattr(row, name)
+            if value is not None:
+                row_updates[name] = money(value, field=name)
+        if row.payment_date is not None:
+            try:
+                row_updates["payment_date"] = date.fromisoformat(
+                    row.payment_date.strip()
+                ).isoformat()
+            except ValueError:
+                row_updates["payment_date"] = None
+        history.append(row.model_copy(update=row_updates))
+    updates["payment_history"] = history
     return fields.model_copy(update=updates)
 
 
@@ -2244,27 +2365,95 @@ def _upsert_w2_tax_document(
 def _commit_mortgage(
     db: Session, fields: MortgageFields, fingerprint: str
 ) -> int:
-    """Insert one MortgageStatement row (no upsert)."""
+    """Upsert one MortgageStatement row keyed by its source fingerprint.
+
+    §slice A: the statements table used to be insert-only — committing the
+    same file twice doubled the row (while the W-2/1099 commits upserted by
+    key). Now: a statement whose ``source_sha256`` matches the fingerprint
+    is UPDATED in place (the same non-None-overwrites setattr pattern
+    ``_upsert_w2_tax_document`` uses; ``lender``/``loan_number`` always
+    overwrite — they are the row's identity, non-empty by contract) and its
+    ``MortgageStatementPayment`` children are REPLACED (deleted, then the
+    new history rows inserted); an unknown fingerprint inserts a fresh row
+    plus its children.
+    """
     statement_date: Optional[date] = None
     if fields.statement_date:
         try:
             statement_date = date.fromisoformat(fields.statement_date)
         except ValueError:
             statement_date = None
-    row = MortgageStatement(
-        lender=fields.lender.strip(),
-        loan_number=fields.loan_number.strip(),
-        statement_date=statement_date,
-        due_day=fields.due_day,
-        total_payment=fields.total_payment,
-        principal=fields.principal,
-        interest=fields.interest,
-        escrow=fields.escrow,
-        remaining_balance=fields.remaining_balance,
-        interest_rate_percent=fields.interest_rate_percent,
-        source_sha256=fingerprint,
-    )
-    db.add(row)
+
+    existing = db.scalars(
+        select(MortgageStatement).where(
+            MortgageStatement.source_sha256 == fingerprint
+        )
+    ).first()
+
+    if existing is None:
+        row = MortgageStatement(
+            lender=fields.lender.strip(),
+            loan_number=fields.loan_number.strip(),
+            statement_date=statement_date,
+            due_day=fields.due_day,
+            total_payment=fields.total_payment,
+            principal=fields.principal,
+            interest=fields.interest,
+            escrow=fields.escrow,
+            remaining_balance=fields.remaining_balance,
+            interest_rate_percent=fields.interest_rate_percent,
+            source_sha256=fingerprint,
+        )
+        db.add(row)
+        db.flush()
+    else:
+        # Non-None values overwrite the existing row's fields; the row's
+        # identity fields (lender/loan_number) always overwrite.
+        for name in (
+            "statement_date",
+            "due_day",
+            "total_payment",
+            "principal",
+            "interest",
+            "escrow",
+            "remaining_balance",
+            "interest_rate_percent",
+        ):
+            value = statement_date if name == "statement_date" else getattr(
+                fields, name
+            )
+            if value is not None:
+                setattr(existing, name, value)
+        existing.lender = fields.lender.strip()
+        existing.loan_number = fields.loan_number.strip()
+        existing.source_sha256 = fingerprint
+        row = existing
+        # REPLACE the history children: the parent upsert owns them (they
+        # never upsert on their own).
+        db.execute(
+            delete(MortgageStatementPayment).where(
+                MortgageStatementPayment.statement_id == row.id
+            )
+        )
+        db.flush()
+
+    for history_row in fields.payment_history:
+        payment_date: Optional[date] = None
+        if history_row.payment_date:
+            try:
+                payment_date = date.fromisoformat(history_row.payment_date)
+            except ValueError:
+                payment_date = None
+        db.add(
+            MortgageStatementPayment(
+                statement_id=row.id,
+                payment_date=payment_date,
+                principal_and_interest=history_row.principal_and_interest,
+                escrow=history_row.escrow,
+                total=history_row.total,
+                ytd_interest=history_row.ytd_interest,
+            )
+        )
     db.flush()
     return row.id
 

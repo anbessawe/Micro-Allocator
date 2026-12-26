@@ -512,7 +512,14 @@ class TaxDocument(Base):
 
 
 class MortgageStatement(Base):
-    """One mortgage statement extraction (insert-only; no upsert)."""
+    """One mortgage statement extraction, keyed by its source fingerprint.
+
+    Slice A of the mortgage re-architecture: the commit is a FINGERPRINT
+    UPSERT (:func:`api.services.process_doc._commit_mortgage`) — committing
+    the same document again updates this row in place instead of doubling
+    it. ``updated_at`` records the last upsert; the past payments live in
+    :class:`MortgageStatementPayment` (replaced wholesale on every upsert).
+    """
 
     __tablename__ = "mortgage_statements"
 
@@ -534,6 +541,46 @@ class MortgageStatement(Base):
     source_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    #: Last fingerprint-upsert time (null until a re-commit updates the row).
+    updated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, onupdate=_utcnow
+    )
+
+
+class MortgageStatementPayment(Base):
+    """One past-payment row of a mortgage statement's payment history.
+
+    The statement's Payment History / Transaction Ledger section lands
+    here (``MortgageFields.payment_history``) instead of masquerading as
+    the due-payment breakdown. Insert-only alongside its parent — the
+    parent's fingerprint upsert deletes the statement's existing children
+    and re-inserts them, so the children never upsert on their own.
+    ``ON DELETE CASCADE`` drops them with the statement row.
+    """
+
+    __tablename__ = "mortgage_statement_payments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    statement_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("mortgage_statements.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    #: The payment date (nullable — the statement may print none).
+    payment_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    #: The principal-and-interest portion (MoneyColumn, nullable).
+    principal_and_interest: Mapped[Optional[object]] = mapped_column(
+        MoneyColumn, nullable=True
+    )
+    #: The escrow/taxes+insurance portion (MoneyColumn, nullable).
+    escrow: Mapped[Optional[object]] = mapped_column(MoneyColumn, nullable=True)
+    #: The payment total (MoneyColumn, nullable).
+    total: Mapped[Optional[object]] = mapped_column(MoneyColumn, nullable=True)
+    #: The year-to-date interest paid through this payment (nullable).
+    ytd_interest: Mapped[Optional[object]] = mapped_column(
+        MoneyColumn, nullable=True
     )
 
 

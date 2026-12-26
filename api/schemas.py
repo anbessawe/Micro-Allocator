@@ -2913,6 +2913,24 @@ class TaxDocumentResponse(BaseModel):
     created_at: datetime
 
 
+class MortgagePaymentResponse(BaseModel):
+    """One past-payment row of a committed mortgage statement (§slice A).
+
+    Mirrors ``PaymentHistoryRow`` (the extraction shape): the payment date
+    plus the four money values. Money is typed ``Decimal`` like every other
+    response field here — the response JSON serializes to strings, matching
+    ``MortgageStatementResponse``'s decimal-string money contract.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    payment_date: Optional[date] = None
+    principal_and_interest: Optional[Decimal] = None
+    escrow: Optional[Decimal] = None
+    total: Optional[Decimal] = None
+    ytd_interest: Optional[Decimal] = None
+
+
 class MortgageStatementResponse(BaseModel):
     """One committed mortgage statement; money travels as decimal strings."""
 
@@ -2932,6 +2950,11 @@ class MortgageStatementResponse(BaseModel):
     #: Fingerprint of the source document bytes (matches the audit row).
     source_sha256: str
     created_at: datetime
+    #: §slice A: the statement's past-payment history (the
+    #: ``mortgage_statement_payments`` children, statement order). The
+    #: relationship fills it; standalone validation (the planner's
+    #: ``model_copy`` replay of the ORM row) falls back to empty.
+    payments: List[MortgagePaymentResponse] = []
 
 
 class MortgageSuggestionResponse(BaseModel):

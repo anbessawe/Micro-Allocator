@@ -14,7 +14,7 @@ import { useMemo, useState } from "react";
 import { EmptyState, LoadingState } from "@/components/common/States";
 import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import { ProcessedGrid } from "@/components/imports/ProcessedGrid";
-import { formatDate, formatSignedMoney } from "@/lib/format";
+import { formatDate, formatMoney, formatSignedMoney } from "@/lib/format";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -46,8 +46,9 @@ import {
   editableKeysFor,
   kindLabel,
   maskTin,
+  mortgagePaymentRows,
 } from "@/lib/documents";
-import type { BankRow } from "@/lib/documents";
+import type { BankRow, MortgagePaymentRow } from "@/lib/documents";
 import { PreviewRowEditDialog, type PreviewRowEditChoice } from "@/components/imports/PreviewRowEditDialog";
 import {
   accountDisplayName,
@@ -220,6 +221,62 @@ function CommitConfirmation({
       {seedError !== null && (
         <p className="text-xs text-destructive">{seedError}</p>
       )}
+    </div>
+  );
+}
+
+/**
+ * Read-only past-payments breakdown for a mortgage statement preview.
+ * Renders ONLY when the statement carries a ``payment_history`` (a statement
+ * without the history table shows no table — no "—" filler rows). Dates
+ * follow the ``mortgageFieldRows`` ``statement_date`` contract: a bare
+ * ISO date ("2026-11-01") is pinned to local midnight before ``formatDate``
+ * so a negative-offset timezone cannot shift the displayed day; anything
+ * else (full ISO datetimes, unparseable text) passes through ``formatDate``,
+ * which falls back to the raw string. Money stays a decimal string until
+ * ``formatMoney`` at display time.
+ */
+function MortgagePaymentHistoryTable({
+  rows,
+}: {
+  rows: MortgagePaymentRow[];
+}): React.ReactElement | null {
+  if (rows.length === 0) return null;
+  return (
+    <div className="space-y-1.5 rounded-lg border bg-muted/30 p-3">
+      <p className="text-sm font-medium">Payment history</p>
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="border-b text-left text-xs text-muted-foreground">
+            <th className="py-1 pr-3 font-medium">Date</th>
+            <th className="py-1 pr-3 text-right font-medium">P&amp;I</th>
+            <th className="py-1 pr-3 text-right font-medium">Escrow</th>
+            <th className="py-1 pr-3 text-right font-medium">Total</th>
+            <th className="py-1 text-right font-medium">YTD interest</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, index) => (
+            <tr key={`${row.payment_date ?? "row"}-${index}`} className="border-b last:border-b-0">
+              <td className="py-1 pr-3">
+                {row.payment_date === null
+                  ? "—"
+                  : formatDate(
+                      /^\d{4}-\d{2}-\d{2}$/.test(row.payment_date)
+                        ? `${row.payment_date}T00:00:00`
+                        : row.payment_date,
+                    )}
+              </td>
+              <td className="py-1 pr-3 text-right">
+                {formatMoney(row.principal_and_interest)}
+              </td>
+              <td className="py-1 pr-3 text-right">{formatMoney(row.escrow)}</td>
+              <td className="py-1 pr-3 text-right">{formatMoney(row.total)}</td>
+              <td className="py-1 text-right">{formatMoney(row.ytd_interest)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -756,6 +813,12 @@ export function DocumentImportItem({
   })();
 
   const body = () => {
+    // The mortgage preview's past-payments breakdown (empty when the
+    // statement carries no ``payment_history`` — the table hides itself).
+    const paymentHistoryRows =
+      preview !== null && kind === "mortgage"
+        ? mortgagePaymentRows(preview.fields)
+        : [];
     if (item.status === "checking") {
       return (
         <LoadingState
@@ -1186,57 +1249,62 @@ export function DocumentImportItem({
             )}
           </div>
         ) : (
-          <form
-            className="grid gap-x-6 gap-y-2 rounded-lg border bg-muted/30 p-3 text-sm sm:grid-cols-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              attemptCommit();
-            }}
-          >
-            {kind !== null &&
-              editableKeysFor(kind).map((key) => {
-                const label = editableFieldLabel(key);
-                const inputId = `document-field-${item.key}-${key}`;
-                const isTin = key === "ein" || key === "tin";
-                const value = item.editedFields[key] ?? "";
-                return (
-                  <div
-                    key={key}
-                    className="flex items-center justify-between gap-3"
-                  >
-                    <Label htmlFor={inputId} className="text-muted-foreground">
-                      {label}
-                    </Label>
-                    {isTin ? (
-                      <MaskedTin
-                        label={label}
-                        value={value}
-                        revealed={item.tinRevealed}
-                        onToggle={onToggleTin}
-                      />
-                    ) : (
-                      <Input
-                        id={inputId}
-                        className="h-8 w-56 text-right"
-                        inputMode={
-                          key === "statement_date" ? "numeric" : undefined
-                        }
-                        value={value}
-                        onChange={(event) =>
-                          onEditedFieldChange(key, event.target.value)
-                        }
-                      />
-                    )}
-                  </div>
-                );
-              })}
-            {editInvalid && (
-              <p className="sm:col-span-2 text-xs text-destructive">
-                One or more values are not valid — numbers and decimals only
-                (e.g. 85000.00); empty clears the field.
-              </p>
+          <div className="space-y-3">
+            <form
+              className="grid gap-x-6 gap-y-2 rounded-lg border bg-muted/30 p-3 text-sm sm:grid-cols-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                attemptCommit();
+              }}
+            >
+              {kind !== null &&
+                editableKeysFor(kind).map((key) => {
+                  const label = editableFieldLabel(key);
+                  const inputId = `document-field-${item.key}-${key}`;
+                  const isTin = key === "ein" || key === "tin";
+                  const value = item.editedFields[key] ?? "";
+                  return (
+                    <div
+                      key={key}
+                      className="flex items-center justify-between gap-3"
+                    >
+                      <Label htmlFor={inputId} className="text-muted-foreground">
+                        {label}
+                      </Label>
+                      {isTin ? (
+                        <MaskedTin
+                          label={label}
+                          value={value}
+                          revealed={item.tinRevealed}
+                          onToggle={onToggleTin}
+                        />
+                      ) : (
+                        <Input
+                          id={inputId}
+                          className="h-8 w-56 text-right"
+                          inputMode={
+                            key === "statement_date" ? "numeric" : undefined
+                          }
+                          value={value}
+                          onChange={(event) =>
+                            onEditedFieldChange(key, event.target.value)
+                          }
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              {editInvalid && (
+                <p className="sm:col-span-2 text-xs text-destructive">
+                  One or more values are not valid — numbers and decimals only
+                  (e.g. 85000.00); empty clears the field.
+                </p>
+              )}
+            </form>
+            {kind === "mortgage" && (
+              <MortgagePaymentHistoryTable rows={paymentHistoryRows} />
             )}
-          </form>
+          </div>
         )}
 
         {item.commitResult !== null && (

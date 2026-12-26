@@ -661,6 +661,68 @@ describe("DocumentImportItem — lifecycle states", () => {
   });
 });
 
+describe("DocumentImportItem — mortgage payment history", () => {
+  const MORTGAGE_HISTORY_FIELDS: Record<string, unknown> = {
+    lender: "PIEDMONT MORTGAGE",
+    loan_number: "PM-99001",
+    statement_date: "2026-11-01",
+    due_day: 1,
+    total_payment: "1850.00",
+    principal: "900.00",
+    interest: "650.00",
+    escrow: "300.00",
+    remaining_balance: "240000.00",
+    interest_rate_percent: "6.5000",
+    payment_history: [
+      {
+        payment_date: "2026-10-01",
+        principal_and_interest: "1200.00",
+        escrow: "300.00",
+        total: "1500.00",
+        ytd_interest: "6100.00",
+      },
+      {
+        payment_date: "2026-11-01",
+        principal_and_interest: "1201.00",
+        escrow: "300.00",
+        total: "1501.00",
+        ytd_interest: "6750.00",
+      },
+    ],
+  };
+
+  it("renders the read-only payment-history table below the edit form", () => {
+    renderReviewed(
+      { kind: "mortgage", fields: MORTGAGE_HISTORY_FIELDS },
+      {
+        kind: "mortgage",
+        editedFields: { lender: "PIEDMONT MORTGAGE" },
+      },
+    );
+    expect(screen.getByText("Payment history")).toBeInTheDocument();
+    // Bare ISO dates render via formatDate (pinned to local midnight).
+    expect(screen.getByText("Oct 01, 2026")).toBeInTheDocument();
+    expect(screen.getByText("Nov 01, 2026")).toBeInTheDocument();
+    // Money formats via formatMoney at display time.
+    expect(screen.getByText("$1,200.00")).toBeInTheDocument();
+    expect(screen.getByText("$1,500.00")).toBeInTheDocument();
+    expect(screen.getByText("$6,750.00")).toBeInTheDocument();
+    // The edit form still renders alongside.
+    expect(screen.getByLabelText("Lender")).toHaveValue("PIEDMONT MORTGAGE");
+  });
+
+  it("renders no table when the statement carries no payment history", () => {
+    const { payment_history: _history, ...withoutHistory } =
+      MORTGAGE_HISTORY_FIELDS;
+    renderReviewed(
+      { kind: "mortgage", fields: withoutHistory },
+      { kind: "mortgage" },
+    );
+    expect(screen.queryByText("Payment history")).not.toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+});
+
 describe("DocumentImportItem — AI category suggestions (§12.7zv)", () => {
   function bankPreviewWithRows(): DocumentPreview {
     return preview({

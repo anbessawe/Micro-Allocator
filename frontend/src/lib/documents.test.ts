@@ -10,6 +10,7 @@ import {
   kindLabel,
   maskTin,
   mortgageFieldRows,
+  mortgagePaymentRows,
   mortgageScheduleSeed,
   mortgageSummaryRows,
   tax1099FieldRows,
@@ -216,6 +217,76 @@ describe("mortgageSummaryRows", () => {
   it("returns rows for an empty fields object without throwing", () => {
     const rows = mortgageSummaryRows({});
     expect(rows.length).toBe(mortgageFieldRows({}).length - 2);
+  });
+});
+
+describe("mortgagePaymentRows", () => {
+  it("reads the payment_history array into display rows", () => {
+    const rows = mortgagePaymentRows({
+      payment_history: [
+        {
+          payment_date: "2026-10-01",
+          principal_and_interest: "1200.00",
+          escrow: "300.00",
+          total: "1500.00",
+          ytd_interest: "6100.00",
+        },
+        {
+          payment_date: "2026-11-01",
+          principal_and_interest: "1201.00",
+          escrow: "300.00",
+          total: "1501.00",
+          ytd_interest: "6750.00",
+        },
+      ],
+    });
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toEqual({
+      payment_date: "2026-10-01",
+      principal_and_interest: "1200.00",
+      escrow: "300.00",
+      total: "1500.00",
+      ytd_interest: "6100.00",
+    });
+    expect(rows[1]?.payment_date).toBe("2026-11-01");
+    // Dates stay raw strings (the caller formats them; a bare ISO date is
+    // pinned to local midnight at display time).
+    expect(rows[0]?.payment_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it("keeps nulls/nulls-as-absent and skips wrong-typed entries", () => {
+    const rows = mortgagePaymentRows({
+      payment_history: [
+        { payment_date: "2026-10-01" },
+        "2026-11-01",
+        42,
+        null,
+        { payment_date: "", total: "" },
+      ],
+    });
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toEqual({
+      payment_date: "2026-10-01",
+      principal_and_interest: null,
+      escrow: null,
+      total: null,
+      ytd_interest: null,
+    });
+    // A null/empty date stays null; empty money strings normalize to null.
+    expect(rows[1]).toEqual({
+      payment_date: null,
+      principal_and_interest: null,
+      escrow: null,
+      total: null,
+      ytd_interest: null,
+    });
+  });
+
+  it("returns [] for a missing, non-array, or empty payment_history", () => {
+    expect(mortgagePaymentRows({})).toEqual([]);
+    expect(mortgagePaymentRows({ payment_history: null })).toEqual([]);
+    expect(mortgagePaymentRows({ payment_history: "nope" })).toEqual([]);
+    expect(mortgagePaymentRows({ payment_history: [] })).toEqual([]);
   });
 });
 
@@ -617,6 +688,62 @@ describe("commitFieldsFor", () => {
       rows_status: previewFields.rows_status,
       rows: previewFields.rows,
     });
+  });
+
+  it("carries the mortgage's payment_history verbatim inside the commit fields", () => {
+    const history = [
+      {
+        payment_date: "2026-10-01",
+        principal_and_interest: "1200.00",
+        escrow: "300.00",
+        total: "1500.00",
+        ytd_interest: "6100.00",
+      },
+    ];
+    const previewFields = { ...MORTGAGE_FIELDS, payment_history: history };
+    const fields = commitFieldsFor(
+      "mortgage",
+      {
+        lender: "PIEDMONT MORTGAGE",
+        loan_number: "PM-99001",
+        statement_date: "2026-11-01",
+        due_day: "1",
+        total_payment: "1850.00",
+        principal: "900.00",
+        interest: "650.00",
+        escrow: "300.00",
+        remaining_balance: "240000.00",
+        interest_rate_percent: "6.5000",
+      },
+      previewFields,
+    );
+    expect(fields).not.toBeNull();
+    // The editable keys still build as usual …
+    expect(fields?.["lender"]).toBe("PIEDMONT MORTGAGE");
+    expect(fields?.["due_day"]).toBe(1);
+    // … and the non-editable history rides verbatim (same reference).
+    expect(fields?.["payment_history"]).toBe(history);
+  });
+
+  it("omits payment_history when the mortgage preview carries none", () => {
+    const fields = commitFieldsFor(
+      "mortgage",
+      {
+        lender: "PIEDMONT MORTGAGE",
+        loan_number: "PM-99001",
+        statement_date: "2026-11-01",
+        due_day: "1",
+        total_payment: "1850.00",
+        principal: "900.00",
+        interest: "650.00",
+        escrow: "300.00",
+        remaining_balance: "240000.00",
+        interest_rate_percent: "6.5000",
+      },
+      MORTGAGE_FIELDS,
+    );
+    expect(fields).not.toBeNull();
+    expect(fields).not.toHaveProperty("payment_history");
   });
 
   it("patches a per-row category override onto the rows (§12.7v)", () => {

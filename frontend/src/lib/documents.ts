@@ -85,6 +85,21 @@ function intValue(fields: Record<string, unknown>, key: string): string | null {
   return null;
 }
 
+/**
+ * Read a nullable text value from a nested record: a trimmed non-empty
+ * string wins, empty/absent → null; numbers pass through ``String()``
+ * (the LLM boundary — display only, never parsed for math).
+ */
+function nullableTextValue(
+  record: Record<string, unknown>,
+  key: string,
+): string | null {
+  const value = record[key];
+  if (typeof value === "string") return value.trim() === "" ? null : value.trim();
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return null;
+}
+
 export interface FieldRow {
   label: string;
   value: string;
@@ -243,7 +258,52 @@ export function mortgageFieldRows(fields: Record<string, unknown>): FieldRow[] {
 }
 
 /**
- * The subset of mortgage display rows shown on the Payments summary card
+ * One past-payment row of a mortgage statement's ``payment_history``
+ * (mirrors the backend's ``PaymentHistoryRow`` via the preview's
+ * ``fields`` payload — Decimals serialize as decimal strings, nulls stay
+ * null). Display-only: money is never parsed here.
+ */
+export interface MortgagePaymentRow {
+  payment_date: string | null;
+  principal_and_interest: string | null;
+  escrow: string | null;
+  total: string | null;
+  ytd_interest: string | null;
+}
+
+/**
+ * Read a mortgage statement's past-payments history (``fields
+ * .payment_history``) as display rows. A missing/wrong-typed payload or an
+ * empty array yields ``[]``; non-object entries are skipped (the LLM
+ * boundary — same defensive contract as ``bankRows``). The preview's
+ * payload is ``model_dump(mode="json")`` so every cell arrives as a
+ * decimal string or null; numbers are accepted defensively via ``String()``
+ * (never parsed for math — the ``formatMoney`` display helpers do the
+ * formatting). Dates stay raw strings for the caller — a full-ISO date is
+ * pinned to local midnight before ``formatDate`` the same way
+ * ``mortgageFieldRows`` does for ``statement_date``.
+ */
+export function mortgagePaymentRows(
+  fields: Record<string, unknown>,
+): MortgagePaymentRow[] {
+  const raw = fields["payment_history"];
+  if (!Array.isArray(raw)) return [];
+  const rows: MortgagePaymentRow[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const record = item as Record<string, unknown>;
+    rows.push({
+      payment_date: nullableTextValue(record, "payment_date"),
+      principal_and_interest: moneyValue(record, "principal_and_interest"),
+      escrow: moneyValue(record, "escrow"),
+      total: moneyValue(record, "total"),
+      ytd_interest: moneyValue(record, "ytd_interest"),
+    });
+  }
+  return rows;
+}
+
+/** The subset of mortgage display rows shown on the Payments summary card
  * (everything except the loan number and due day, which the upload preview
  * already shows in full). Built from the same helper so labels can never
  * drift out of sync.
@@ -584,6 +644,18 @@ export function commitFieldsFor(
       continue;
     }
     out[key] = raw;
+  }
+  if (kind === "mortgage") {
+    // The mortgage's past-payments history (``payment_history``) is NOT
+    // editable in the review form — carry the preview's array verbatim so
+    // the commit's fields contract keeps it (dropping it would commit a
+    // statement with no history). Same non-editable carry as the bank
+    // branch's ``rows_status``/``ending_balance``/etc. — no per-row
+    // overrides exist for this array.
+    const history = previewFields["payment_history"];
+    if (Array.isArray(history)) {
+      out["payment_history"] = history;
+    }
   }
   if (kind === "bank_statement") {
     for (const key of ["rows_status", "ending_balance", "ending_balance_date", "account_type"]) {
