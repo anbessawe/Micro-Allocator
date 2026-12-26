@@ -1086,9 +1086,21 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
             )
     # The pairing runs over the valid rows only (a row with errors or a
     # missing amount never pairs).
-    pair_rows: List[_PreviewDraft] = [
-        draft for draft in drafts if not draft.errors and draft.row_hash is not None
-    ]
+    # §12.7zxh: a DUPLICATE occurrence never pairs — the commit skips the
+    # row (its counterpart already carries the pair), so the preview must
+    # not stamp a leg the commit would not write. The duplicate
+    # definition mirrors ``_plan_import``: the first ``existing``
+    # occurrences of a hash are the skipped ones; later in-file repeats
+    # of the same hash stay pairable.
+    pair_rows: List[_PreviewDraft] = []
+    local_seen: Counter[str] = Counter()
+    for draft in drafts:
+        if draft.errors or draft.row_hash is None:
+            continue
+        if local_seen[draft.row_hash] < existing.get(draft.row_hash, 0):
+            local_seen[draft.row_hash] += 1
+            continue
+        pair_rows.append(draft)
     pair_amounts = [
         parse_decimal(draft.amount, field="amount") for draft in pair_rows
     ]

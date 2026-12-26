@@ -1240,6 +1240,9 @@ def test_bank_preview_rows_status_is_per_account(
     statuses = preview.json()["fields"]["rows_status"]
     # §12.7zs: the derive stage stamps the unpaired transfer leg with the
     # neutral "transfer" direction (the preview shows it before commit).
+    # §12.7zxh: the duplicate checking leg never rides the statement-level
+    # re-pair (the commit skips it — its counterpart already carries the
+    # pair), so the remaining single member keeps the neutral stamp.
     assert statuses[0] == {
         "duplicate": True,
         "errors": [],
@@ -1248,7 +1251,7 @@ def test_bank_preview_rows_status_is_per_account(
         "category": "Transfers",
         "category_source": "rule",
         "bucket": "deposit",
-        "leg": "transfer",
+        "leg": None,
         "source_id": None,
         "leg_partner_line": None,
     }

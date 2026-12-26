@@ -20,6 +20,7 @@ import os
 import re
 import subprocess
 import tempfile
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, UTC
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union, get_args, get_origin
@@ -1476,6 +1477,24 @@ def _bank_account_groups(
     return list(groups.items())
 
 
+@dataclass
+class _PreviewLegRow:
+    """The preview re-pair pass's :class:`derive.LegRow` adapter (§12.7zxh).
+
+    ``_fields_payload``'s statement-level cross-account pass needs
+    ``derive.stamp_pairs``' row shape (``leg`` / ``leg_seeded`` /
+    ``category``) while writing the stamps back onto the ``rows_status``
+    dicts; this mutable adapter is the bridge. The row's leg is the
+    BRIDGE-STAMPED leg (the group plan's output) with the user's seeded
+    override winning; ``leg_seeded`` marks the user's override so
+    ``stamp_pairs`` keeps its direction.
+    """
+
+    leg: Optional[str]
+    leg_seeded: bool
+    category: Optional[str]
+
+
 def _fields_payload(
     db: Session, kind: str, fields_model: BaseModel
 ) -> Dict[str, Any]:
@@ -1517,6 +1536,19 @@ def _fields_payload(
         ]
         try:
             assert isinstance(fields_model, BankStatementFields)
+            transfer_names = process_csv_service._transfer_categories(db)
+            # §12.7zxh: the cross-account REPAIR at the PREVIEW stage — the
+            # per-group bridges below pair greedily WITHIN each account, so
+            # a combined statement's money move (the savings outflow ↔ the
+            # checking inflow) would never form at preview time even though
+            # the Processing/commit stages pair it. Collect every group's
+            # transfer legs and re-pair the multi-member
+            # ``(date, abs(amount))`` keys statement-wide, mirroring
+            # ``process_bank``'s dry-run pass exactly (the partner line is
+            # the statement-level line: row 0 → line 2).
+            # One entry per transfer-category leg: (status dict, parsed
+            # amount, statement row index, group account label).
+            legs: List[Tuple[Dict[str, Any], Decimal, int, str]] = []
             for account, group in _bank_account_groups(fields_model):
                 group_rows = [row for _index, row in group]
                 bridge = process_csv_service.preview_import(
@@ -1541,7 +1573,86 @@ def _fields_payload(
                         "leg": bridged.leg,
                         "leg_partner_line": bridged.leg_partner_line,
                         "source_id": bridged.source_id,
+                        # Private re-pair key (consumed below; NOT part of
+                        # the status dict the payload ships — deleted
+                        # before writeback so the grid stays unchanged).
+                        "_date": bridged.date,
                     }
+                    if (
+                        bridged.category in transfer_names
+                        and not bridged.errors
+                        and not bridged.duplicate
+                    ):
+                        # The re-pair rides the COMMIT's fresh-legs-only
+                        # contract: a duplicate row is skipped by the commit
+                        # (its counterpart already carries the pair), so its
+                        # leg never rides the pairing.
+                        amount = process_csv_service._parse_amount(bridged.amount)
+                        if amount is not None:
+                            legs.append((statuses[index], amount, index, account))
+            # The user's per-row leg override (the row-end Edit dialog)
+            # seeds the leg BEFORE any pairing — the explicit leg wins the
+            # direction (the §12.7zr contract); an unset one is None.
+            seeded_legs: Dict[int, Optional[str]] = {
+                index: row.leg for index, row in enumerate(fields_model.rows)
+            }
+            grouped: Dict[
+                Tuple[str, Decimal],
+                List[Tuple[Dict[str, Any], Decimal, int, str]],
+            ] = {}
+            for status, amount, index, identity in legs:
+                grouped.setdefault((status["_date"], abs(amount)), []).append(
+                    (status, amount, index, identity)
+                )
+            for members in grouped.values():
+                if len(members) < 2:
+                    continue
+                plans = derive.cross_account_pair_plan(
+                    [
+                        (
+                            amount,
+                            identity,
+                            seeded_legs.get(index)
+                            or (status["leg"] if status["leg"] in (
+                                derive.LEG_OUTFLOW,
+                                derive.LEG_INFLOW,
+                            ) else None),
+                        )
+                        for status, amount, index, identity in members
+                    ]
+                )
+                # Every member of a multi-member key re-derives its leg from
+                # THIS pass — the group bridge's stamps lose. The user's
+                # seeded override survives (``leg_seeded`` — ``stamp_pairs``
+                # protects it); an unseeded displaced leg takes the neutral
+                # stamp.
+                for status, _amount, index, _identity in members:
+                    status["leg_partner_line"] = None
+                    if seeded_legs.get(index) is None:
+                        status["leg"] = derive.LEG_TRANSFER
+                row_list: List[_PreviewLegRow] = [
+                    _PreviewLegRow(
+                        leg=seeded_legs.get(index) or status["leg"],
+                        leg_seeded=seeded_legs.get(index) is not None,
+                        category=status["category"],
+                    )
+                    for status, _amount, index, _identity in members
+                ]
+                pair_plans = [
+                    derive.PairPlan(outflow_index=out_index, inflow_index=in_index)
+                    for out_index, in_index in plans
+                ]
+                partner_by_index = derive.stamp_pairs(row_list, pair_plans, transfer_names)
+                for index, (status, _amount, _row_index, _identity) in enumerate(
+                    members
+                ):
+                    status["leg"] = row_list[index].leg
+                for index, partner in partner_by_index.items():
+                    members[index][0]["leg_partner_line"] = members[partner][2] + 2
+            # Drop the private re-pair key so the status dicts ship exactly
+            # the shape the grid pins.
+            for status in statuses:
+                status.pop("_date", None)
         except Exception as exc:
             logger.warning(
                 "Bank rows_status bridge failed: %s", exc, exc_info=True
@@ -3023,8 +3134,11 @@ def process_bank(
             # account identity (§12.7zxh) is the row's resolved account
             # when bound, else the group's own label — the cross-account
             # preference needs SOMETHING that tells the two groups' legs
-            # apart while the dry run is still unbound.
-            if planned.category in transfer_names:
+            # apart while the dry run is still unbound. A DUPLICATE leg
+            # stays out (the commit skips the row — its counterpart
+            # already carries the pair — so its leg never rides the
+            # pairing).
+            if planned.category in transfer_names and not planned.duplicate:
                 legs.append(
                     (
                         planned,
