@@ -355,7 +355,7 @@ def test_account_activity_reports_unbound(client: TestClient) -> None:
 
 
 def _fake_extract(value):
-    def _run(prompt, schema_model, *, context="", model=None, timeout=None):
+    def _run(prompt, schema_model, *, context="", model=None, timeout=None, reconcile=None):
         from ai import extract as ai_extract
 
         return ai_extract.ExtractResult(value, None)

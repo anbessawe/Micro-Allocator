@@ -813,6 +813,222 @@ _KIND_FIELDS_MODELS: Dict[str, type] = {
 
 
 # ---------------------------------------------------------------------------
+# Shape reconciler (§12.7zxf) — the deterministic normalization layer
+# ---------------------------------------------------------------------------
+#
+# The LLM's ``format`` payload constrains JSON-ness but NOT the key shape:
+# a model with strong document priors re-derives its own schema (a nested
+# ``institution``/``statement`` tree for a bank statement, an ``employer``
+# dict for a W-2, ``servicer_name`` for a mortgage). ``extra="ignore"`` then
+# either DROPS the unknown tree silently (the combined-NFCU "0 rows" bug) or
+# fails the whole extraction on one renamed required key. The reconciler is
+# the missing normalization layer between the raw JSON and the validator:
+# the LLM proposes, the reconciler normalizes, the schema validates. Pure
+# and deterministic — no LLM, no HTTP — so every repair is a test pin.
+
+
+#: Alias families: target schema field → the model's alternate spellings.
+#: Keyed by the TARGET field name (not the kind), so a new statement type
+#: reuses the same families. Each entry lists the spellings the model has
+#: been observed emitting; the first present-and-non-empty value wins, and a
+#: target the model already set correctly is never overwritten.
+_SHAPE_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "lender": ("lender_name", "servicer", "servicer_name", "loan_servicer", "servicer_company"),
+    "remaining_balance": ("outstanding_principal", "principal_balance", "unpaid_balance"),
+    "form": ("form_type", "form_name", "type"),
+    "payer": ("payer_name", "issuer", "issuer_name"),
+    "tin": ("payer_tin", "payer_taxpayer_id", "payer_ein"),
+    "ein": ("employer_ein", "employer_id_number", "employer_id"),
+    "employer": ("employer_name", "company", "company_name"),
+    "account": ("account_name", "account_label", "statement_account"),
+    "account_type": ("product_type", "product", "account_kind"),
+    "statement_date": ("date", "statement_period_end", "as_of_date"),
+}
+
+#: Keys whose value is a nested CONTAINER the reconciler may hoist from —
+#: the model's "section" objects. A required scalar field the model nested
+#: under one of these is pulled out (and the container's other children are
+#: merged up when they match a schema field).
+_HOIST_CONTAINER_KEYS: Tuple[str, ...] = (
+    "statement",
+    "accounts",
+    "boxes",
+    "sections",
+    "summary",
+    "institution",
+)
+
+
+def _is_scalar_type(annotation: object) -> bool:
+    """True when a schema field's annotation is a scalar (str/int/Decimal/
+    Literal/Optional-of-scalar) rather than a nested model or list. The
+    reconciler unwraps a container ONLY onto a scalar field — a nested
+    ``employer: {name: …}`` onto ``employer: str``, never onto a list."""
+    import typing
+
+    origin = typing.get_origin(annotation)
+    if origin is list or origin is dict:
+        return False
+    if origin is typing.Union or origin is typing.Literal:
+        return all(_is_scalar_type(arg) for arg in typing.get_args(annotation))
+    return annotation in (str, int, float, Decimal, bool) or annotation is type(None)
+
+
+def _reconcile_shape(raw: object, schema_model: type[BaseModel]) -> Tuple[Dict[str, Any], List[str]]:
+    """Repair the model's raw JSON into ``schema_model``'s declared shape.
+
+    Returns ``(reconciled_dict, repairs)`` where ``repairs`` is the human-
+    readable list of the repairs applied (rides the preview's ``warnings``
+    so the user sees what was fixed). Three deterministic repairs, applied
+    in order, each schema-driven (only touches fields the schema declares):
+
+    1. **Nested-section hoisting** — a required scalar field the model
+       nested inside a container (``employer: {name: …}``, or a bank
+       ``statement.accounts[].transactions[]`` tree) is pulled to the top
+       level. For the bank case the per-row ``account`` is stamped from the
+       enclosing account's heading, exactly the combined-NFCU shape.
+    2. **Box-dict flattening** — a ``boxes`` container's children are
+       hoisted and ``box_N_x`` canonicalized to ``boxN_x``.
+    3. **Alias families** — a target field the model renamed
+       (``servicer_name`` → ``lender``) is mapped; the first present-and-
+       non-empty alias wins and a correctly-set target is never overwritten.
+
+    Never invents a value and never drops one the schema needs: a field the
+    reconciler cannot place stays absent and the validator reports it (the
+    corrective retry then re-asks with the named error).
+    """
+    if not isinstance(raw, dict):
+        return {}, []
+    repairs: List[str] = []
+    working = dict(raw)
+    properties = set(schema_model.model_fields.keys())
+
+    # --- 1. scalar-field unwrap ------------------------------------------
+    # A schema field declared SCALAR but the model nested it under a
+    # container (``employer: {name: …, ein: …}``): pull the container's
+    # name-like child onto the flat field AND merge its remaining children
+    # up when they name other schema fields (``ein``). Runs BEFORE the
+    # container hoist so a nested scalar field is never mistaken for a
+    # section container.
+    for key in list(working.keys()):
+        value = working.get(key)
+        if key not in properties or not isinstance(value, dict):
+            continue
+        field_type = schema_model.model_fields[key].annotation
+        if not _is_scalar_type(field_type):
+            continue
+        for sub_key in ("name", key, f"{key}_name", "value", "label"):
+            if sub_key in value and value[sub_key] not in (None, "", []):
+                working[key] = value[sub_key]
+                repairs.append(f"unwrapped '{key}.{sub_key}' onto '{key}'")
+                break
+        # Merge the container's remaining children onto sibling schema
+        # fields (``employer.ein`` → ``ein``) so a nested W-2 employer
+        # carries its EIN through too.
+        for sub_key, sub_value in value.items():
+            if sub_key in properties and sub_key not in working and sub_value not in (None, "", []):
+                working[sub_key] = sub_value
+                repairs.append(f"hoisted '{sub_key}' from '{key}'")
+
+    # --- 2. nested-section hoisting --------------------------------------
+    # A container key whose value is a dict/list: merge its children up when
+    # they name a schema field. For the bank statement, hoist the nested
+    # accounts[].transactions into a flat rows list, stamping each row's
+    # account from its section heading. ``boxes`` is skipped here — it has
+    # its own canonicalizing flattening step below.
+    for key in list(working.keys()):
+        if key not in _HOIST_CONTAINER_KEYS or key == "boxes":
+            continue
+        value = working.pop(key)
+        if isinstance(value, dict):
+            # Bank "statement" wrapper: recurse into its accounts.
+            if key == "statement":
+                inner, inner_repairs = _reconcile_shape(value, schema_model)
+                working.update(inner)
+                repairs.extend(inner_repairs)
+                continue
+            for sub_key, sub_value in value.items():
+                if sub_key in properties and sub_key not in working:
+                    working[sub_key] = sub_value
+                    repairs.append(f"hoisted '{sub_key}' from '{key}'")
+        elif isinstance(value, list):
+            # "accounts": [ {…transactions…} ] → flat rows (+ account stamp).
+            for section in value:
+                if not isinstance(section, dict):
+                    continue
+                heading = str(
+                    section.get("account_name")
+                    or section.get("name")
+                    or section.get("account")
+                    or ""
+                ).strip()
+                transactions = section.get("transactions")
+                if not isinstance(transactions, list):
+                    continue
+                rows = working.setdefault("rows", [])
+                if not isinstance(rows, list):
+                    continue
+                for txn in transactions:
+                    if not isinstance(txn, dict):
+                        continue
+                    row = dict(txn)
+                    if heading and not str(row.get("account") or "").strip():
+                        row["account"] = heading
+                    rows.append(row)
+                    repairs.append(f"hoisted a transaction from '{key}'")
+
+    # --- 3. box-dict flattening ------------------------------------------
+    boxes = working.pop("boxes", None)
+    if isinstance(boxes, dict):
+        for box_key, box_value in boxes.items():
+            if not isinstance(box_key, str):
+                continue
+            canonical = re.sub(r"^box_(\d+)_", r"box\1_", box_key)
+            if canonical in properties and canonical not in working:
+                working[canonical] = box_value
+                if canonical != box_key:
+                    repairs.append(f"canonicalized '{box_key}' to '{canonical}'")
+
+    # --- 4. alias families -----------------------------------------------
+    for target, aliases in _SHAPE_ALIASES.items():
+        if target in properties and target not in working:
+            for alias in aliases:
+                if alias in working and working[alias] not in (None, "", []):
+                    working[target] = working.pop(alias)
+                    repairs.append(f"mapped '{alias}' to '{target}'")
+                    break
+        else:
+            # Target already set (or not a schema field): drop the alias so
+            # a stale renamed key never rides into the validated model.
+            for alias in aliases:
+                if alias in working:
+                    working.pop(alias)
+                    break
+
+    return working, repairs
+
+
+def _reconcile_and_validate(
+    parsed: object, schema_model: type[BaseModel]
+) -> Tuple[Optional[BaseModel], List[str], Optional[str]]:
+    """Reconcile + validate one parsed LLM reply.
+
+    ``parsed`` is the fence-stripped, JSON-decoded reply (``extract.py``
+    owns the parse so this module stays free of the fence logic). Returns
+    ``(model, repairs, error)``: exactly one of ``model`` / ``error`` is
+    populated. ``repairs`` lists the shape repairs the reconciler applied
+    (empty when the model already emitted the right shape). On a validation
+    failure the error is the Pydantic message — the caller feeds it back as
+    the corrective retry's second chance.
+    """
+    reconciled, repairs = _reconcile_shape(parsed, schema_model)
+    try:
+        return schema_model.model_validate(reconciled), repairs, None
+    except Exception as exc:
+        return None, repairs, f"{type(exc).__name__} - {exc}"
+
+
+# ---------------------------------------------------------------------------
 # Prompt builders (deterministic, pure)
 # ---------------------------------------------------------------------------
 
@@ -1255,22 +1471,26 @@ def _extract_fields(
         context=text[:MAX_TEXT_CHARS],
         model=settings.llm_model,
         timeout=settings.llm_timeout,
+        reconcile=_reconcile_and_validate,
     )
     if result.error is not None or result.value is None:
         raise DocumentPreviewError(f"Extraction failed: {result.error}")
     model = result.value
+    shape_repairs = [
+        f"Shape repair: {repair}." for repair in result.repairs
+    ]
     if kind == "w2":
         assert isinstance(model, W2Fields)
         coerced = _coerce_w2(model)
-        return coerced, w2_warnings(coerced)
+        return coerced, shape_repairs + w2_warnings(coerced)
     if kind == "tax_1099":
         assert isinstance(model, Tax1099Fields)
         coerced = _coerce_tax1099(model)
-        return coerced, tax1099_warnings(coerced)
+        return coerced, shape_repairs + tax1099_warnings(coerced)
     if kind == "mortgage":
         assert isinstance(model, MortgageFields)
         coerced = _coerce_mortgage(model)
-        warnings = mortgage_warnings(coerced)
+        warnings = shape_repairs + mortgage_warnings(coerced)
         if model.statement_date is not None and coerced.statement_date is None:
             warnings.insert(
                 0,
@@ -1280,7 +1500,7 @@ def _extract_fields(
         return coerced, warnings
     assert isinstance(model, BankStatementFields)
     coerced = _coerce_bank(model)
-    return coerced, bank_warnings(coerced)
+    return coerced, shape_repairs + bank_warnings(coerced)
 
 
 def _validate_edited_fields(

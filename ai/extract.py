@@ -13,8 +13,8 @@ import json
 import os
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel
 
@@ -39,11 +39,15 @@ class ExtractResult[T]:
     """Outcome of one LLM structured-extraction attempt.
 
     Exactly one of ``value`` / ``error`` is populated: either the fully
-    schema-validated model or the fail-safe error string.
+    schema-validated model or the fail-safe error string. ``repairs`` lists
+    the shape repairs the reconciler hook applied (empty when the model
+    emitted the declared shape already, or when no hook was passed) — the
+    preview rides them into its ``warnings`` so the user sees what was fixed.
     """
 
     value: Optional[T]
     error: Optional[str]
+    repairs: List[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -150,6 +154,9 @@ def extract_structured[T](
     context: str = "",
     model: str = "Qwen4-35B-A3B-Uncensored-oQ4e-mtp",
     timeout: float = 120.0,
+    reconcile: Optional[
+        Callable[[object, type[BaseModel]], Tuple[Optional[T], List[str], Optional[str]]]
+    ] = None,
 ) -> ExtractResult[T]:
     """
     Extract one structured document from the LLM as ``schema_model`` JSON.
@@ -162,13 +169,21 @@ def extract_structured[T](
             MAX_CONTEXT_CHARS.
         model: Model name served by the endpoint.
         timeout: HTTP timeout in seconds.
+        reconcile: The shape-reconciler hook (§12.7zxf) — ``(parsed_reply,
+            schema_model) -> (model, repairs, error)``. ``extract_structured``
+            fence-strips and JSON-decodes the reply, then hands the parsed
+            object to the hook, which repairs it into the schema's declared
+            shape and validates. A validation failure triggers ONE corrective
+            retry whose user message names the failed validation (the
+            Instructor pattern). The hook's repairs ride
+            :attr:`ExtractResult.repairs`.
 
     Returns:
         ExtractResult with the validated model, or the fail-safe error string.
 
     On any failure (no host, timeout, connection error, malformed JSON,
-    schema-validation failure) the result carries ``error`` and ``value``
-    stays None — no partial data ever.
+    schema-validation failure after the retry) the result carries ``error``
+    and ``value`` stays None — no partial data ever.
     """
     try:
         payload = {
@@ -183,8 +198,45 @@ def extract_structured[T](
         }
         response = _post_chat(payload, timeout)
         content = _extract_content(response)
+
+        if reconcile is None:
+            return ExtractResult(
+                schema_model.model_validate_json(_strip_fences(content)), None
+            )
+
+        parsed = json.loads(_strip_fences(content))
+        value, repairs, error = reconcile(parsed, schema_model)
+        if value is not None:
+            return ExtractResult(value, None, repairs)
+
+        # One corrective retry: re-ask with the validation error named so the
+        # model targets the actual escape instead of re-rolling the dice.
+        retry_payload = {
+            **payload,
+            "messages": [
+                *payload["messages"],
+                {"role": "assistant", "content": content},
+                {
+                    "role": "user",
+                    "content": (
+                        "Your previous reply did not validate. Error: "
+                        f"{error}. Re-emit the JSON with EXACTLY the "
+                        "schema's top-level field names and a flat shape "
+                        "(no nesting under extra sections)."
+                    ),
+                },
+            ],
+        }
+        retry_response = _post_chat(retry_payload, timeout)
+        retry_content = _extract_content(retry_response)
+        retry_parsed = json.loads(_strip_fences(retry_content))
+        retry_value, retry_repairs, retry_error = reconcile(retry_parsed, schema_model)
+        if retry_value is not None:
+            return ExtractResult(retry_value, None, repairs + retry_repairs)
         return ExtractResult(
-            schema_model.model_validate_json(_strip_fences(content)), None
+            None,
+            f"Fail-safe: {retry_error}",
+            repairs + retry_repairs,
         )
     except Exception as exc:
         return ExtractResult(

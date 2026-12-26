@@ -73,7 +73,7 @@ W2_BAD_SS_TAX_TEXT = W2_TEXT.replace("Box 4 SS tax: 5270.00", "Box 4 SS tax: 600
 def _fake_extract(value):
     """Build a monkeypatch replacement returning a fixed ExtractResult."""
 
-    def _run(prompt, schema_model, *, context="", model=None, timeout=None):
+    def _run(prompt, schema_model, *, context="", model=None, timeout=None, reconcile=None):
         return ai_extract.ExtractResult(value, None)
 
     return _run
@@ -386,7 +386,7 @@ def test_extract_fields_passes_configured_model_and_timeout(monkeypatch) -> None
     monkeypatch.setenv("LLM_TIMEOUT", "12.5")
     captured: dict = {}
 
-    def _capture(prompt, schema_model, *, context="", model=None, timeout=None):
+    def _capture(prompt, schema_model, *, context="", model=None, timeout=None, reconcile=None):
         captured["schema_model"] = schema_model
         captured["model"] = model
         captured["timeout"] = timeout
@@ -1417,7 +1417,7 @@ def test_duplicate_check_flags_previously_committed_file(
     _login(client)
     calls = {"count": 0}
 
-    def counting_extract(prompt, schema_model, *, context="", model=None, timeout=None):
+    def counting_extract(prompt, schema_model, *, context="", model=None, timeout=None, reconcile=None):
         calls["count"] += 1
         return ai_extract.ExtractResult(_good_w2(), None)
 
@@ -2295,6 +2295,144 @@ def test_mortgage_prompt_names_the_consumer_loan_bill_amounts() -> None:
     assert "decimal string" in prompt
 
 
+# ---------------------------------------------------------------------------
+# §12.7zxf — the shape reconciler: the deterministic normalization layer
+# ---------------------------------------------------------------------------
+
+
+def test_reconcile_shape_maps_the_servicer_name_alias() -> None:
+    """§12.7zxf: the NewReZ mortgage emits ``servicer_name`` (and
+    ``outstanding_principal``) instead of ``lender`` / ``remaining_balance``
+    — the reconciler maps both, so the whole extraction no longer dies on a
+    renamed key. Repairs ride the result for the preview's warnings."""
+    reconciled, repairs = process_doc_service._reconcile_shape(
+        {
+            "servicer_name": "NEWREZ LLC",
+            "outstanding_principal": "123169.96",
+            "total_payment": "1721.52",
+            "interest": "384.91",
+        },
+        MortgageFields,
+    )
+    assert reconciled["lender"] == "NEWREZ LLC"
+    assert reconciled["remaining_balance"] == "123169.96"
+    assert any("servicer_name" in r for r in repairs)
+    assert any("outstanding_principal" in r for r in repairs)
+
+
+def test_reconcile_shape_never_overwrites_a_correct_field() -> None:
+    """A target the model already set correctly stays untouched — the alias
+    only fires when the target is absent."""
+    reconciled, repairs = process_doc_service._reconcile_shape(
+        {"lender": "PIEDMONT MORTGAGE", "servicer_name": "SHOULD NOT WIN"},
+        MortgageFields,
+    )
+    assert reconciled["lender"] == "PIEDMONT MORTGAGE"
+    assert "servicer_name" not in reconciled
+    assert repairs == []
+
+
+def test_reconcile_shape_hoists_a_nested_employer() -> None:
+    """§12.7zxf: a W-2's ``employer: {name, ein}`` dict is pulled onto the
+    flat ``employer`` / ``ein`` fields — the fail-safe no longer dies on a
+    nested container where a scalar was declared."""
+    reconciled, repairs = process_doc_service._reconcile_shape(
+        {
+            "employer": {"name": "ACME ROBOTICS INC", "ein": "12-3456789"},
+            "tax_year": 2025,
+        },
+        W2Fields,
+    )
+    assert reconciled["employer"] == "ACME ROBOTICS INC"
+    assert reconciled["ein"] == "12-3456789"
+    assert any("employer" in r for r in repairs)
+
+
+def test_reconcile_shape_hoists_bank_transactions_and_stamps_account() -> None:
+    """§12.7zxf: the combined NFCU statement's nested
+    ``accounts[].transactions`` tree is flattened into ``rows``, each row's
+    ``account`` stamped from its section heading — the '0 rows' escape
+    closes deterministically."""
+    reconciled, repairs = process_doc_service._reconcile_shape(
+        {
+            "accounts": [
+                {
+                    "account_name": "EveryDay Checking - 7077096985",
+                    "transactions": [
+                        {"date": "2025-12-15", "description": "Payroll", "amount": "3519.08"}
+                    ],
+                }
+            ]
+        },
+        BankStatementFields,
+    )
+    rows = reconciled["rows"]
+    assert len(rows) == 1
+    assert rows[0]["account"] == "EveryDay Checking - 7077096985"
+    assert rows[0]["amount"] == "3519.08"
+    assert any("transaction" in r for r in repairs)
+
+
+def test_reconcile_shape_flattens_box_dicts() -> None:
+    """§12.7zxf: a W-2's ``boxes: {box_1_wages: …}`` dict is hoisted and
+    ``box_N_x`` canonicalized to ``boxN_x``."""
+    reconciled, repairs = process_doc_service._reconcile_shape(
+        {
+            "employer": "ACME ROBOTICS INC",
+            "tax_year": 2025,
+            "boxes": {"box_1_wages": "85000.00", "box_2_federal_withheld": "12000.00"},
+        },
+        W2Fields,
+    )
+    assert reconciled["box1_wages"] == "85000.00"
+    assert reconciled["box2_federal_withheld"] == "12000.00"
+    assert any("box_1_wages" in r for r in repairs)
+
+
+def test_reconcile_and_validate_returns_the_model_and_repairs() -> None:
+    """§12.7zxf: the hook returns ``(model, repairs, None)`` on a repaired
+    reply — the preview rides the repairs into its warnings."""
+    model, repairs, error = process_doc_service._reconcile_and_validate(
+        {"servicer_name": "NEWREZ LLC", "total_payment": "1721.52", "interest": "384.91"},
+        MortgageFields,
+    )
+    assert error is None
+    assert model is not None
+    assert model.lender == "NEWREZ LLC"
+    assert any("servicer_name" in r for r in repairs)
+
+
+def test_reconcile_and_validate_reports_the_pydantic_error() -> None:
+    """§12.7zxf: an unrepairable reply returns ``(None, repairs, error)`` —
+    the corrective retry feeds the error back as its second chance."""
+    model, _repairs, error = process_doc_service._reconcile_and_validate(
+        {"totally_wrong_key": "x"},
+        MortgageFields,
+    )
+    assert model is None
+    assert error is not None
+    assert "lender" in error
+
+
+def test_extract_fields_surfaces_shape_repairs_as_warnings(monkeypatch) -> None:
+    """§12.7zxf: the preview's warnings carry the reconciler's repairs, so
+    the user sees what was fixed rather than a silent correction."""
+    def _repairing(parsed, schema_model):
+        return process_doc_service._reconcile_and_validate(
+            {"servicer_name": "NEWREZ LLC", "total_payment": "1721.52", "interest": "384.91"},
+            schema_model,
+        )
+
+    def _run(prompt, schema_model, *, context="", model=None, timeout=None, reconcile=None):
+        value, repairs, _error = _repairing({}, schema_model)
+        return ai_extract.ExtractResult(value, None, repairs)
+
+    monkeypatch.setattr(ai_extract, "extract_structured", _run)
+    _coerced, warnings = process_doc_service._extract_fields("mortgage", "stmt text")
+    assert any("Shape repair" in w for w in warnings)
+    assert any("servicer_name" in w for w in warnings)
+
+
 def test_mortgage_schedule_suggestion_unknown_statement_404(
     client: TestClient,
 ) -> None:
@@ -2344,7 +2482,7 @@ def test_mortgage_schedule_suggestion_requires_auth(client: TestClient) -> None:
 def test_preview_llm_failure_maps_to_400(client: TestClient, monkeypatch) -> None:
     _login(client)
 
-    def _fail(prompt, schema_model, *, context="", model=None, timeout=None):
+    def _fail(prompt, schema_model, *, context="", model=None, timeout=None, reconcile=None):
         return ai_extract.ExtractResult(None, "Fail-safe: URLError - down")
 
     monkeypatch.setattr(ai_extract, "extract_structured", _fail)
@@ -2398,7 +2536,7 @@ def _commit_with_fields(
     calls = {"count": 0}
     original = ai_extract.extract_structured
 
-    def counting_extract(prompt, schema_model, *, context="", model=None, timeout=None):
+    def counting_extract(prompt, schema_model, *, context="", model=None, timeout=None, reconcile=None):
         calls["count"] += 1
         return original(prompt, schema_model, context=context, model=model, timeout=timeout)
 

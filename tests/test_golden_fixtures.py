@@ -69,7 +69,7 @@ requires_template_files = pytest.mark.skipif(
 def _fake_extract(value):
     """Build a monkeypatch replacement returning a fixed ExtractResult."""
 
-    def _run(prompt, schema_model, *, context="", model=None, timeout=None):
+    def _run(prompt, schema_model, *, context="", model=None, timeout=None, reconcile=None):
         return ai_extract.ExtractResult(value, None)
 
     return _run
