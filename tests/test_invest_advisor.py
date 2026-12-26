@@ -13,8 +13,7 @@ from decimal import Decimal
 
 from fastapi.testclient import TestClient
 
-from api import models  # noqa: F401  (register ORM models)
-from api.database import SessionLocal
+from api import models
 from tests.support import login as _login
 
 ADVICE_URL = "/api/investments/invest-advice"
@@ -247,7 +246,6 @@ def test_invest_creates_transfer_pair_and_deposit(client: TestClient) -> None:
 
     with _Session() as db:
         legs = db.query(models.Transaction).all()
-        by_id = {leg.id: leg for leg in legs}
         assert len(legs) == 2
         outflow = next(leg for leg in legs if leg.direction == "outflow")
         inflow = next(leg for leg in legs if leg.direction == "inflow")

@@ -6,7 +6,7 @@ import calendar
 import csv
 import io
 from collections import defaultdict
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, UTC
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -106,7 +106,7 @@ def create_category(db: Session, payload: CategoryCreate) -> FinancialCategory:
 
 def _normalize_dt(value: datetime) -> datetime:
     if value.tzinfo is not None:
-        return value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value.astimezone(UTC).replace(tzinfo=None)
     return value
 
 

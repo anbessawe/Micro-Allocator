@@ -21,7 +21,7 @@ import pytest
 os.environ.setdefault("DATABASE_URL", "sqlite+pysqlite:///:memory:")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/..")
 
-from scanners.watchlist import (  # noqa: E402
+from scanners.watchlist import (
     SCAN_STATE_KEY,
     SUGGESTION_KEY,
     compute_metrics,

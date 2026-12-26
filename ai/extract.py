@@ -14,7 +14,7 @@ import os
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from typing import Any, Dict, Generic, Optional, TypeVar
+from typing import Any, Dict, Optional
 
 from pydantic import BaseModel
 
@@ -33,11 +33,9 @@ NUM_CTX = 8192
 #: silently drop the tail).
 MAX_CONTEXT_CHARS = 24_000
 
-T = TypeVar("T")
-
 
 @dataclass
-class ExtractResult(Generic[T]):
+class ExtractResult[T]:
     """Outcome of one LLM structured-extraction attempt.
 
     Exactly one of ``value`` / ``error`` is populated: either the fully
@@ -145,7 +143,7 @@ def _post_chat(payload: Dict[str, Any], timeout: float) -> Any:
         return json.loads(response.read().decode("utf-8"))
 
 
-def extract_structured(
+def extract_structured[T](
     prompt: str,
     schema_model: type[BaseModel],
     *,

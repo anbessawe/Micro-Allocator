@@ -5,6 +5,7 @@ Runs under pytest and also directly via ``python tests/test_core.py``.
 """
 
 import ast
+import contextlib
 import os
 import sys
 from datetime import date
@@ -35,7 +36,7 @@ def test_ast_airgap():
             if not (file.endswith(".py") and not file.startswith("__")):
                 continue
             file_path = os.path.join(root, file)
-            with open(file_path, "r", encoding="utf-8") as handle:
+            with open(file_path, encoding="utf-8") as handle:
                 tree = ast.parse(handle.read())
 
             for node in ast.walk(tree):
@@ -251,10 +252,8 @@ def test_invariants_hold():
     for i in range(6):
         record_deposit(db, Decimal(f"{10 + i}.00"), Decimal("50.00"), "2026-12-01T00:00:00", f"dep_{i}")
         record_dividend(db, "AAPL", "core", Decimal("5.00"), "2026-12-01T00:00:00", f"div_{i}")
-        try:
+        with contextlib.suppress(ValueError):
             record_payout(db, Decimal("2.00"), "2026-12-01T00:00:00", f"pay_{i}")
-        except ValueError:
-            pass
 
     buckets = get_buckets(db, {})
     assert buckets["tax_escrow"] >= Decimal("0.00")
@@ -351,7 +350,7 @@ if __name__ == "__main__":
             try:
                 func()
                 print(f"PASS {name}")
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 failures += 1
                 print(f"FAIL {name}: {exc!r}")
     sys.exit(1 if failures else 0)

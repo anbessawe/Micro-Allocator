@@ -116,9 +116,7 @@ def _occurs_in_month(
     if offset % step != 0:
         return False
     duration = int(getattr(entry, "duration_months", 0) or 0)
-    if duration > 0 and offset >= duration:
-        return False
-    return True
+    return not (duration > 0 and offset >= duration)
 
 
 def _scheduled_net(db: Session, month: date) -> Decimal:

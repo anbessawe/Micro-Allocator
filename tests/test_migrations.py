@@ -11,12 +11,12 @@ from sqlalchemy import inspect, text
 os.environ.setdefault("DATABASE_URL", "sqlite+pysqlite:///:memory:")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from alembic.autogenerate import compare_metadata  # noqa: E402
-from alembic.runtime.migration import MigrationContext  # noqa: E402
+from alembic.autogenerate import compare_metadata
+from alembic.runtime.migration import MigrationContext
 
-from api import models  # noqa: E402,F401  (register ORM models)
-from api.database import Base, build_engine  # noqa: E402
-from api.migrations import run_migrations  # noqa: E402
+from api import models  # noqa: F401  (register ORM models)
+from api.database import Base, build_engine
+from api.migrations import run_migrations
 
 
 def test_baseline_migration_matches_orm_models(tmp_path):

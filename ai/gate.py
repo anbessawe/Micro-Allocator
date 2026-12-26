@@ -160,7 +160,7 @@ def ask_risk_gate(
     except Exception as exc:
         return GateVerdict(
             decision="VETO",
-            reason=f"Fail-safe: {type(exc).__name__} - {str(exc)}",
+            reason=f"Fail-safe: {type(exc).__name__} - {exc!s}",
         )
 
 
@@ -235,7 +235,7 @@ def ask_invest_gate(
     except Exception as exc:
         return GateVerdict(
             decision="VETO",
-            reason=f"Fail-safe: {type(exc).__name__} - {str(exc)}",
+            reason=f"Fail-safe: {type(exc).__name__} - {exc!s}",
         )
 
 
@@ -407,5 +407,5 @@ def ask_category_gate(
 
     except Exception as exc:
         return CategorySuggestionResult(
-            error=f"Fail-safe: {type(exc).__name__} - {str(exc)}"
+            error=f"Fail-safe: {type(exc).__name__} - {exc!s}"
         )

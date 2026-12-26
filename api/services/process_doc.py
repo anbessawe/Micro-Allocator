@@ -20,9 +20,9 @@ import os
 import re
 import subprocess
 import tempfile
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Any, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
@@ -140,7 +140,7 @@ class EditedFieldsError(DocumentPreviewError):
 # ---------------------------------------------------------------------------
 
 
-def sniff_pdf(page_texts: Union[List[str], str]) -> str:
+def sniff_pdf(page_texts: List[str] | str) -> str:
     """Guess the document kind from concatenated page text.
 
     Accepts either the per-page list (each page is one text blob) or an
@@ -2062,7 +2062,7 @@ def _store_account_balance(
             return
     account.balance = money(balance, field="balance")
     account.balance_as_of = as_of
-    account.updated_at = datetime.now(timezone.utc)
+    account.updated_at = datetime.now(UTC)
 
 
 def _commit_bank(
@@ -2262,15 +2262,11 @@ def commit_document(
     )
 
     warnings: List[str] = []
-    ocr_confidence: Optional[float] = None
     if source == "pdf-ocr":
         warnings.append(
             "OCR'd from a scanned PDF — verify the extracted text against "
             "the original."
         )
-        known = [value for value in ocr_confidences if value is not None]
-        if known:
-            ocr_confidence = min(known)
         low_flagged = 0
         for index, value in enumerate(ocr_confidences):
             if value is None or low_flagged >= _OCR_LOW_CONFIDENCE_WARNING_CAP:
@@ -2289,7 +2285,6 @@ def commit_document(
     existing = db.scalars(
         select(DocumentImport).where(DocumentImport.source_sha256 == fingerprint)
     ).first()
-    duplicate = existing is not None
     if existing is not None:
         warnings.append(
             f"This document matches previously imported file "
@@ -2649,7 +2644,7 @@ def process_bank(
     )
 
 
-def _group_row_index(group: List[Tuple[int, "BankRow"]], bridge_line: int) -> int:
+def _group_row_index(group: List[Tuple[int, BankRow]], bridge_line: int) -> int:
     """The statement-level row index of one bridged group row.
 
     The bridge CSV's line numbers are per-group (the header is line 1), so

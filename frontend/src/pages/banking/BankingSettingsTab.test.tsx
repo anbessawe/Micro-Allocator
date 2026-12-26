@@ -18,10 +18,6 @@ vi.mock("@/lib/api", () => ({
   logout: vi.fn(),
 }));
 
-// Radix Select calls ``scrollIntoView`` on the hovered item; jsdom does not
-// implement it. Stub it once on Element.prototype for the whole file.
-Element.prototype.scrollIntoView = function scrollIntoView() {};
-
 /**
  * §12.7zh: the settings tab renders the merchant-rules summary, whose
  * "Manage rules" is a router ``Link`` — every render needs a router.

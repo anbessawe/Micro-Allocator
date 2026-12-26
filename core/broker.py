@@ -14,7 +14,17 @@ import time
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Dict, Any, Optional, Tuple, List
-from datetime import date
+from datetime import date, UTC
+
+from core.db import VaultDB
+from core.ledger import (
+    can_buy,
+    record_buy,
+    record_deposit,
+    record_dividend,
+    record_payout,
+    record_sell,
+)
 
 try:
     from alpaca.trading.client import TradingClient
@@ -48,9 +58,6 @@ except ImportError:
         GetAccountActivitiesRequest = BrokerGetAccountActivitiesRequest
     except ImportError:
         pass
-
-from core.db import VaultDB
-from core.ledger import can_buy, record_buy, record_sell
 
 
 CENT = Decimal("0.01")
@@ -544,9 +551,9 @@ class AlpacaBroker:
 
     def _daily_bars_iex_window(self, ticker: str, limit: int) -> List[Any]:
         """Daily bars over an explicit date window on the IEX feed."""
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
 
-        end = datetime.now(timezone.utc)
+        end = datetime.now(UTC)
         # ~1.6 calendar days per trading day, plus margin for holidays.
         start = end - timedelta(days=int(limit * 1.6) + 14)
         request = StockBarsRequest(

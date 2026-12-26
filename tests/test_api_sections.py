@@ -14,7 +14,7 @@ from decimal import Decimal
 import pytest
 from fastapi.testclient import TestClient
 
-from api import models  # noqa: F401  (register ORM models)
+from api import models
 from api.database import SessionLocal
 from api.services.sections import _monthly_rate_from_annual
 from tests.support import PASSWORD, login as _login

@@ -536,19 +536,6 @@ export interface DocumentImportItemProps {
 }
 
 /**
- * §12.7f follow-up: whether a queued document's commit carried a mortgage
- * schedule suggestion (the confirmation panel offers its one-step seed).
- */
-export function documentHasScheduleOffer(item: DocumentQueueItem): boolean {
-  return (
-    item.pipeline === "document" &&
-    item.kind === "mortgage" &&
-    item.commitResult !== null &&
-    item.commitResult.schedule_suggestion != null
-  );
-}
-
-/**
  * §12.2 hub: the review UI of one queued document — the review half of the
  * deleted `DocumentUploadCard`, fully controlled by the parent queue. Kind
  * override, duplicate/warning review, the editable field form (with the

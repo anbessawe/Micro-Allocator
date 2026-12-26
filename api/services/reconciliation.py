@@ -22,7 +22,7 @@ exact Decimal equality — no floats anywhere.
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, UTC
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
@@ -64,7 +64,7 @@ def _month_labels(count: int) -> List[str]:
     schedule that starts next month has not paid yet, so counting its
     future months as mismatches would flag every fresh schedule.
     """
-    now = datetime.now(timezone.utc).date()
+    now = datetime.now(UTC).date()
     year, month = now.year, now.month
     # Walk back ``count - 1`` months, then append the current month.
     for _ in range(count - 1):

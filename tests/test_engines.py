@@ -19,14 +19,14 @@ import pytest
 os.environ.setdefault("DATABASE_URL", "sqlite+pysqlite:///:memory:")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/..")
 
-from core.db import VaultDB  # noqa: E402
-from core.ledger import record_deposit  # noqa: E402
-from engines.allocation import (  # noqa: E402
+from core.db import VaultDB
+from core.ledger import record_deposit
+from engines.allocation import (
     _rotated_core_weights,
     run_income_engine,
     run_shield_and_core,
 )
-from engines.sec_radar import run_radar  # noqa: E402
+from engines.sec_radar import run_radar
 
 
 class FakeBar:

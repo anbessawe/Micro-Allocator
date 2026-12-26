@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hmac
 import secrets
 import threading
 import time
@@ -158,7 +157,7 @@ def _effective_password_hash(settings, db: Session) -> str:
         row = db.get(KVState, PASSWORD_KEY)
         if row is not None and row.value.strip():
             return row.value.strip()
-    except Exception:  # noqa: BLE001 — fail-safe: env hash is the fallback
+    except Exception:
         pass
     return settings.app_password_hash.strip()
 

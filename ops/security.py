@@ -96,7 +96,7 @@ def generate_secure_password(length: int = 16) -> str:
     """Generate a secure random password."""
     import secrets
     import string
-    
+
     alphabet = string.ascii_letters + string.digits + "!@#$%^&*()_+-=[]{}|;:,.<>?"
     password = ''.join(secrets.choice(alphabet) for _ in range(length))
     return password

@@ -9,7 +9,7 @@ without mutating the real assumptions. Payloads are JSON objects validated by
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import func, select
@@ -113,7 +113,7 @@ def update_scenario(
         scenario.payload = json.dumps(
             payload.payload, sort_keys=True, separators=(",", ":")
         )
-    scenario.updated_at = datetime.now(timezone.utc)
+    scenario.updated_at = datetime.now(UTC)
     db.commit()
     db.refresh(scenario)
     return scenario

@@ -10,15 +10,7 @@ import type {
   ScenarioOverlays,
 } from "@/types";
 
-/** Sections whose forecast playgrounds can save named scenarios. */
 export type ScenarioSection = "investments" | "incomes" | "payments" | "overall";
-
-export const SCENARIO_SECTIONS: readonly ScenarioSection[] = [
-  "investments",
-  "incomes",
-  "payments",
-  "overall",
-];
 
 /** Payload format version stored inside ``NamedScenario.payload``. */
 export const SCENARIO_PAYLOAD_VERSION = 1 as const;

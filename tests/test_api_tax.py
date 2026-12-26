@@ -8,16 +8,16 @@ isolated; money still travels exclusively as decimal strings.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from fastapi.testclient import TestClient
 
-from api import models  # noqa: F401  (register ORM models)
+from api import models
 from api.database import SessionLocal
 from api.models import WashLock
 from api.services import ledger as ledger_service
-from tests.support import PASSWORD, login as _login
+from tests.support import login as _login
 
 CENT = Decimal("0.01")
 TAX_RATE = Decimal("0.27")

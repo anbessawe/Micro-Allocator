@@ -31,10 +31,10 @@ from api import models  # noqa: F401  (register ORM models)
 from api.models import Transaction, Transfer
 from tests.support import login as _login
 
-import ai.extract as ai_extract  # noqa: E402
-from api.database import SessionLocal  # noqa: E402
-from api.services import process_doc as process_doc_service  # noqa: E402
-from api.services.process_doc import (  # noqa: E402
+import ai.extract as ai_extract
+from api.database import SessionLocal
+from api.services import process_doc as process_doc_service
+from api.services.process_doc import (
     BankRow,
     BankStatementFields,
     MortgageFields,

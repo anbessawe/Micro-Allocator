@@ -3,12 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 
 import { PaymentsReportTab } from "@/pages/payments/PaymentsReportTab";
+import { firstDataRow } from "@/test/grid";
 import { api } from "@/lib/api";
 import type { PaymentReport } from "@/types";
-
-// Radix Select calls ``scrollIntoView`` on the hovered item; jsdom does not
-// implement it. Stub it once on Element.prototype for the whole file.
-Element.prototype.scrollIntoView = function scrollIntoView() {};
 
 vi.mock("@/lib/api", () => ({
   api: {
@@ -187,9 +184,7 @@ describe("PaymentsReportTab", () => {
     // Cell index 3 = Category: index 0 is the selection checkbox cell and
     // index 1 is Date. (The monthly-series table above uses role=gridcell,
     // so scope the query to the rows that carry the selection checkbox.)
-    const dataRow = screen
-      .getAllByRole("row")
-      .find((row) => within(row).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
+    const dataRow = firstDataRow();
     const categoryCell = within(dataRow)
       .getAllByRole("cell")[3] as HTMLElement;
     // §12.7zw-next: the double-click opens the in-place editor (the

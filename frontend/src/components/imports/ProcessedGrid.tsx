@@ -22,11 +22,6 @@ import type {
   ProcessedRow,
 } from "@/types";
 
-/** The Edit-Selected choice the grid hands the parent (row keys → values). */
-export interface ProcessedSelection {
-  rows: ProcessedRow[];
-}
-
 export interface ProcessedGridProps {
   /** The plan rows (the POST /api/imports|documents/process result). */
   rows: ProcessedRow[];

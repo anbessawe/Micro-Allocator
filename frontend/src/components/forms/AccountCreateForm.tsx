@@ -11,7 +11,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ACCOUNT_KIND_ORDER, accountKindLabel } from "@/lib/accounts";
-import type { Account, AccountKind } from "@/types";
+import type { AccountKind } from "@/types";
 
 /** One create-account draft's fields (the statement/CSV create-new flows). */
 export interface AccountDraft {
@@ -21,9 +21,6 @@ export interface AccountDraft {
   label: string;
   display_name: string;
 }
-
-/** The commit payload for a created account — the API's account surface. */
-export type AccountCreatePayload = Omit<Account, "id" | "transaction_count" | "created_at" | "updated_at" | "balance" | "balance_as_of">;
 
 /** An empty draft with a pre-filled identity (the label parser's split). */
 export function emptyAccountDraft(overrides: Partial<AccountDraft> = {}): AccountDraft {

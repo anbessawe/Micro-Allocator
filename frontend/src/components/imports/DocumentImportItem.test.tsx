@@ -2,10 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DocumentImportItem } from "@/components/imports/DocumentImportItem";
+import { firstDataRow } from "@/test/grid";
 
-// Radix Select calls ``scrollIntoView`` on the hovered item; jsdom does not
-// implement it. Stub it once on Element.prototype for the whole file.
-Element.prototype.scrollIntoView = function scrollIntoView() {};
 import type { DocumentQueueItem } from "@/lib/importQueue";
 import type {
   Account,
@@ -1181,9 +1179,7 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     // selection checkbox, 1 = Date, 2 = Description, 3 = Account,
     // 4 = Amount → wait, Amount is 4; Category is 5). Clicking it opens
     // the editor.
-    const dataRow = screen
-      .getAllByRole("row")
-      .find((row) => within(row).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
+    const dataRow = firstDataRow();
     const categoryCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
     // §12.7zw-next: the double-click opens the in-place editor (the
     // per-cell pencil retired).
@@ -1200,9 +1196,7 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       },
       { timeout: 4000 },
     );
-    const dataRow = screen
-      .getAllByRole("row")
-      .find((row) => within(row).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
+    const dataRow = firstDataRow();
     const categoryCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
     // §12.7zw-next: the double-click opens the in-place editor (the pencil
     // retired).
@@ -1229,9 +1223,7 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       { timeout: 4000 },
     );
     // The override renders as the cell's displayed value.
-    const dataRow = screen
-      .getAllByRole("row")
-      .find((row) => within(row).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
+    const dataRow = firstDataRow();
     const categoryCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
     expect(categoryCell.textContent).toContain("Food & Dining");
   });
@@ -1438,9 +1430,7 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     );
     // Cell index 6 = Source: 0 = the selection checkbox, 1 = Date,
     // 2 = Description, 3 = Account, 4 = Amount, 5 = Category.
-    const dataRow = screen
-      .getAllByRole("row")
-      .find((candidate) => within(candidate).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
+    const dataRow = firstDataRow();
     const sourceCell = within(dataRow).getAllByRole("cell")[6] as HTMLElement;
     // §12.7zw-next: the double-click opens the in-place editor (the pencil
     // retired).

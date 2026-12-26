@@ -14,7 +14,7 @@ import json
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, UTC
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
@@ -1681,9 +1681,6 @@ def commit_import(
         errors = plan.errors_by_line[line]
         if errors:
             raise ValueError(errors[0])
-    validated: List[Tuple[ImportCommitRow, Decimal, str]] = [
-        (item.row, item.amount, item.row_hash) for item in plan.insertable
-    ]
     skipped_lines = list(plan.skipped_lines)
     created: List[Transaction] = []
     note_text = (
@@ -1946,7 +1943,7 @@ def revert_import_batch(db: Session, batch_id: int) -> int:
         _delete_allocations(db, transaction.id)
         db.delete(transaction)
         count += 1
-    batch.reverted_at = datetime.now(timezone.utc)
+    batch.reverted_at = datetime.now(UTC)
     db.commit()
     return count
 
@@ -2038,7 +2035,7 @@ def update_rule(
         rule.category = _validate_rule_category(db, payload.category)
     if payload.priority is not None:
         rule.priority = payload.priority
-    rule.updated_at = datetime.now(timezone.utc)
+    rule.updated_at = datetime.now(UTC)
     db.commit()
     db.refresh(rule)
     return rule

@@ -4,10 +4,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ProcessedGrid } from "@/components/imports/ProcessedGrid";
 import type { Account, IncomeSource, ProcessedRow } from "@/types";
 
-// Radix Select calls ``scrollIntoView`` on the hovered item; jsdom does not
-// implement it. Stub it once on Element.prototype for the whole file.
-Element.prototype.scrollIntoView = function scrollIntoView() {};
-
 const ACCOUNTS: Account[] = [
   {
     id: 1,

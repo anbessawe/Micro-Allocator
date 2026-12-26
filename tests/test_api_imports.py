@@ -13,9 +13,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event
 
-from api import models  # noqa: F401  (register ORM models)
+from api import models
 from api.database import engine
-from tests.support import PASSWORD, login as _login
+from tests.support import login as _login
 
 SAMPLE_CSV = (
     "Date,Description,Amount,Balance\n"
@@ -892,7 +892,7 @@ def test_batch_unbound_count_reflects_the_bind_state(client: TestClient) -> None
 # ---------------------------------------------------------------------------
 
 
-from api.services.process_csv import (  # noqa: E402
+from api.services.process_csv import (
     category_alias_key,
     normalize_category_label,
     squash_label,
@@ -2568,7 +2568,7 @@ def test_commit_respects_the_row_level_leg_override(client: TestClient) -> None:
 
     _login(client)
     checking = _create_account(client, "checking", "Leg Checking")
-    savings = _create_account(client, "savings", "Leg Savings")
+    _create_account(client, "savings", "Leg Savings")
     preview = _preview(
         client,
         "Date,Description,Amount,Category\n"
@@ -2866,7 +2866,6 @@ def test_process_returns_the_planned_shape(client: TestClient) -> None:
 def test_process_flags_duplicates_and_errors(client: TestClient) -> None:
     """A row already recorded is flagged duplicate; an unknown category
     rides the row's own error (the commit would 400 on it)."""
-    from api.database import SessionLocal
 
     _login(client)
     # Record the payroll row once so the process run sees it as a

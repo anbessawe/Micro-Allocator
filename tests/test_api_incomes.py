@@ -9,14 +9,14 @@ shared in-memory SQLite database.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date
 from decimal import Decimal
 
 from fastapi.testclient import TestClient
 
-from api import models  # noqa: F401  (register ORM models)
+from api import models
 from api.database import SessionLocal
-from tests.support import PASSWORD, login as _login
+from tests.support import login as _login
 
 SOURCES_URL = "/api/incomes/sources"
 ALLOCATIONS_URL = "/api/incomes/allocations"

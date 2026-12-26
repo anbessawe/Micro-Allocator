@@ -10,7 +10,7 @@ money math is ``Decimal`` with ROUND_HALF_UP to cents; floats never enter.
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, UTC
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -353,7 +353,7 @@ def update_account(
             raise AccountConflictError(
                 f"An account for '{institution}' number '{number or '—'}' already exists"
             )
-    account.updated_at = datetime.now(timezone.utc)
+    account.updated_at = datetime.now(UTC)
     db.commit()
     db.refresh(account)
     return account

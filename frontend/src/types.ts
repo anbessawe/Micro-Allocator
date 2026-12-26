@@ -167,12 +167,6 @@ export interface TransactionUpdate {
   source_id: number | null;
 }
 
-export interface ChildSupportImpact {
-  total_child_support_paid: string;
-  child_support_percentage_of_income: string;
-  number_of_child_support_payments: number;
-}
-
 export interface RecurringEntry {
   id: number;
   kind: "income" | "payment";
@@ -519,12 +513,6 @@ export interface ForecastScenarios {
 
 /* --------------------------- Scenario overlays ---------------------------- */
 
-export interface ScenarioOverlayRequest {
-  section: "investments" | "incomes" | "payments" | "overall";
-  ids: number[];
-  months?: number;
-}
-
 export interface ScenarioOverlaySeries {
   id: number;
   name: string;
@@ -546,16 +534,6 @@ export interface ScenarioOverlays {
 /* ---------------------- Calibration (forecast-vs-actual) ------------------ */
 
 export type CalibrationSection = "incomes" | "payments" | "overall";
-
-/** One saved projection captured for a calendar month. */
-export interface CalibrationSnapshot {
-  id: number;
-  section: CalibrationSection;
-  month: string;
-  projected_value: string;
-  provenance: string;
-  updated_at: string;
-}
 
 /** Projected-vs-realized comparison for one snapshot month. */
 export interface CalibrationEntry {
@@ -680,12 +658,6 @@ export interface TaxWashCalendar {
   total_locks: number;
   weeks: TaxWashCalendarWeek[];
   next_unlock: TaxWashLockCalendarEntry | null;
-}
-
-export interface OverallScenarioRequest {
-  months?: number;
-  income_amounts?: Record<string, string>;
-  payment_amounts?: Record<string, string>;
 }
 
 export interface OverallScenario {
@@ -963,15 +935,6 @@ export interface IncomeForecastPoint {
   cumulative_income: string;
 }
 
-export interface IncomeForecastPreviewRequest {
-  months?: number;
-  history_months?: number;
-  monthly_growth_percent?: string;
-  recurring_monthly_income?: string;
-  recurring_entries?: RecurringScenarioEntry[];
-  monthly_amounts?: Record<string, string>;
-}
-
 export interface IncomeForecast {
   assumptions: IncomesSettings;
   history_monthly_average: string;
@@ -1232,14 +1195,6 @@ export interface AiCategorySuggestion {
   examples: string[];
   /** One short sentence the AI gives for the pairing. */
   reason: string;
-}
-
-/** The result of POST /api/imports/rules/suggest (§12.7y-next). */
-export interface AiCategorySuggestionResponse {
-  /** The validated proposals (empty on a fail-safe error). */
-  suggestions: AiCategorySuggestion[];
-  /** The fail-safe error string when the LLM call failed (empty otherwise). */
-  error: string;
 }
 
 /** The result of POST /api/imports/rules/suggestions/accept (§12.7y-next). */

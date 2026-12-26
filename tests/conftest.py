@@ -26,9 +26,9 @@ from tests.support import apply_test_environment
 
 apply_test_environment()
 
-from api import models  # noqa: E402,F401  (register ORM models)
-from api.database import Base, engine, init_db  # noqa: E402
-from api.main import app  # noqa: E402
+from api import models  # noqa: F401  (register ORM models)
+from api.database import Base, engine, init_db
+from api.main import app
 
 
 @pytest.fixture()

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, UTC
 from typing import Optional
 
 from sqlalchemy import (
@@ -22,7 +22,7 @@ from api.database import Base, DecimalText, MoneyColumn, SharesColumn
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class KVState(Base):

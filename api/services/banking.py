@@ -19,7 +19,7 @@ Money is Decimal TEXT everywhere.
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
 import re
 from typing import Any, Dict, List, Optional, Tuple
@@ -94,7 +94,6 @@ def banking_balance_forecast(
         )
         nets[transaction.account_id][_month_label(transaction.date)] += amount
 
-    now_label = _month_label(datetime.now(timezone.utc))
     curves: List[Dict[str, Any]] = []
     for account in accounts:
         monthly = nets.get(account.id)

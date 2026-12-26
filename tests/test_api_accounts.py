@@ -7,17 +7,15 @@ binding (S1b). Runs against the shared in-memory SQLite database.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, UTC
 from decimal import Decimal
-from typing import Optional
 
 from fastapi.testclient import TestClient
 
-from api import models  # noqa: F401  (register ORM models)
+from api import models
 from api.database import SessionLocal
 from api.services.process_doc import BankRow, BankStatementFields
-from api.services.process_csv import STATEMENT_IMPORT_SOURCE
-from tests.support import PASSWORD, login as _login
+from tests.support import login as _login
 
 SAMPLE_CSV = (
     "Date,Description,Amount,Balance\n"
@@ -143,7 +141,7 @@ def test_account_update_validation(client: TestClient) -> None:
     empty = client.put(f"/api/accounts/{account['id']}", json={})
     assert empty.status_code == 400
     missing = client.put(
-        f"/api/accounts/99999", json={"label": "Ghost"}
+        "/api/accounts/99999", json={"label": "Ghost"}
     )
     assert missing.status_code == 404
     rekey = client.put(
@@ -358,7 +356,6 @@ def test_account_activity_reports_unbound(client: TestClient) -> None:
 
 def _fake_extract(value):
     def _run(prompt, schema_model, *, context="", model=None, timeout=None):
-        from api.services import process_doc as process_doc_service
         from ai import extract as ai_extract
 
         return ai_extract.ExtractResult(value, None)
@@ -998,7 +995,7 @@ def test_transfers_ledger_lists_paired_moves(client: TestClient) -> None:
     from api.models import Transfer
 
     checking = _login_and_seed(client)
-    savings = _create_account(
+    _create_account(
         client,
         institution="Bank of America",
         kind="savings",
@@ -1099,7 +1096,7 @@ def test_transfer_ledger_uses_display_name_first(client: TestClient) -> None:
             "display_name": "Capital One",
         },
     ).json()
-    nfcu = client.post(
+    client.post(
         "/api/accounts",
         json={
             "institution": "Navy Federal",
@@ -1107,7 +1104,7 @@ def test_transfer_ledger_uses_display_name_first(client: TestClient) -> None:
             "account_number": "3097190072",
             "label": "NFCU Savings",
         },
-    ).json()
+    )
     commit = client.post(
         "/api/imports/commit",
         json={
@@ -1318,7 +1315,7 @@ def test_pair_legs_picks_negative_leg_as_outflow(client: TestClient) -> None:
         account_number="3097190072",
         label="NFCU Savings",
     )
-    day = datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc)
+    day = datetime(2026, 1, 2, 12, 0, tzinfo=UTC)
 
     def _leg(description: str, amount: str, account_id: int) -> Transaction:
         return Transaction(
@@ -1623,7 +1620,6 @@ def test_loan_reconciliation_matches_bound_outflows(client: TestClient) -> None:
     assert row["description"] == "Mortgage payment"
     assert row["account_label"] == "BOA Checking"
     assert row["expected_monthly"] == "1850.00"
-    this_month = date.today().strftime("%Y-%m")
     assert row["matched"] == 1
     assert row["mismatched"] == 0
     assert row["status"] == "ok"
@@ -1823,11 +1819,11 @@ def _seed_mortgage_statements() -> None:
     newest-per-loan rule is deterministic (the default ``created_at``
     resolves to the same clock second for every row in one commit).
     """
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     from api.database import SessionLocal
 
-    older = datetime.now(timezone.utc) - timedelta(minutes=5)
+    older = datetime.now(UTC) - timedelta(minutes=5)
     db = SessionLocal()
     try:
         # A superseded NFCU statement (older) — the newest wins per loan.
@@ -1943,8 +1939,8 @@ def _seed_mortgage_history_with_paydowns() -> None:
     """
     from api.database import SessionLocal
 
-    older = datetime(2025, 11, 1, 12, 0, tzinfo=timezone.utc)
-    newer = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    older = datetime(2025, 11, 1, 12, 0, tzinfo=UTC)
+    newer = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
     db = SessionLocal()
     try:
         db.add(
@@ -2029,7 +2025,7 @@ def test_debt_summary_paid_to_date_falls_back_to_payment_decomposition(
                 remaining_balance=None,
                 interest_rate_percent=Decimal("6.5"),
                 source_sha256="e" * 64,
-                created_at=datetime(2025, 11, 1, 12, 0, tzinfo=timezone.utc),
+                created_at=datetime(2025, 11, 1, 12, 0, tzinfo=UTC),
             )
         )
         db.add(
@@ -2040,7 +2036,7 @@ def test_debt_summary_paid_to_date_falls_back_to_payment_decomposition(
                 remaining_balance=Decimal("210000.00"),
                 interest_rate_percent=Decimal("6.125"),
                 source_sha256="f" * 64,
-                created_at=datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc),
+                created_at=datetime(2026, 12, 1, 12, 0, tzinfo=UTC),
             )
         )
         db.commit()
@@ -2149,7 +2145,7 @@ def _seed_transfer_pair(
         account_number="3097190072",
         label="NFCU Savings",
     )
-    day = datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc)
+    day = datetime(2026, 1, 2, 12, 0, tzinfo=UTC)
     outflow = Transaction(
         date=day,
         description="Transfer To Checking",
@@ -2188,7 +2184,7 @@ def test_transfer_update_requires_auth(client: TestClient) -> None:
 def test_transfer_update_edits_sides_note_and_amount(client: TestClient) -> None:
     """PUT /accounts/transfers/{id} mutates the row in place."""
     _login(client)
-    _from, _to, outflow, rest = _seed_transfer_pair(client)
+    _from, _to, _outflow, rest = _seed_transfer_pair(client)
     transfer_id = rest["transfer_id"]
 
     response = client.put(
@@ -2216,7 +2212,7 @@ def test_transfer_update_edits_sides_note_and_amount(client: TestClient) -> None
 def test_transfer_update_relinks_legs_and_clears_the_flag(client: TestClient) -> None:
     """Re-linking the legs re-stamps pair id + direction and un-flags."""
     _login(client)
-    from_account, to_account, outflow, rest = _seed_transfer_pair(client)
+    _from, _to, outflow, rest = _seed_transfer_pair(client)
     transfer_id = rest["transfer_id"]
 
     # Detach both legs, then re-link them in reverse roles.
@@ -2333,7 +2329,7 @@ def test_transfer_update_detaches_stale_surplus_legs(client: TestClient) -> None
 
     from_account, to_account, outflow, rest = _seed_transfer_pair(client)
     transfer_id = rest["transfer_id"]
-    day = datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc)
+    day = datetime(2026, 1, 2, 12, 0, tzinfo=UTC)
 
     # Stamp two surplus legs (a duplicate outflow + inflow pair) onto
     # the same transfer — the pre-repair state of prod transfer 3.
@@ -2822,14 +2818,14 @@ def test_cross_batch_revert_deletes_the_orphan_transfer(client: TestClient) -> N
 
     account = _login_and_seed(client)
     checking = Transaction(
-        date=datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc),
+        date=datetime(2026, 1, 2, 12, 0, tzinfo=UTC),
         description="Transfer From Shares",
         amount="2721.52",
         category="Transfers",
         account_id=account["id"],
     )
     savings = Transaction(
-        date=datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc),
+        date=datetime(2026, 1, 2, 12, 0, tzinfo=UTC),
         description="Transfer To Checking",
         amount="-2721.52",
         category="Transfers",
@@ -2842,7 +2838,6 @@ def test_cross_batch_revert_deletes_the_orphan_transfer(client: TestClient) -> N
         pair_ids = pair_legs(db, [checking, savings])
         db.commit()
     assert len(pair_ids) == 1
-    transfer_id = pair_ids[0]
 
     # The legs get distinct import batches (the combined-statement shape).
     with SessionLocal() as db:
@@ -2898,7 +2893,7 @@ def test_revert_sweeps_pre_existing_ghost_transfers(client: TestClient) -> None:
             from_account_id=None,
             to_account_id=None,
             amount="100.00",
-            transfer_date=datetime(2026, 3, 1, tzinfo=timezone.utc),
+            transfer_date=datetime(2026, 3, 1, tzinfo=UTC),
             note="Transfer To Checking",
         )
         db.add(ghost)
@@ -2942,14 +2937,14 @@ def test_orphan_transfers_endpoint_deletes_only_the_legless_rows(
 
     account = _login_and_seed(client)
     checking = Transaction(
-        date=datetime(2026, 1, 5, 12, 0, tzinfo=timezone.utc),
+        date=datetime(2026, 1, 5, 12, 0, tzinfo=UTC),
         description="Transfer From Shares",
         amount="1533.15",
         category="Transfers",
         account_id=account["id"],
     )
     savings = Transaction(
-        date=datetime(2026, 1, 5, 12, 0, tzinfo=timezone.utc),
+        date=datetime(2026, 1, 5, 12, 0, tzinfo=UTC),
         description="Transfer To Checking",
         amount="-1533.15",
         category="Transfers",
@@ -2964,7 +2959,7 @@ def test_orphan_transfers_endpoint_deletes_only_the_legless_rows(
             from_account_id=None,
             to_account_id=None,
             amount="42.00",
-            transfer_date=datetime(2026, 4, 2, tzinfo=timezone.utc),
+            transfer_date=datetime(2026, 4, 2, tzinfo=UTC),
             note="Transfer To Checking",
         )
         db.add(ghost)
@@ -3000,16 +2995,16 @@ def test_ghost_transfers_do_not_stick_the_reconciliation_on_review(
     ledger is clean for the UI."""
     from api.models import Transfer
 
-    account = _login_and_seed(client)
+    _login_and_seed(client)
     # The residue shape: ghosts with no legs and no account sides.
     with SessionLocal() as db:
-        for index in range(3):
+        for _ in range(3):
             db.add(
                 Transfer(
                     from_account_id=None,
                     to_account_id=None,
                     amount="1533.15",
-                    transfer_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    transfer_date=datetime(2026, 1, 1, tzinfo=UTC),
                     note="Transfer To Checking",
                 )
             )
@@ -3076,12 +3071,12 @@ def test_transfers_monthly_fills_every_month_between_first_and_last(
     _login(client)
     _seed_transfer(
         client,
-        transfer_date=datetime(2026, 1, 15, tzinfo=timezone.utc),
+        transfer_date=datetime(2026, 1, 15, tzinfo=UTC),
         amount="250.00",
     )
     _seed_transfer(
         client,
-        transfer_date=datetime(2026, 3, 15, tzinfo=timezone.utc),
+        transfer_date=datetime(2026, 3, 15, tzinfo=UTC),
         amount="300.00",
     )
 
@@ -3103,12 +3098,12 @@ def test_transfers_monthly_sums_multiple_transfers_in_one_month(
     _login(client)
     _seed_transfer(
         client,
-        transfer_date=datetime(2026, 2, 5, tzinfo=timezone.utc),
+        transfer_date=datetime(2026, 2, 5, tzinfo=UTC),
         amount="100.00",
     )
     _seed_transfer(
         client,
-        transfer_date=datetime(2026, 2, 20, tzinfo=timezone.utc),
+        transfer_date=datetime(2026, 2, 20, tzinfo=UTC),
         amount="50.25",
     )
 

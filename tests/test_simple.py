@@ -11,14 +11,18 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/..")
 
 def test_module_imports():
     """All top-level modules import cleanly."""
-    from core.db import VaultDB
-    from core.ledger import get_buckets, record_deposit
-    from core.broker import AlpacaBroker, SimulationBroker, get_broker
-    from engines.allocation import run_shield_and_core
-    from engines.sec_radar import run_radar
-    from ops.scorecard import build_scorecard
-    from ops.notify import send_email
-    from ops.config import load_config
+    from core.db import VaultDB  # noqa: F401 — the import IS the assertion
+    from core.ledger import get_buckets, record_deposit  # noqa: F401
+    from core.broker import (  # noqa: F401
+        AlpacaBroker,
+        SimulationBroker,
+        get_broker,
+    )
+    from engines.allocation import run_shield_and_core  # noqa: F401
+    from engines.sec_radar import run_radar  # noqa: F401
+    from ops.scorecard import build_scorecard  # noqa: F401
+    from ops.notify import send_email  # noqa: F401
+    from ops.config import load_config  # noqa: F401
 
 
 def test_deposit_roundtrip():

@@ -361,7 +361,7 @@ class CategoryCreate(BaseModel):
         return value.strip()
 
     @model_validator(mode="after")
-    def _reject_income_and_transfer(self) -> "CategoryCreate":
+    def _reject_income_and_transfer(self) -> CategoryCreate:
         if self.is_income and self.is_transfer:
             raise ValueError("A category cannot be both income and transfer")
         return self
@@ -1128,7 +1128,7 @@ class AiCategorySuggestionRequest(BaseModel):
         return value.strip()
 
     @model_validator(mode="after")
-    def _require_one_source(self) -> "AiCategorySuggestionRequest":
+    def _require_one_source(self) -> AiCategorySuggestionRequest:
         """Exactly one of ``csv_text`` / ``rows`` must carry the rows."""
         if bool(self.csv_text.strip()) == bool(self.rows):
             raise ValueError(

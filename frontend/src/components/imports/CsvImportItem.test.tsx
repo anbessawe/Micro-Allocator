@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CsvImportItem } from "@/components/imports/CsvImportItem";
+import { firstDataRow } from "@/test/grid";
 import { api } from "@/lib/api";
 import type { CsvQueueItem } from "@/lib/importQueue";
 import type {
@@ -26,10 +27,6 @@ vi.mock("@/lib/api", () => ({
   login: vi.fn(),
   logout: vi.fn(),
 }));
-
-// Radix Select calls ``scrollIntoView`` on the hovered item; jsdom does not
-// implement it. (Same stub as the sibling import-item tests.)
-Element.prototype.scrollIntoView = function scrollIntoView() {};
 
 const CATEGORIES: Category[] = [
   {
@@ -421,9 +418,7 @@ describe("CsvImportItem — preview body", () => {
     const handlers = renderItemWithPreview([row()]);
     // Cell index 5 = Category: 0 = the selection checkbox, 1 = Line,
     // 2 = Date, 3 = Description, 4 = Amount.
-    const dataRow = screen
-      .getAllByRole("row")
-      .find((candidate) => within(candidate).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
+    const dataRow = firstDataRow();
     const categoryCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
     // §12.7zw-next: the double-click opens the in-place editor (the pencil
     // retired).
@@ -453,9 +448,7 @@ describe("CsvImportItem — preview body", () => {
     const handlers = renderItemWithPreview([row()]);
     // Cell index 6 = Source (0 = checkbox, 1 = Line, 2 = Date,
     // 3 = Description, 4 = Amount, 5 = Category).
-    const dataRow = screen
-      .getAllByRole("row")
-      .find((candidate) => within(candidate).queryAllByLabelText(/Select row/).length === 1) as HTMLElement;
+    const dataRow = firstDataRow();
     const sourceCell = within(dataRow).getAllByRole("cell")[6] as HTMLElement;
     // §12.7zw-next: the double-click opens the in-place editor (the pencil
     // retired).

@@ -33,23 +33,22 @@ os.environ["CONFIG_PATH"] = str(
     Path(__file__).resolve().parent.parent / "config.yaml"
 )
 
-import ai.extract as ai_extract  # noqa: E402
-from api import models  # noqa: E402,F401  (register ORM models)
-from api.database import Base, engine, init_db  # noqa: E402
-from api.main import app  # noqa: E402
-from api.services import process_doc as process_doc_service  # noqa: E402
-from api.services.process_doc import (  # noqa: E402
+import ai.extract as ai_extract
+from api import models
+from api.database import Base, engine, init_db
+from api.main import app
+from api.services import process_doc as process_doc_service
+from api.services.process_doc import (
     BankRow,
     BankStatementFields,
     MortgageFields,
     Tax1099Fields,
     W2Fields,
 )
-from api.database import SessionLocal  # noqa: E402
-from api.models import MortgageStatement  # noqa: E402
-from api.services.process_doc import mortgage_payoff_plan  # noqa: E402
-from api.services.process_doc import suggest_account_label  # noqa: E402
-from tests.test_api_imports import _patch_gate  # noqa: E402
+from api.database import SessionLocal
+from api.models import MortgageStatement
+from api.services.process_doc import suggest_account_label
+from tests.test_api_imports import _patch_gate
 
 W2_TEXT = (
     "Form W-2 Wage and Earned Statement\n"
@@ -3319,7 +3318,6 @@ def test_process_bank_flags_duplicates_and_errors(
 ) -> None:
     """A row already recorded is flagged duplicate; a bad-date row carries
     the bridge's error (the commit would skip it)."""
-    from api.database import SessionLocal
 
     _login(client)
     # Record the row once so the process run sees it as a duplicate.

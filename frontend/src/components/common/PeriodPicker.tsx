@@ -269,29 +269,4 @@ export function rangeQuery(range: PeriodRange): string {
   return `?start=${range.start}&end=${range.end}`;
 }
 
-/** A human label for the selection (the "N days" hint under the picker). */
-export function rangeLabel(range: PeriodRange): string {
-  if (range.kind === "preset") {
-    return range.days === 30
-      ? "Last 30 days"
-      : range.days === 90
-        ? "Last 90 days"
-        : range.days === 180
-          ? "Last 6 months"
-          : `Last ${range.days} days`;
-  }
-  if (range.start === range.end) return range.start;
-  return `${range.start} → ${range.end}`;
-}
-
-/** ``true`` when the range spans exactly the current calendar month-to-date. */
-export function isThisMonthRange(range: PeriodRange, today: IsoDate): boolean {
-  if (range.kind !== "range") return false;
-  return (
-    range.start ===
-      isoMonthStart(Number(today.slice(0, 4)), Number(today.slice(5, 7))) &&
-    range.end === today
-  );
-}
-
 export { daysBetween };

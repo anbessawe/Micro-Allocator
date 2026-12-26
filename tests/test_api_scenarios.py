@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from tests.support import PASSWORD, login as _login
+from tests.support import login as _login
 
 
 def _create_scenario(

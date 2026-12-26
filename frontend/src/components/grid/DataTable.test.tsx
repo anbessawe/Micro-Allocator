@@ -4,10 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 
-// Radix Select calls ``scrollIntoView`` on the hovered item; jsdom does not
-// implement it. Stub it once on Element.prototype for the whole file.
-Element.prototype.scrollIntoView = function scrollIntoView() {};
-
 interface Person {
   id: number;
   name: string;

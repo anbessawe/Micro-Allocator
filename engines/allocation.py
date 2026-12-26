@@ -18,7 +18,7 @@ Strategy toggles (all default to the conservative original behavior):
 """
 
 from decimal import Decimal, ROUND_HALF_UP
-from typing import List, Dict, Any, Callable, Optional
+from typing import List, Dict, Any, Callable
 from datetime import date
 
 from core.db import VaultDB

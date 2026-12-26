@@ -12,8 +12,7 @@ from __future__ import annotations
 
 import os
 from collections import Counter
-from datetime import date, datetime, timedelta
-from decimal import Decimal
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -33,9 +32,9 @@ os.environ["CONFIG_PATH"] = str(
     Path(__file__).resolve().parent.parent / "config.yaml"
 )
 
-from api import models  # noqa: E402,F401  (register ORM models)
-from api.database import Base, engine, init_db  # noqa: E402
-from api.main import app  # noqa: E402
+from api import models
+from api.database import Base, engine, init_db
+from api.main import app
 
 SUGGESTIONS_URL = "/api/tracker/recurring/suggestions"
 

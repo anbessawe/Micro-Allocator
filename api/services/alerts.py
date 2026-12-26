@@ -29,7 +29,6 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
-from api.models import DocumentImport
 from api.services import process_doc as process_doc_service
 from api.services import sections as sections_service
 from api.services import tracker as tracker_service

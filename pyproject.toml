@@ -32,9 +32,10 @@ dependencies = [
 dev = [
     "pytest",
     "hypothesis",
-    "black",
-    "flake8",
-    "isort",
+    # The lint gate (§12.7zw-cleanup): ruff subsumes the black/flake8/isort
+    # trio that were declared-but-never-run before it — one tool, one config
+    # (`[tool.ruff]` below), one CI step.
+    "ruff",
 ]
 
 [project.scripts]
@@ -46,3 +47,48 @@ py-modules = ["runner"]
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["core*", "ai*", "engines*", "ops*", "api*"]
+
+# The enforced lint ruleset (the 2026-12-25 cleanup slice): the rules the
+# codebase ALREADY satisfies, so `ruff check` is a meaningful gate —
+# pycodestyle errors (E, W), pydocstyle-ish simplicity (SIM), bugbear (B),
+# unused imports/variables (F), and the pyupgrade family the annotations
+# already follow (UP). The stylistic families the codebase deliberately
+# diverges from (isort I, line length E501's 88-char default, the
+# deprecated-import UP035 on `typing.List`-style PEP 585 re-exports) stay
+# OUT so the gate doesn't fight the conventions.
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "B", "BLE", "SIM", "UP", "RUF"]
+ignore = [
+    "E501",    # long lines: the doc-comment prose runs long by design
+    "RUF001",  # ambiguous-unicode: the em-dash/curly-quote house style
+    "RUF002",
+    "RUF003",
+    "UP035",   # `typing.List`/`typing.Dict` re-exports kept for readability
+    "UP006",   # ditto for the capitalized generics
+    "UP045",   # ditto for `Optional[...]` (the codebase's house style)
+    "B008",    # FastAPI's `Depends()` in defaults is the pattern
+    "BLE001",  # blind `except Exception` IS the fail-safe pattern (the
+               #   VETO-on-any-error contract; re-narrowing 28 sites would
+               #   trade the contract for lint cosmetics)
+    "B905",    # zip() without strict=: the paired iterations are equal-length
+               #   by construction (the bridge write-back's length guard sits
+               #   ABOVE the zip); `strict=True` would convert a handled
+               #   mismatch into a crash
+]
+
+[tool.ruff.lint.per-file-ignores]
+# The test files import AFTER the env-var setup block (the conftest pattern:
+# DATABASE_URL/ALPACA_PAPER must be set before `api.config` loads).
+"tests/*" = ["B011", "E402"]  # B011: assert-free tests are the point
+# SIM102 (collapsible-if): the nested guards read as separate logical checks
+# (a name-match gate, THEN a pattern gate); collapsing them would hide the
+# two-step decision the comments document. The same reasoning covers the
+# three remaining SIM102 sites (the 1099-DIV comparison, the balance-age
+# guard) and the brace scanner's depth check.
+"api/services/process_csv.py" = ["SIM102"]
+"api/services/process_doc.py" = ["SIM102"]
+"ai/extract.py" = ["SIM102"]

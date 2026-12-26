@@ -22,11 +22,10 @@ os.environ.setdefault("DATABASE_URL", "sqlite+pysqlite:///:memory:")
 os.environ.setdefault("ALPACA_PAPER", "true")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/..")
 
-from core.broker import SimulationBroker  # noqa: E402
-from core.db import SQLAlchemyVaultDB  # noqa: E402
-from core.ledger import record_buy, record_deposit  # noqa: E402
+from core.db import SQLAlchemyVaultDB
+from core.ledger import record_buy, record_deposit
 
-import runner  # noqa: E402
+import runner
 
 
 @pytest.fixture()
@@ -314,6 +313,52 @@ def _fake_alpaca_broker():
     return broker
 
 
+def test_alpaca_activity_records_csd_csw_div(vault):
+    """The CSD/CSW/DIV activity paths record through the ledger functions.
+
+    The cleanup slice's regression pin: ``_record_activity`` calls
+    ``record_deposit`` / ``record_payout`` / ``record_dividend``, but the
+    module imported only ``can_buy`` / ``record_buy`` / ``record_sell`` —
+    a latent NameError on every Alpaca activity sync (the simulation
+    broker's ``sync_activities`` returns 0, so no test exercised the path
+    until this pin). A CSD activity must land as a deposit split across
+    the engines; a DIV as a dividend; a CSW as a payout; a re-sync of the
+    same ref records nothing (the ledger's ref idempotency).
+    """
+    broker = _fake_alpaca_broker()
+    # The CSD path prices the deposit at the VOO quote.
+    broker.price = lambda _ticker: Decimal("50.00")
+
+    deposit = SimpleNamespace(
+        activity_type="CSD", id="csd-1", symbol="", net_amount="100.00",
+        date="2026-12-17T00:00:00",
+    )
+    dividend = SimpleNamespace(
+        activity_type="DIV", id="div-1", symbol="AAPL", net_amount="5.00",
+        date="2026-12-17T00:00:00",
+    )
+    payout = SimpleNamespace(
+        activity_type="CSW", id="csw-1", symbol="", net_amount="2.00",
+        date="2026-12-17T00:00:00",
+    )
+    assert broker._record_activity(vault, deposit) == 1
+    assert broker._record_activity(vault, dividend) == 1
+    assert broker._record_activity(vault, payout) == 1
+
+    # The deposit split: 65% core / 20% radar / 15% shield of $100.
+    assert vault.get_engine_cash("core") >= Decimal("65.00")
+    assert vault.get_engine_cash("radar") >= Decimal("20.00")
+    assert vault.get_engine_cash("shield") >= Decimal("15.00")
+
+    # The ref-id idempotency: a second sync of the same activities
+    # records nothing (and the no-ref guard returns 0).
+    assert broker._record_activity(vault, deposit) == 0
+    assert broker._record_activity(
+        vault, SimpleNamespace(activity_type="CSD", id="", symbol="",
+                               net_amount="1.00", date="2026-12-17T00:00:00")
+    ) == 0
+
+
 class _FakeOrder:
     def __init__(self, order_id, status, filled_qty=None, filled_avg_price=None):
         self.id = order_id
@@ -333,7 +378,6 @@ def test_pending_orders_are_reconciled_into_the_ledger(vault):
     """Orders left pending by a market-closed run are recorded when they fill."""
     from datetime import date
 
-    from core.broker import AlpacaBroker
 
     broker = _fake_alpaca_broker()
 

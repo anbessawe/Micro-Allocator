@@ -406,7 +406,7 @@ class _SQLAlchemyCursor:
             raise TypeError(f"params must be a sequence or mapping, got {type(params)!r}")
         return sql, args
 
-    def execute(self, sql: str, params: Any = ()) -> "_SQLAlchemyCursor":
+    def execute(self, sql: str, params: Any = ()) -> _SQLAlchemyCursor:
         import re
 
         statement, args = self._normalize(sql, params)

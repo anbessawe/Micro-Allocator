@@ -9,3 +9,11 @@ if (typeof globalThis.ResizeObserver === "undefined") {
     disconnect() {}
   } as unknown as typeof ResizeObserver;
 }
+
+// Radix Select calls ``scrollIntoView`` on the hovered item; jsdom does not
+// implement it. The cleanup slice (2026-12-25) moved this stub OUT of the
+// ten test files that each copy-pasted it into the shared setup — one
+// definition, every suite covered.
+if (typeof Element.prototype.scrollIntoView !== "function") {
+  Element.prototype.scrollIntoView = function scrollIntoView() {};
+}

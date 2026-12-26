@@ -8,6 +8,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ImportsInbox } from "@/components/imports/ImportsInbox";
+import { dataRowContaining, firstDataRow } from "@/test/grid";
 import { api } from "@/lib/api";
 import type { EntryLike } from "@/lib/importQueue";
 import type {
@@ -21,10 +22,6 @@ import type {
   ProcessedRow,
   IncomeSource,
 } from "@/types";
-
-// Radix Select calls ``scrollIntoView`` on the hovered item; jsdom does not
-// implement it. Stub it once on Element.prototype for the whole file.
-Element.prototype.scrollIntoView = function scrollIntoView() {};
 
 vi.mock("@/lib/api", () => ({
   api: {
@@ -538,14 +535,7 @@ describe("ImportsInbox — bank statement commit payload", () => {
       },
       { timeout: 4000 },
     );
-    const dataRows = screen
-      .getAllByRole("row")
-      .filter((row) =>
-        within(row).queryAllByLabelText(/Select row/).length === 1,
-      );
-    const publixRow = dataRows.find((row) =>
-      within(row).queryAllByRole("cell").some((cell) => cell.textContent?.includes("PUBLIX")),
-    ) as HTMLElement;
+    const publixRow = dataRowContaining("PUBLIX");
     const categoryCell = within(publixRow)
       .getAllByRole("cell")
       .find((cell) => cell.textContent?.includes("Groceries")) as HTMLElement;
@@ -614,14 +604,7 @@ describe("ImportsInbox — bank statement commit payload", () => {
     );
     // The rows grid's Source column is an in-cell dropdown — click the
     // payroll row's Source cell to open its editor.
-    const dataRows = screen
-      .getAllByRole("row")
-      .filter((row) =>
-        within(row).queryAllByLabelText(/Select row/).length === 1,
-      );
-    const payrollRow = dataRows.find((row) =>
-      within(row).queryAllByRole("cell").some((cell) => cell.textContent?.includes("ACME PAYROLL")),
-    ) as HTMLElement;
+    const payrollRow = dataRowContaining("ACME PAYROLL");
     const sourceCell = within(payrollRow).getAllByRole("cell")[6] as HTMLElement;
     // §12.7zw-next: the double-click opens the in-place editor (the pencil
     // retired).
@@ -679,11 +662,7 @@ describe("ImportsInbox — CSV source selection carries into the commit (§12.7z
     // The rows grid's Source column is an in-cell dropdown — click the row's
     // Source cell (index 6: 0 = checkbox, 1 = Line, 2 = Date,
     // 3 = Description, 4 = Amount, 5 = Category) to open its editor.
-    const dataRow = screen
-      .getAllByRole("row")
-      .find((row) =>
-        within(row).queryAllByLabelText(/Select row/).length === 1,
-      ) as HTMLElement;
+    const dataRow = firstDataRow();
     const sourceCell = within(dataRow).getAllByRole("cell")[6] as HTMLElement;
     // §12.7zw-next: the double-click opens the in-place editor (the pencil
     // retired).

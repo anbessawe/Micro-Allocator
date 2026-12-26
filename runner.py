@@ -62,8 +62,10 @@ def _has_alpaca_keys(cfg: dict) -> bool:
 def _parse_decimal(raw: str, name: str) -> Decimal:
     try:
         value = Decimal(raw)
-    except (InvalidOperation, TypeError):
-        raise argparse.ArgumentTypeError(f"{name} must be a decimal number")
+    except (InvalidOperation, TypeError) as err:
+        raise argparse.ArgumentTypeError(
+            f"{name} must be a decimal number"
+        ) from err
     if not value.is_finite():
         raise argparse.ArgumentTypeError(f"{name} must be finite")
     return value

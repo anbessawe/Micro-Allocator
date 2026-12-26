@@ -24,10 +24,6 @@ vi.mock("@/lib/api", () => ({
   logout: vi.fn(),
 }));
 
-// Radix Select calls ``scrollIntoView`` on the hovered item; jsdom does not
-// implement it. Stub it once on Element.prototype for the whole file.
-Element.prototype.scrollIntoView = function scrollIntoView() {};
-
 const CATEGORIES: Category[] = [
   {
     id: 1,

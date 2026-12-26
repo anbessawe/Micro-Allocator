@@ -35,33 +35,25 @@ from api.services.incomes import _allocations_by_transaction
 from api.schemas import (
     CALIBRATION_SECTIONS,
     CalibrationEntry,
-    CalibrationResponse,
-    CalibrationSnapshotResponse,
     CalibrationSummary,
-    CaptureSnapshotsResponse,
-    CategoryMonthlyRow,
     ConfidenceBandsRequest,
     DeflateRequest,
     ForecastScenarioPoint,
     ForecastScenarioSeries,
     GoalSolveRequest,
     IncomeForecastPoint,
-    IncomeReportResponse,
     IncomesSettings,
     InvestmentsSettings,
     InvestmentForecastPoint,
     MonthlyCashFlowPoint,
     OverallForecastPoint,
-    OverallReportResponse,
     OverallSettings,
     PaymentForecastPoint,
-    PaymentReportResponse,
     PaymentsSettings,
     ScenarioOverlayRequest,
     ScenarioOverlaySeries,
     SensitivityEntry,
     SensitivityRequest,
-    SourceMonthlyRow,
 )
 from api.schemas import deflate_values as _deflate_values
 from api.services import ledger as ledger_service
@@ -281,7 +273,6 @@ MAX_SUGGESTED_WATCHLIST = 12
 
 def get_watchlist_suggestion(db: Session) -> Dict[str, Any]:
     """Current scanner suggestion plus gate state, for the UI."""
-    from api.models import KVState
 
     suggestion_raw = _read_kv_json(db, SUGGESTION_KEY)
     scan_state = _read_kv_json(db, SCAN_STATE_KEY)
@@ -1662,15 +1653,11 @@ def overall_cash_flow_calendar(
         parse_decimal(settings.starting_cash, field="starting_cash")
     )
     labels = _next_month_labels(months)
-    # Whole-month index of the first forecast month; occurrence offsets are
-    # computed against it so a schedule's start day never re-triggers its
-    # own month (``_month_offset`` compares day-of-month, which would count
-    # a start on the 15th as offset 0 for every label month). Both indices
-    # use the ``year * 12 + month - 1`` convention so the offset is exact.
-    first_label = date(
-        int(labels[0].split("-")[0]), int(labels[0].split("-")[1]), 1
-    )
-    first_index = first_label.year * 12 + first_label.month - 1
+    # Occurrence offsets are computed against each entry's OWN start index
+    # so a schedule's start day never re-triggers its own month
+    # (``_month_offset`` compares day-of-month, which would count a start on
+    # the 15th as offset 0 for every label month). The indices use the
+    # ``year * 12 + month - 1`` convention so the offset is exact.
 
     rows: List[Tuple[date, str, str, str, Decimal, int, int]] = []
     for kind in ("income", "payment"):
@@ -1683,7 +1670,7 @@ def overall_cash_flow_calendar(
             duration = int(entry.duration_months or 0)
             start_index = start.year * 12 + start.month - 1
             cadence = str(getattr(entry, "cadence", None) or "monthly")
-            for label_index, label in enumerate(labels):
+            for label in labels:
                 label_year, label_month = map(int, label.split("-"))
                 months_from_start = (
                     label_year * 12 + label_month - 1
