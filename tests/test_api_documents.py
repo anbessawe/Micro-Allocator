@@ -2788,6 +2788,19 @@ def test_bank_prompt_documents_credit_card_sign_convention() -> None:
     assert "Purchases and Adjustments" in prompt
 
 
+def test_bank_prompt_pins_the_flat_shape_contract() -> None:
+    """§12.7zxe: the flat-shape contract rides the prompt — a combined
+    multi-account statement's two columns once tempted the model into a
+    nested ``institution``/``statement`` shape with zero rows; the
+    explicit top-level-field sentence keeps it on the schema's shape."""
+    prompt = process_doc_service.bank_prompt()
+    # The contract names BOTH top-level fields + forbids the nesting.
+    assert '"account"' in prompt
+    assert '"rows"' in prompt
+    assert "Do NOT nest" in prompt
+    assert "BankRow" in prompt
+
+
 # ---------------------------------------------------------------------------
 # §12.7zw — canonical items: the field descriptions ARE the extraction contract
 # ---------------------------------------------------------------------------

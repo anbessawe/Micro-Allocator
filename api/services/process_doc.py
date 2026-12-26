@@ -861,7 +861,11 @@ def bank_prompt() -> str:
     suppressions moved into the schema's field descriptions — a row is an
     instance only when it carries its own economic event, so a summary
     block, a heading or a duplicate echo is never emitted. The prompt keeps
-    the cross-cutting conventions only)."""
+    the cross-cutting conventions only). §12.7zxe: the flat-shape contract
+    rides here — a combined multi-account statement's two columns once
+    tempted the model into a nested ``institution``/``statement`` shape
+    with zero ``rows`` (the fail-safe validated an empty list); the
+    explicit top-level-field sentence keeps it on the schema's shape."""
     return (
         "Extract the bank statement from the document as JSON matching the "
         "schema. Send every money value as a decimal string without "
@@ -871,7 +875,12 @@ def bank_prompt() -> str:
         "schema's negative = debit convention even when the statement "
         "itself prints purchases unsigned/positive and payments negative "
         "(its \"Purchases and Adjustments\" / \"Payments and Other "
-        "Credits\" totals show the raw statement sign convention)."
+        "Credits\" totals show the raw statement sign convention). "
+        "Emit EXACTLY the schema's top-level fields: \"account\" (the "
+        "statement's account name or a combined label) and \"rows\" (a "
+        "flat list of BankRow objects — date/description/amount/"
+        "running_balance/account). Do NOT nest the transactions under "
+        "accounts or sections."
     )
 
 

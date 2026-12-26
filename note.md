@@ -573,6 +573,12 @@ cd frontend && npx tsc --noEmit && npx vitest run && npm run build
 - **Verified live:** the car-loan bill extracts `total_payment: "1857.79"`, `interest: "0.00"`, `remaining_balance: "21728.61"`, rate 4.79; the real mortgage statement (2026-12-18_MORTSTMT.pdf) unregressed (`2511.13` / `783.75`).
 - **Tests:** +2 backend (`test_mortgage_fields_accept_the_lender_name_alias` — the alias maps, the direct lender untouched; `test_mortgage_prompt_names_the_consumer_loan_bill_amounts` — the wording rides the prompt + the money encoding survives) → **619 backend**; ruff clean; frontend unchanged (685).
 
+### 12.7zxe — the bank-statement flat-shape contract: the nested-shape escape hatch closes (2026-12-26, pending push)
+
+- **Motivation (user, 2026-12-26):** the combined NFCU checking+savings statement (2026-01-11_STMSSCM.pdf, 3 pages, BOTH account columns on one page) previewed with **zero rows** — the grid rendered "No transaction rows were found" under a valid account label. Live reproduction: the model emitted a nested `institution`/`statement` shape (its own accounts[].transactions tree) instead of the schema's flat `account` + `rows` — deterministically (4/4 plain-prompt runs; `extra="ignore"` dropped the nested tree, so `rows` validated as an empty list and the fail-safe never fired — the preview "succeeded" with nothing).
+- **Backend (`bank_prompt`):** the flat-shape contract now rides the prompt — "Emit EXACTLY the schema's top-level fields: `account` … and `rows` (a flat list of BankRow objects …). Do NOT nest the transactions under accounts or sections." Verified live: the same PDF extracts 16 rows (every payroll/transfer/payment line across both account columns) with the per-row `account` labels.
+- **Tests:** +1 backend (`test_bank_prompt_pins_the_flat_shape_contract` — both top-level field names + the no-nesting sentence + BankRow) → **620 backend**; ruff clean; frontend unchanged (685); tsc + build green.
+
 ---
 
 ## 12.x — where the rest lives
