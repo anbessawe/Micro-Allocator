@@ -22,14 +22,13 @@ import subprocess
 import tempfile
 from datetime import date, datetime, timedelta, UTC
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union, get_args, get_origin
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
     field_validator,
-    model_validator,
 )
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -622,18 +621,6 @@ class MortgageFields(BaseModel):
         """Accept a cleared optional text field sent as JSON null."""
         return "" if value is None else value
 
-    @model_validator(mode="before")
-    @classmethod
-    def _lender_name_alias(cls, data: object) -> object:
-        """Map the LLM's intermittent ``lender_name`` spelling onto
-        ``lender`` — the consumer-loan-bill statements emit it, and a
-        dropped alias fails the whole extraction (the fail-safe never
-        emits partials). Only fires when ``lender`` is absent."""
-        if isinstance(data, dict) and "lender_name" in data and "lender" not in data:
-            data = dict(data)
-            data["lender"] = data["lender_name"]
-        return data
-
 
 class BankRow(BaseModel):
     """Canonical item: ONE transaction line of a bank statement (§12.7zw).
@@ -864,13 +851,11 @@ def _is_scalar_type(annotation: object) -> bool:
     Literal/Optional-of-scalar) rather than a nested model or list. The
     reconciler unwraps a container ONLY onto a scalar field — a nested
     ``employer: {name: …}`` onto ``employer: str``, never onto a list."""
-    import typing
-
-    origin = typing.get_origin(annotation)
+    origin = get_origin(annotation)
     if origin is list or origin is dict:
         return False
-    if origin is typing.Union or origin is typing.Literal:
-        return all(_is_scalar_type(arg) for arg in typing.get_args(annotation))
+    if origin is Union or origin is Literal:
+        return all(_is_scalar_type(arg) for arg in get_args(annotation))
     return annotation in (str, int, float, Decimal, bool) or annotation is type(None)
 
 

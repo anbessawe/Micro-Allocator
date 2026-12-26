@@ -2264,23 +2264,37 @@ def test_mortgage_schedule_suggestion_requires_total_payment(
 
 
 def test_mortgage_fields_accept_the_lender_name_alias() -> None:
-    """§12.7zxd: the LLM intermittently emits ``lender_name`` instead of
-    ``lender`` — the model validator maps it, never failing the whole
-    extraction on a renamed key (the fail-safe never emits partials)."""
-    fields = MortgageFields.model_validate_json(
-        '{"lender_name": "Navy Federal Credit Union", "loan_number": "430016189022-94",'
-        ' "statement_date": "2025-10-11", "due_day": 11,'
-        ' "total_payment": "1857.79", "interest": "0.00",'
-        ' "remaining_balance": "21728.61", "interest_rate_percent": "4.79"}'
+    """§12.7zxd → §12.7zxf: the LLM intermittently emits ``lender_name``
+    instead of ``lender`` — the reconciler's alias table maps it (the
+    per-kind model validator that used to own this is retired; the alias
+    family is keyed by target field and shared across kinds), never failing
+    the whole extraction on a renamed key (the fail-safe never emits
+    partials)."""
+    reconciled, repairs = process_doc_service._reconcile_shape(
+        {
+            "lender_name": "Navy Federal Credit Union",
+            "loan_number": "430016189022-94",
+            "statement_date": "2025-10-11",
+            "due_day": 11,
+            "total_payment": "1857.79",
+            "interest": "0.00",
+            "remaining_balance": "21728.61",
+            "interest_rate_percent": "4.79",
+        },
+        MortgageFields,
     )
+    fields = MortgageFields.model_validate(reconciled)
     assert fields.lender == "Navy Federal Credit Union"
     assert fields.total_payment == Decimal("1857.79")
     assert fields.interest == Decimal("0.00")
+    assert any("lender_name" in r for r in repairs)
     # A lender the model emitted correctly stays untouched.
-    direct = MortgageFields.model_validate_json(
-        '{"lender": "PIEDMONT MORTGAGE", "loan_number": "PM-1"}'
+    direct, direct_repairs = process_doc_service._reconcile_shape(
+        {"lender": "PIEDMONT MORTGAGE", "loan_number": "PM-1"},
+        MortgageFields,
     )
-    assert direct.lender == "PIEDMONT MORTGAGE"
+    assert direct["lender"] == "PIEDMONT MORTGAGE"
+    assert direct_repairs == []
 
 
 def test_mortgage_prompt_names_the_consumer_loan_bill_amounts() -> None:
