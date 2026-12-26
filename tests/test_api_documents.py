@@ -380,6 +380,93 @@ def test_prepare_document_text_rejects_pdf_over_page_cap(monkeypatch) -> None:
         )
 
 
+def test_strip_boilerplate_drops_the_voucher_and_paperless_chrome() -> None:
+    """§12.7zxg: the deposit-voucher / mail-instruction + paperless /
+    marketing blocks are chrome — the stripper drops them and keeps the
+    data lines (the account numbers, the statement period, the amounts)."""
+    page = (
+        'MARK "X" TO CHANGE \n'
+        "ADDRESS/ORDER \n"
+        "ITEMS ON REVERSE \n"
+        "(FOR MAIL USE ONLY. DO NOT SEND CASH THROUGH THE MAIL \n"
+        "DEPOSIT VOUCHER \n"
+        "ACCOUNT NUMBER ACCOUNT TYPE AMOUNT ENCLOSED \n"
+        'Say "Yes" to Paperless Statements \n'
+        "If you haven't already, go paperless! You can access up to 36 months.\n"
+        "Insured by NCUA. *Message and data rates may apply.\n"
+        "7077096985            $0.00        $8,829.56        $8,829.56\n"
+        "EveryDay Checking - 7077096985\n"
+    )
+    stripped = process_doc_service.strip_boilerplate([page])
+    kept = stripped[0]
+    # The chrome is gone.
+    assert "DEPOSIT VOUCHER" not in kept
+    assert "Paperless" not in kept
+    assert "Insured by NCUA" not in kept
+    # The data lines survive.
+    assert "7077096985" in kept
+    assert "EveryDay Checking - 7077096985" in kept
+
+
+def test_strip_boilerplate_drops_the_barcode_and_coupon_rows() -> None:
+    """§12.7zxg: the barcode / tracking strings and the payment-coupon
+    trailing row are chrome — dropped; a digit-bearing account line is kept."""
+    page = (
+        "#BWNLLSV\n"
+        "#000000Q1Y2XTQ9A2#000JMA90F\n"
+        "43001618902294           0.00 10/11/2026\n"
+        "Loan Number: 430016189022-94 Interest Rate 4.790 %\n"
+    )
+    stripped = process_doc_service.strip_boilerplate([page])
+    kept = stripped[0]
+    assert "#BWNLLSV" not in kept
+    assert "43001618902294           0.00 10/11/2026" not in kept
+    # The loan-number data line (carries a 4+ digit run + a keyword) stays.
+    assert "Loan Number: 430016189022-94" in kept
+
+
+def test_strip_boilerplate_keeps_a_page_that_strips_to_nothing() -> None:
+    """§12.7zxg fail-safe: a page whose every line is chrome keeps its
+    ORIGINAL text — the LLM never gets an empty context when the page had
+    content."""
+    page = "DEPOSIT VOUCHER\nSay \"Yes\" to Paperless Statements\n"
+    stripped = process_doc_service.strip_boilerplate([page])
+    assert stripped[0] == page
+
+
+def test_strip_boilerplate_collapses_blank_line_runs() -> None:
+    """§12.7zxg: consecutive blank lines collapse to one (the stripped
+    context stays compact)."""
+    page = "Account number: 1234\n\n\n\nEnding balance $5,000.00\n"
+    stripped = process_doc_service.strip_boilerplate([page])
+    assert "\n\n\n" not in stripped[0]
+    assert "Account number: 1234" in stripped[0]
+    assert "Ending balance $5,000.00" in stripped[0]
+
+
+def test_extract_fields_uses_the_stripped_text(monkeypatch) -> None:
+    """§12.7zxg: the extraction's context is the boilerplate-STRIPPED text
+    — the chrome never reaches the LLM (the preview keeps the raw)."""
+    captured: dict = {}
+
+    def _capture(prompt, schema_model, *, context="", model=None, timeout=None, reconcile=None):
+        captured["context"] = context
+        return ai_extract.ExtractResult(_good_w2(), None)
+
+    monkeypatch.setattr(ai_extract, "extract_structured", _capture)
+    noisy = (
+        "DEPOSIT VOUCHER\n"
+        "Say \"Yes\" to Paperless Statements\n"
+        "Employer: ACME ROBOTICS INC\n"
+        "Box 1 wages: 85000.00\n"
+    )
+    process_doc_service._extract_fields("w2", noisy)
+    assert "DEPOSIT VOUCHER" not in captured["context"]
+    assert "Paperless" not in captured["context"]
+    assert "ACME ROBOTICS INC" in captured["context"]
+    assert "85000.00" in captured["context"]
+
+
 def test_extract_fields_passes_configured_model_and_timeout(monkeypatch) -> None:
     """_extract_fields forwards settings.llm_model / settings.llm_timeout."""
     monkeypatch.setenv("LLM_MODEL", "custom-model")

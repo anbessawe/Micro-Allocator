@@ -401,6 +401,126 @@ def llm_host_is_local() -> bool:
     return any(marker in lowered for marker in LOCAL_HOST_MARKERS)
 
 
+# ---------------------------------------------------------------------------
+# Boilerplate stripper (§12.7zxg) — the data-only text the LLM sees
+# ---------------------------------------------------------------------------
+#
+# Page 1 of a statement PDF is mostly chrome: the deposit-voucher / mail
+# instruction block, the paperless/marketing pitch, the barcode + address
+# strings, the contact-info block. The LLM extracts better from DATA lines
+# (the statement period, the amounts, the account lines, the transaction
+# rows) than from the noise, and the noise is what tempted the nested-shape
+# escape in the first place. The stripper is a deterministic line filter —
+# no LLM, no page geometry — applied to the LLM's context only (the preview
+# still shows the raw text, so the user sees what was extracted from).
+
+
+#: Lines whose (case-insensitive, whitespace-collapsed) form starts with one
+#: of these prefixes are chrome: the voucher/mail instructions, the
+#: paperless pitch, the contact block, the payment-coupon row.
+_BOILERPLATE_PREFIXES: Tuple[str, ...] = (
+    "mark \"x\"",
+    "address/order",
+    "items on reverse",
+    "(for mail use only",
+    "deposits may not be available",
+    "deposit voucher",
+    "account number account type",
+    "say \"yes\" to paperless",
+    "if you haven't already, go paperless",
+    "to get started, select",
+    "it's an easy way to reduce",
+    "insured by ncua",
+    "if your address has changed",
+    "\"x\" the box and write",
+    "address on the reverse side",
+    "make checks payable to",
+    "loan payment coupon",
+    "representation of printed document",
+    "internet reprint",
+    "member service",
+    "customer service information",
+    "customer service:",
+    "en español",
+    "mail billing inquiries to",
+    "mail payment to",
+    "do not send mail or payments",
+    "do not send cash through the mail",
+    "questions about this bill",
+    "toll-free in the u.s.",
+    "for toll-free numbers when overseas",
+    "collect internationally",
+    "please disregard payments",
+    "if interest paid is needed",
+    "*if interest paid is needed",
+    "visit navyfederal.org for more",
+    "www.navyfederal.org",
+    "www.bankofamerica.com",
+    "www.newrez.com",
+    "bankofamerica.com",
+    "navyfederal.org",
+    "newrez.com",
+)
+
+#: A line that is ONLY a barcode / tracking string (hashes, long digit runs,
+#: the `#000000Q1Y2XTQ9A2#` style) — no data signal, pure chrome.
+_BARCODE_LINE_RE = re.compile(
+    r"^\s*[#0-9A-Z\-•\s]{6,}\s*$"
+)
+
+#: The payment-coupon trailing row (NFCU's `43001618902294  0.00  10/11/2026`
+#: — a long digit run + a date, no description). Dropped when it carries no
+#: keyword signal.
+_COUPON_ROW_RE = re.compile(r"^\s*\d{10,}\s+\$?\d[\d,.]*\s+\d{1,2}/\d{1,2}/\d{2,4}\s*$")
+
+
+def _is_boilerplate_line(line: str) -> bool:
+    """True when one text line is chrome (voucher / marketing / contact /
+    barcode / coupon) rather than a data line. Pure and deterministic."""
+    collapsed = " ".join(line.split()).lower()
+    if not collapsed:
+        return True  # blank lines carry no data
+    if any(collapsed.startswith(prefix) for prefix in _BOILERPLATE_PREFIXES):
+        return True
+    if _BARCODE_LINE_RE.match(line) and not re.search(r"\d{4}", collapsed):
+        # A pure barcode/tracking run with no 4+ digit account signal.
+        return True
+    return bool(_COUPON_ROW_RE.match(line))
+
+
+def strip_boilerplate(page_texts: List[str]) -> List[str]:
+    """Return the data-only version of the per-page text (one line per kept
+    line, blank-line runs collapsed to one).
+
+    The stripper drops the statement PDF's chrome — the deposit-voucher /
+    mail instructions, the paperless pitch, the contact block, the barcode
+    + address strings, the payment-coupon row — and keeps every line that
+    carries a data signal (the statement period, the amounts, the account
+    lines, the transaction rows). Applied to the LLM's context only
+    (:func:`prepare_document_text` feeds the stripper's output to the
+    extraction); the preview still shows the raw text. A page that strips to
+    nothing keeps its original text (the fail-safe: never hand the LLM an
+    empty context when the page had content).
+    """
+    stripped: List[str] = []
+    for page in page_texts:
+        kept: List[str] = []
+        prev_blank = False
+        for line in page.splitlines():
+            if _is_boilerplate_line(line):
+                continue
+            is_blank = not line.strip()
+            if is_blank and prev_blank:
+                continue  # collapse blank-line runs
+            prev_blank = is_blank
+            kept.append(line)
+        # Fail-safe: a page that strips to nothing keeps its original text.
+        stripped.append(
+            "\n".join(kept) if any(line.strip() for line in kept) else page
+        )
+    return stripped
+
+
 def prepare_document_text(
     *, filename: str, content_type: str, raw: bytes, provided_text: Optional[str]
 ) -> Tuple[List[str], str, List[Optional[float]]]:
@@ -1439,7 +1559,14 @@ def _fields_payload(
 def _extract_fields(
     kind: str, text: str
 ) -> Tuple[BaseModel, List[str]]:
-    """Run the LLM extraction for one kind and coerce/reconcile the output."""
+    """Run the LLM extraction for one kind and coerce/reconcile the output.
+
+    §12.7zxg: the extraction's context is the boilerplate-STRIPPED text
+    (:func:`strip_boilerplate`) — the voucher/marketing/contact/barcode
+    chrome is dropped so the LLM sees data lines only (the preview + the
+    fingerprint keep the raw text). The strip is fail-safe: a page that
+    strips to nothing keeps its original text.
+    """
     from ai import extract as ai_extract  # lazy: keeps this module LLM-free on import
 
     prompts: Dict[str, Any] = {
@@ -1450,10 +1577,11 @@ def _extract_fields(
     }
     prompt, schema_model = prompts[kind]
     settings = get_settings()
+    stripped_text = "\n\n".join(strip_boilerplate(text.split("\n\n")))
     result = ai_extract.extract_structured(
         prompt,
         schema_model,
-        context=text[:MAX_TEXT_CHARS],
+        context=stripped_text[:MAX_TEXT_CHARS],
         model=settings.llm_model,
         timeout=settings.llm_timeout,
         reconcile=_reconcile_and_validate,

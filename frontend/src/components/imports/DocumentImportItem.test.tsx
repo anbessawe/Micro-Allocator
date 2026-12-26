@@ -832,6 +832,48 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     expect(screen.getByText(/Binding to NFCU EveryDay Checking/)).toBeInTheDocument();
   });
 
+  it("shows the Matched confirmation badge when a label matches an account", () => {
+    renderBankItem();
+    // §12.7zxg: the possible match is surfaced as an explicit confirm
+    // affordance — a "Matched" badge naming the pre-selected account —
+    // above the bind Select.
+    expect(screen.getByText("Matched")).toBeInTheDocument();
+    expect(
+      screen.getByText(/EveryDay Checking - 7077096985 →/),
+    ).toBeInTheDocument();
+    // The matched account name rides the caption (and the Select's
+    // selected value) — at least one occurrence.
+    expect(
+      screen.getAllByText(/NFCU EveryDay Checking/).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("hides the Matched confirmation badge when no label matches", () => {
+    const item = documentItem({
+      kind: "bank_statement",
+      preview: {
+        ...bankPreviewWithLabels(),
+        account_matches: [null],
+      },
+      editedFields: { account: "Navy Federal Checking" },
+      accountSelections: {},
+    });
+    render(
+      <DocumentImportItem
+        item={item}
+        accounts={[ACCOUNT, OTHER_ACCOUNT]}
+        onAccountSelectionChange={vi.fn()}
+        onChangeKind={vi.fn()}
+        onRetry={vi.fn()}
+        onRemove={vi.fn()}
+        onEditedFieldChange={vi.fn()}
+        onToggleTin={vi.fn()}
+        onCommit={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText("Matched")).not.toBeInTheDocument();
+  });
+
   it("routes the Leave unbound Select item through onAccountSelectionChange", () => {
     const onAccountSelectionChange = vi.fn();
     renderBankItem({}, { onAccountSelectionChange });

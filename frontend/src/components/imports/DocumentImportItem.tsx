@@ -1,5 +1,6 @@
 import {
   CalendarDays,
+  CircleCheck,
   Eye,
   EyeOff,
   RefreshCw,
@@ -997,6 +998,28 @@ export function DocumentImportItem({
                             </div>
                           ) : (
                             <div className="flex flex-col gap-1.5">
+                              {match !== null && (
+                                <div className="flex flex-wrap items-center gap-2 rounded-md border bg-background/60 px-2 py-1.5">
+                                  <Badge
+                                    variant="secondary"
+                                    className="gap-1 text-xs"
+                                  >
+                                    <CircleCheck className="size-3" />
+                                    Matched
+                                  </Badge>
+                                  <p className="text-xs text-muted-foreground">
+                                    {label} →{" "}
+                                    <span className="font-medium text-foreground">
+                                      {accountDisplayName(match)}
+                                      {match.account_number !== ""
+                                        ? ` (${match.account_number})`
+                                        : ""}
+                                    </span>{" "}
+                                    — pre-selected below; change it in the list
+                                    or leave unbound.
+                                  </p>
+                                </div>
+                              )}
                               <div className="flex flex-wrap items-center gap-2">
                                 <Select
                                   value={
