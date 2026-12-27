@@ -16,7 +16,6 @@ import {
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { CashPositionCard } from "@/components/banking/CashPositionCard";
-import { AllTransactionsCard } from "@/pages/banking/AllTransactionsCard";
 import { StackedBarChart } from "@/components/charts/StackedBarChart";
 import { api } from "@/lib/api";
 import {
@@ -575,10 +574,6 @@ export function BankingReportTab() {
           <TransfersCard />
 
           <ReconcileCards />
-
-          {/* §12.7zxk: the all-transactions grid — every ledger row with
-              its derived destination, view tabs and bulk edits. */}
-          <AllTransactionsCard />
 
           <Card>
             <CardHeader>

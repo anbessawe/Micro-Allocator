@@ -2,15 +2,18 @@ import { useParams } from "react-router-dom";
 
 import { SectionTabs } from "@/components/section/SectionTabs";
 
+import { AllTransactionsTab } from "./banking/AllTransactionsTab";
 import { BankingForecastTab } from "./banking/BankingForecastTab";
 import { BankingReportTab } from "./banking/BankingReportTab";
 import { BankingSettingsTab } from "./banking/BankingSettingsTab";
 
-const TABS = ["report", "forecast", "settings"];
+const TABS = ["report", "transactions", "forecast", "settings"];
 
 const TAB_DESCRIPTIONS: Record<string, string> = {
   report:
     "Read-only banking overview: every account grouped by type, monthly money in/out per account, and the unbound-transaction backfill surface. The loan cards live in the Loans section.",
+  transactions:
+    "Every ledger transaction as one row with where it ends up (the \"Goes to\" column) — switch views (All / Incomes / Payments / Loans / Mortgages / Transfers), re-file rows in place, or select many rows and apply a value to all of them at once.",
   forecast:
     "Per-account balance curves with trailing-average projections (§5.5). The combined debt summary (D13) and the per-loan payoff planner live in the Loans section.",
   settings:
@@ -30,9 +33,21 @@ export function BankingPage() {
             {TAB_DESCRIPTIONS[active]}
           </p>
         </div>
-        <SectionTabs section="banking" tab={active} />
+        <SectionTabs
+          section="banking"
+          tab={active}
+          tabs={[
+            { value: "report", label: "Report" },
+            // §12.7zxk: the all-transactions tab — its own view so the
+            // full-ledger grid gets the whole page (tall + big pages).
+            { value: "transactions", label: "Transactions" },
+            { value: "forecast", label: "Forecast" },
+            { value: "settings", label: "Settings" },
+          ]}
+        />
       </div>
       {active === "report" && <BankingReportTab />}
+      {active === "transactions" && <AllTransactionsTab />}
       {active === "forecast" && <BankingForecastTab />}
       {active === "settings" && <BankingSettingsTab />}
     </div>

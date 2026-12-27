@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { AllTransactionsTab } from "@/pages/banking/AllTransactionsTab";
 import { BankingReportTab } from "@/pages/banking/BankingReportTab";
 import { firstDataRow } from "@/test/grid";
 import { api } from "@/lib/api";
@@ -204,10 +205,9 @@ describe("BankingReportTab", () => {
     // The transfers card fetched the ledger.
     expect(api.get).toHaveBeenCalledWith("/api/accounts/transfers");
     expect(api.get).toHaveBeenCalledWith("/api/accounts/reconciliation");
-    // §12.7zxk: the all-transactions card fetched the full ledger + the
-    // categories/accounts it derives the destination from.
-    expect(api.get).toHaveBeenCalledWith("/api/tracker/transactions");
-    expect(api.get).toHaveBeenCalledWith("/api/tracker/categories");
+    // §12.7zxk: the all-transactions grid moved to its OWN tab — the
+    // report no longer fetches the full ledger.
+    expect(api.get).not.toHaveBeenCalledWith("/api/tracker/transactions");
     // §12.7zl: the transfer-flow chart renders the monthly totals.
     expect(
       screen.getByRole("img", { name: "Monthly transfer totals" }),
@@ -216,13 +216,14 @@ describe("BankingReportTab", () => {
   });
 
   it("renders the all-transactions grid with destinations, tabs and bulk edits (§12.7zxk)", async () => {
+    // §12.7zxk: the grid is its OWN tab now — render the tab component
+    // directly (the BankingPage wiring test lives in BankingPage.test).
     stubApiGet();
     vi.mocked(api.put).mockResolvedValue({ id: 1 } as never);
-    render(<BankingReportTab />);
+    render(<AllTransactionsTab />);
 
     await waitFor(
       () => {
-        expect(screen.getByText("All transactions")).toBeInTheDocument();
         expect(screen.getByText("PUBLIX #1777")).toBeInTheDocument();
       },
       { timeout: 4000 },

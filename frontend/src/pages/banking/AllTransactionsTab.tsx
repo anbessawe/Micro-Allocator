@@ -1,5 +1,4 @@
 import { useMemo, useState } from "react";
-import { ListOrdered } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -9,13 +8,6 @@ import {
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import { api } from "@/lib/api";
 import { accountDisplayName } from "@/lib/accounts";
 import { formatDate, formatMoney, safeErrorMessage, toIsoDateTime } from "@/lib/format";
@@ -28,10 +20,13 @@ import type {
 } from "@/types";
 
 /**
- * §12.7zxk: the ALL-transactions grid on the Banking report — every ledger
- * transaction as one row, whatever the Incomes/Payments cards hide. The
- * user's 2026-12-25 ask: "I want to see ALL the transactions … and where
- * each one ends up."
+ * §12.7zxk: the ALL-transactions TAB of the Banking section (next to
+ * Report / Forecast / Settings) — every ledger transaction as one row,
+ * whatever the Incomes/Payments cards hide. The user's 2026-12-25 ask:
+ * "I want to see ALL the transactions … and where each one ends up" —
+ * and (2026-12-26) its OWN tab so the table gets the full page: a tall
+ * grid (up to 1000 px) and 100/250/500-rows-per-page options instead of
+ * a card's 520 px + 10/25/50.
  *
  * - View tabs (All / Incomes / Payments / Loans / Mortgages / Transfers)
  *   filter the rows by their DERIVED destination — the same rule as the
@@ -50,8 +45,8 @@ import type {
  * Data: ``GET /api/tracker/transactions`` (the whole ledger, newest
  * first), ``/api/tracker/categories`` (is_transfer flags + the category
  * dropdown) and ``/api/accounts`` (the account column + the mortgage
- * derivation). The destination derivation lives in ``lib/destination.ts``
- * (shared with its unit tests); this component only wires it up.
+ * derivation). The destination derivation is ``deriveDestination`` below
+ * (exported for the unit tests); this component only wires it up.
  */
 
 /** One view tab of the grid. The value EQUALS the derived destination
@@ -86,7 +81,7 @@ interface GridRow extends Transaction {
   is_transfer_category: boolean;
 }
 
-export function AllTransactionsCard() {
+export function AllTransactionsTab() {
   const transactions = useAsyncData<Transaction[]>(
     () => api.get<Transaction[]>("/api/tracker/transactions"),
     [],
@@ -313,71 +308,58 @@ export function AllTransactionsCard() {
   ];
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <ListOrdered className="size-4" />
-          All transactions
-        </CardTitle>
-        <CardDescription>
-          Every ledger transaction as one row — the "Goes to" column shows
-          where each one ends up (Incomes, Payments, Loans, Mortgages or
-          Transfers). Switch views, double-click a cell to re-file it, or
-          select rows and apply a value to all of them at once.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
-          {VIEW_TABS.map((tab) => (
-            <Button
-              key={tab.value}
-              type="button"
-              variant={view === tab.value ? "default" : "outline"}
-              size="sm"
-              aria-pressed={view === tab.value}
-              onClick={() => setView(tab.value)}
-            >
-              {tab.label} ({counts[tab.value]})
-            </Button>
-          ))}
-        </div>
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        {VIEW_TABS.map((tab) => (
+          <Button
+            key={tab.value}
+            type="button"
+            variant={view === tab.value ? "default" : "outline"}
+            size="sm"
+            aria-pressed={view === tab.value}
+            onClick={() => setView(tab.value)}
+          >
+            {tab.label} ({counts[tab.value]})
+          </Button>
+        ))}
+      </div>
 
-        {transactions.loading && transactions.data === null && (
-          <LoadingState label="Loading transactions…" />
-        )}
-        {transactions.error !== null && transactions.data === null && (
-          <ErrorState message={transactions.error} onRetry={transactions.reload} />
-        )}
-        {transactions.data !== null && (
-          <DataTable<GridRow>
-            data={visible}
-            columns={columns}
-            height={520}
-            emptyMessage="No transactions in this view."
-            editable
-            onCellEdit={updateTransactionField}
-            onBulkApply={applyBulk}
-            getRowId={(row) => String(row.id)}
-          />
-        )}
+      {transactions.loading && transactions.data === null && (
+        <LoadingState label="Loading transactions…" />
+      )}
+      {transactions.error !== null && transactions.data === null && (
+        <ErrorState message={transactions.error} onRetry={transactions.reload} />
+      )}
+      {transactions.data !== null && (
+        <DataTable<GridRow>
+          data={visible}
+          columns={columns}
+          height={1000}
+          emptyMessage="No transactions in this view."
+          pageSizes={[100, 250, 500]}
+          editable
+          onCellEdit={updateTransactionField}
+          onBulkApply={applyBulk}
+          getRowId={(row) => String(row.id)}
+        />
+      )}
 
-        {editRow !== null && (
-          <TransactionEditDialog
-            row={editRow}
-            categories={categories.data ?? []}
-            categoriesLoading={categories.loading && categories.data === null}
-            categoriesError={categories.error}
-            onRetryCategories={categories.reload}
-            onCancel={() => setEditRow(null)}
-            onSaved={() => {
-              setEditRow(null);
-              toast.success("Transaction updated");
-              transactions.reload();
-            }}
-          />
-        )}
-      </CardContent>
-    </Card>
+      {editRow !== null && (
+        <TransactionEditDialog
+          row={editRow}
+          categories={categories.data ?? []}
+          categoriesLoading={categories.loading && categories.data === null}
+          categoriesError={categories.error}
+          onRetryCategories={categories.reload}
+          onCancel={() => setEditRow(null)}
+          onSaved={() => {
+            setEditRow(null);
+            toast.success("Transaction updated");
+            transactions.reload();
+          }}
+        />
+      )}
+    </div>
   );
 }
 

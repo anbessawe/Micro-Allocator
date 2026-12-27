@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { deriveDestination } from "./AllTransactionsCard";
+import { deriveDestination } from "./AllTransactionsTab";
 
 const TRANSFERS = new Set(["Transfers"]);
 

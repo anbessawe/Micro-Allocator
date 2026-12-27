@@ -179,6 +179,13 @@ export interface DataTableProps<T extends RowData> {
   height?: number;
   loading?: boolean;
   emptyMessage?: string;
+  /**
+   * §12.7zxk: the rows-per-page options offered in the footer (the default
+   * 10/25/50). The all-transactions tab passes the larger set (100/250/500)
+   * — a full-ledger view wants whole quarters on screen, not a page at a
+   * time. The initial page size stays 10 unless it is absent from the list.
+   */
+  pageSizes?: number[];
   /** Selection + in-cell editing + the bulk action bar (opt-in per grid). */
   editable?: boolean;
   /** Bulk-apply handler: the selected rows + the committed (columnId, value). */
@@ -206,6 +213,9 @@ export interface DataTableProps<T extends RowData> {
 /* -------------------------------------------------------------------------- */
 
 const PAGE_SIZES = [10, 25, 50] as const;
+
+/** §12.7zxk: the default page sizes when a grid passes no ``pageSizes``. */
+const DEFAULT_PAGE_SIZES: readonly number[] = PAGE_SIZES;
 
 /**
  * §12.7zw-next: the numeric-column detector — a column whose accessor
@@ -430,6 +440,7 @@ export function DataTable<T extends RowData>({
   height = 460,
   loading = false,
   emptyMessage = "No records found.",
+  pageSizes,
   editable = false,
   onBulkApply,
   onCellEdit,
@@ -438,8 +449,12 @@ export function DataTable<T extends RowData>({
   onRowEdit,
   className,
 }: DataTableProps<T>) {
+  const sizes =
+    pageSizes !== undefined && pageSizes.length > 0
+      ? pageSizes
+      : DEFAULT_PAGE_SIZES;
   const [pageIndex, setPageIndex] = useState(0);
-  const [pageSize, setPageSize] = useState<number>(10);
+  const [pageSize, setPageSize] = useState<number>(sizes[0] ?? 10);
   const [globalFilter, setGlobalFilter] = useState("");
   const [rowSelection, setRowSelection] = useState<Record<string, true>>({});
   const [sorting, setSorting] = useState<{ id: string; desc: boolean }[]>([]);
@@ -793,7 +808,7 @@ export function DataTable<T extends RowData>({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {PAGE_SIZES.map((size) => (
+                  {sizes.map((size) => (
                     <SelectItem key={size} value={String(size)}>
                       {size} / page
                     </SelectItem>
