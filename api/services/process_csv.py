@@ -57,6 +57,7 @@ from api.schemas import (
     RerunRuleEngineResult,
 )
 from api.services import derive
+from api.services import accounts as accounts_service
 from api.services import category_policy as policy_module
 from api.services.incomes import delete_allocations_for_transaction as _delete_allocations
 
@@ -1331,6 +1332,11 @@ class _PlannedRow:
     #: derive stage's family-label match against the existing sources,
     #: null = Unassigned.
     source_id: Optional[int]
+    #: §12.7zvv: the financial-institution entity id the commit stamps on
+    #: the row — the bound account's institution, else the import's
+    #: account-label institution (resolved/created once per commit), null
+    #: when the commit carries no account identity at all.
+    financial_institution_id: Optional[int]
 
     # --- the derive.LegRow protocol view ---------------------------------
     # ``derive.stamp_pairs`` reads ``category``/``date``/``leg``/
@@ -1398,6 +1404,19 @@ def _plan_import(
         bound_account = db.get(Account, payload.account_id)
         if bound_account is None:
             raise ValueError(f"Unknown account '{payload.account_id}'")
+    # §12.7zvv: the financial-institution entity the commit stamps on every
+    # row — the bound account's institution, else the import's account-label
+    # institution (resolved/created ONCE per commit through the alias
+    # families, so "NFCU" and "Navy Federal Credit Union" stamp ONE
+    # entity); null when the commit carries no account identity at all.
+    fallback_institution: Optional[int] = None
+    if payload.account.strip():
+        try:
+            fallback_institution = accounts_service.resolve_institution(
+                db, payload.account
+            ).id
+        except ValueError:
+            fallback_institution = None
     errors_by_line: Dict[int, List[str]] = {}
     validated: List[Tuple[ImportCommitRow, Decimal, str]] = []
     for row in payload.rows:
@@ -1483,6 +1502,14 @@ def _plan_import(
                 else derive.source_for(
                     row.description, row.category, amount, transfer_names, income_sources
                 )
+            ),
+            # §12.7zvv: the row's institution stamp — the bound account's
+            # institution wins; else the import-label fallback; else null
+            # (manual/unidentified rows stay unstamped until bound).
+            financial_institution_id=(
+                row_account.financial_institution_id
+                if row_account is not None
+                else fallback_institution
             ),
         )
         planned.append(planned_row)
@@ -1737,6 +1764,10 @@ def commit_import(
             # when set, else the family-label match against the existing
             # sources (the preview + process show the same derivation).
             source_id=item.source_id,
+            # §12.7zvv: the plan's institution stamp — the bound account's
+            # institution, else the import-label fallback (the bank groups
+            # resolve through the same bridge); null for manual rows.
+            financial_institution_id=item.financial_institution_id,
             # §12.7zo: the import-time bucket tag (account kind → the
             # statement's generic label → the category's bucket) — the
             # plan pre-computed it (the process endpoint shows the same).

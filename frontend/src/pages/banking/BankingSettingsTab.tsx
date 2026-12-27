@@ -187,7 +187,7 @@ export function BankingSettingsTab() {
               />
             </Field>
             <Field
-              label="Display name"
+              label="Account Name"
               htmlFor="account-display-name"
               hint='Optional — the name transfers and reports show, e.g. "Capital One".'
             >

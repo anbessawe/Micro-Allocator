@@ -370,6 +370,16 @@ def update_transaction(db: Session, transaction_id: int, payload: TransactionUpd
     transaction.account_id = payload.account_id
     transaction.source_id = payload.source_id
     transaction.bucket = payload.bucket
+    # §12.7zvv: the account binding change re-stamps the row's
+    # financial-institution FK (the bound account's institution) — the
+    # grid's Financial-institution column never disagrees with Account.
+    if payload.account_id is not None:
+        account_row = db.get(Account, payload.account_id)
+        if account_row is not None:
+            transaction.financial_institution_id = account_row.financial_institution_id
+    # §12.7zvv: the last-edit timestamp (the grid's Audit column —
+    # "Imported … · edited …").
+    transaction.updated_at = datetime.now(UTC)
     db.commit()
     db.refresh(transaction)
     return transaction

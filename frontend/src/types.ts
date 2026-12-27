@@ -155,8 +155,15 @@ export interface Transaction {
   /** §12.7zxs: the owning import batch (null for manual entries) — the
    *  grid's Batch column joins it to ``/api/imports/batches``. */
   import_batch_id?: number | null;
+  /** §12.7zvv: the financial institution this row belongs to (the stamped
+   *  FK — the bound account's institution, else the import-label
+   *  institution); null for manual rows until bound/backfilled. */
+  financial_institution_id?: number | null;
   /** §12.7zxs: the row's audit timestamp — the grid's Recorded column. */
   created_at?: string;
+  /** §12.7zvv: the last-edit timestamp (the grid's Audit column —
+   *  "Imported … · edited …"); null until the row is first edited. */
+  updated_at?: string | null;
 }
 
 /**
@@ -1477,6 +1484,9 @@ export type AccountKind =
 /** One banking/loan/card account (Banking section backbone). */
 export interface Account {
   id: number;
+  /** §12.7zvv: the financial-institution entity id (the tier above this
+   *  account — Capital One, NFCU, BOA). */
+  financial_institution_id?: number;
   institution: string;
   kind: AccountKind;
   /** Digits-only normalized account number ("" when none). */
@@ -1503,6 +1513,24 @@ export interface Account {
 
 export interface AccountsResponse {
   accounts: Account[];
+}
+
+/* ---------------- §12.7zvv: the financial-institution tier ---------------- */
+
+/** One financial institution — the entity tier above the accounts
+ *  (Capital One, Navy Federal Credit Union). Alias families fold the
+ *  name variants onto ONE entity. */
+export interface FinancialInstitution {
+  id: number;
+  /** The canonical institution name (e.g. "Capital One"). */
+  canonical_name: string;
+  /** The alias variants folded onto this entity (e.g. "NFCU"). */
+  aliases: string[];
+  created_at: string;
+}
+
+export interface FinancialInstitutionsResponse {
+  institutions: FinancialInstitution[];
 }
 
 /** One calendar month of one account's flows (Banking report). */

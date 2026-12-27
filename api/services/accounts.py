@@ -18,7 +18,14 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
-from api.models import Account, ImportBatch, Transaction, Transfer
+from api.models import (
+    Account,
+    FinancialInstitution,
+    FinancialInstitutionAlias,
+    ImportBatch,
+    Transaction,
+    Transfer,
+)
 from api.services import process_csv as process_csv_service
 from api.schemas import (
     AccountActivityPoint,
@@ -28,6 +35,9 @@ from api.schemas import (
     AccountUpdate,
     CashPositionResponse,
     CashPositionRow,
+    FinancialInstitutionCreate,
+    FinancialInstitutionResponse,
+    FinancialInstitutionsResponse,
     TransferRow,
     TransferUpdate,
     TransfersMonthlyResponse,
@@ -75,6 +85,137 @@ def _account_key(institution: str, account_number: str) -> Tuple[str, str]:
     return _collapse(institution).lower(), normalize_account_number(account_number)
 
 
+# ---------------------------------------------------------------------------
+# §12.7zvv: the financial-institution tier (the entity the user thinks of
+# as "an account" — Capital One, NFCU, BOA). Alias families fold the name
+# variants onto ONE entity, so a statement spelling drift ("NFCU" vs
+# "Navy Federal Credit Union") never duplicates the institution.
+# ---------------------------------------------------------------------------
+
+
+class InstitutionNotFoundError(ValueError):
+    """Raised when a financial-institution id does not exist."""
+
+
+def _canonical_key(name: str) -> str:
+    """The alias/institution comparison token (collapsed + lowercased)."""
+    return _collapse(name).lower()
+
+
+def list_institutions(db: Session) -> List[FinancialInstitution]:
+    """All institution entities, canonical-name order."""
+    return list(
+        db.scalars(
+            select(FinancialInstitution).order_by(
+                FinancialInstitution.canonical_name.asc()
+            )
+        )
+    )
+
+
+def get_institution(db: Session, institution_id: int) -> Optional[FinancialInstitution]:
+    """One institution by id, or ``None``."""
+    return db.get(FinancialInstitution, institution_id)
+
+
+def _aliases_of(institution: FinancialInstitution) -> List[str]:
+    return [alias.name for alias in institution.aliases]
+
+
+def institution_response(
+    institution: FinancialInstitution,
+) -> FinancialInstitutionResponse:
+    """The response shape for one institution entity (+ its aliases)."""
+    return FinancialInstitutionResponse(
+        id=institution.id,
+        canonical_name=institution.canonical_name,
+        aliases=_aliases_of(institution),
+        created_at=institution.created_at,
+    )
+
+
+def list_institution_responses(db: Session) -> FinancialInstitutionsResponse:
+    """The institution list response (Banking settings + the forms)."""
+    return FinancialInstitutionsResponse(
+        institutions=[
+            institution_response(institution)
+            for institution in list_institutions(db)
+        ]
+    )
+
+
+def create_institution(
+    db: Session, payload: FinancialInstitutionCreate
+) -> FinancialInstitution:
+    """Insert one institution (+ its alias variants); commits itself.
+
+    ``ValueError`` on a blank name or a name/alias already claimed by
+    ANOTHER entity (the alias uniqueness is global — two institutions
+    never share a variant). An existing entity whose canonical name
+    already matches is returned as-is (idempotent re-create).
+    """
+    name = _collapse(payload.canonical_name)
+    if not name:
+        raise ValueError("Canonical name must not be blank")
+    key = _canonical_key(name)
+    for institution in list_institutions(db):
+        if _canonical_key(institution.canonical_name) == key:
+            return institution
+        if key in {_canonical_key(alias) for alias in _aliases_of(institution)}:
+            raise ValueError(
+                f"Name '{name}' is already an alias of '{institution.canonical_name}'"
+            )
+    for alias in payload.aliases:
+        alias_key = _canonical_key(alias)
+        if alias_key == key:
+            continue
+        for institution in list_institutions(db):
+            if alias_key in {_canonical_key(a) for a in _aliases_of(institution)}:
+                raise ValueError(
+                    f"Alias '{alias}' is already claimed by "
+                    f"'{institution.canonical_name}'"
+                )
+    institution = FinancialInstitution(canonical_name=name)
+    db.add(institution)
+    db.flush()
+    for alias in payload.aliases:
+        if _canonical_key(alias) == key:
+            continue
+        db.add(
+            FinancialInstitutionAlias(
+                name=_collapse(alias), financial_institution_id=institution.id
+            )
+        )
+    db.commit()
+    db.refresh(institution)
+    return institution
+
+
+def resolve_institution(
+    db: Session, name: str, *, aliases: Optional[List[str]] = None
+) -> FinancialInstitution:
+    """Resolve a name to its institution entity — alias family or create.
+
+    Deterministic, fail-safe: an exact canonical-name match wins; then an
+    alias match (the family's variants); else a NEW entity is created for
+    the name (the caller's ``aliases`` ride it). The import path calls
+    this so every row of one institution stamps the SAME entity even when
+    the statement's spelling drifts.
+    """
+    cleaned = _collapse(name)
+    if not cleaned:
+        raise ValueError("Institution name must not be blank")
+    key = _canonical_key(cleaned)
+    for institution in list_institutions(db):
+        if _canonical_key(institution.canonical_name) == key:
+            return institution
+        if key in {_canonical_key(alias) for alias in _aliases_of(institution)}:
+            return institution
+    return create_institution(
+        db, FinancialInstitutionCreate(canonical_name=cleaned, aliases=aliases or [])
+    )
+
+
 def _list_accounts(db: Session) -> List[Account]:
     return list(
         db.scalars(
@@ -113,13 +254,17 @@ def find_account(
 ) -> Optional[Account]:
     """Match an existing account by normalized ``(institution, number)``.
 
-    An empty normalized number matches only accounts that ALSO have an
-    empty number under the same institution — a blank never collides with
-    a numbered account. ``None`` when nothing matches.
+    The institution match runs through the ENTITY tier (§12.7zvv): the
+    string resolves to an institution entity first (alias family or a
+    fresh entity), then the normalized ``(entity, number)`` pair keys the
+    account. An empty normalized number matches only accounts that ALSO
+    have an empty number under the same institution — a blank never
+    collides with a numbered account. ``None`` when nothing matches.
     """
-    key = _account_key(institution, account_number)
+    entity = resolve_institution(db, institution)
+    key = (entity.id, normalize_account_number(account_number))
     for account in _list_accounts(db):
-        if _account_key(account.institution, account.account_number) == key:
+        if (account.financial_institution_id, normalize_account_number(account.account_number)) == key:
             return account
     return None
 
@@ -257,6 +402,12 @@ def create_account(db: Session, payload: AccountCreate) -> Account:
     ``ValueError`` on a blank institution/label; ``AccountConflictError``
     (router → 409) when the normalized ``(institution, account_number)``
     pair already exists. The rate is quantized to 4 decimal places.
+
+    §12.7zvv: the institution string resolves to an ENTITY (alias family
+    or a fresh one) — ``payload.financial_institution_id`` wins when the
+    caller resolved one (the import path), else the string's entity. The
+    account's ``institution`` column stays the denormalized display cache
+    of the entity's canonical name.
     """
     institution = _collapse(payload.institution)
     label = _collapse(payload.label)
@@ -264,10 +415,17 @@ def create_account(db: Session, payload: AccountCreate) -> Account:
         raise ValueError("Institution must not be blank")
     if not label:
         raise ValueError("Label must not be blank")
+    entity = (
+        db.get(FinancialInstitution, payload.financial_institution_id)
+        if payload.financial_institution_id is not None
+        else None
+    )
+    if entity is None:
+        entity = resolve_institution(db, institution)
     number = normalize_account_number(payload.account_number)
-    if find_account(db, institution, number) is not None:
+    if find_account(db, entity.canonical_name, number) is not None:
         raise AccountConflictError(
-            f"An account for '{institution}' number '{number or '—'}' already exists"
+            f"An account for '{entity.canonical_name}' number '{number or '—'}' already exists"
         )
     rate: Optional[Decimal] = None
     if payload.interest_rate_percent is not None:
@@ -275,7 +433,8 @@ def create_account(db: Session, payload: AccountCreate) -> Account:
             Decimal("0.0001"), rounding=ROUND_HALF_UP
         )
     account = Account(
-        institution=institution,
+        financial_institution_id=entity.id,
+        institution=entity.canonical_name,
         kind=payload.kind,
         account_number=number,
         label=label,
@@ -344,11 +503,28 @@ def update_account(
             account.balance_as_of = payload.balance_as_of or date.today()
     institution = account.institution
     number = account.account_number
+    # §12.7zvv: an explicit re-point (financial_institution_id) or an
+    # institution-string edit re-resolves the entity; the denormalized
+    # ``institution`` cache stays in sync with the entity's canonical name.
+    if payload.financial_institution_id is not None:
+        entity = db.get(FinancialInstitution, payload.financial_institution_id)
+        if entity is None:
+            raise InstitutionNotFoundError(
+                f"Financial institution not found: {payload.financial_institution_id}"
+            )
+        account.financial_institution_id = entity.id
+        account.institution = entity.canonical_name
+        institution = entity.canonical_name
+    elif "institution" in fields:
+        entity = resolve_institution(db, institution)
+        account.financial_institution_id = entity.id
+        account.institution = entity.canonical_name
     for existing in _list_accounts(db):
         if existing.id == account.id:
             continue
-        if _account_key(existing.institution, existing.account_number) == _account_key(
-            institution, number
+        if existing.financial_institution_id == account.financial_institution_id and (
+            normalize_account_number(existing.account_number)
+            == normalize_account_number(number)
         ):
             raise AccountConflictError(
                 f"An account for '{institution}' number '{number or '—'}' already exists"
@@ -397,7 +573,8 @@ def bind_transactions(
 
     With ``import_batch_id`` only that batch's rows bind; without it every
     currently-unbound row binds. ``AccountNotFoundError`` when the account
-    is missing; commits itself.
+    is missing; commits itself. §12.7zvv: binding also stamps the row's
+    ``financial_institution_id`` from the bound account's institution.
     """
     account = db.get(Account, account_id)
     if account is None:
@@ -408,6 +585,7 @@ def bind_transactions(
     transactions = db.scalars(stmt).all()
     for transaction in transactions:
         transaction.account_id = account_id
+        transaction.financial_institution_id = account.financial_institution_id
     db.commit()
     return len(transactions)
 

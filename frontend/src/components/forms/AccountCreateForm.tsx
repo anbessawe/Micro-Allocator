@@ -129,7 +129,7 @@ export function AccountCreateForm({
           />
         </Field>
         <Field
-          label="Display name"
+          label="Account Name"
           htmlFor={`${idPrefix}-display-name`}
           hint="Optional — the name transfers and reports show."
         >

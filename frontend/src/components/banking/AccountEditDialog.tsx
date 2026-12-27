@@ -216,7 +216,7 @@ export function AccountEditDialog({
             />
           </Field>
           <Field
-            label="Display name"
+            label="Account Name"
             htmlFor="account-edit-display-name"
             hint="Optional — the name transfers and reports show. Blank clears it."
           >

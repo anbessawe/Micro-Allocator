@@ -528,9 +528,16 @@ class TransactionResponse(BaseModel):
     #: ``loan``); null for manual entries and legacy rows. Derived from
     #: the bound account's kind at commit, else the category's bucket.
     bucket: Optional[str] = None
+    #: §12.7zvv: the financial institution this row belongs to (the
+    #: stamped FK — the identified account's institution, else the import
+    #: label's institution); null for manual rows until bound/backfilled.
+    financial_institution_id: Optional[int] = None
     #: §12.7zxs: the row's audit timestamp (the model's ``created_at``) —
     #: the Banking grid's Recorded column.
     created_at: datetime
+    #: §12.7zvv: the last-edit timestamp (the grid's Audit column —
+    #: "Imported … · edited …"); null until the row is first edited.
+    updated_at: Optional[datetime] = None
 
 
 class IncomeAllocationEntry(BaseModel):
@@ -3094,6 +3101,53 @@ class DocumentImportResponse(BaseModel):
 # S1 accounts backbone (architecturalnotes.md §5.1)
 # ---------------------------------------------------------------------------
 
+#: §12.7zvv: one financial-institution ENTITY — the tier the user thinks
+#: of as "an account" (Capital One, Navy Federal Credit Union). The parent
+#: of every account; a card lost and reissued is a NEW account under the
+#: SAME institution.
+class FinancialInstitutionResponse(BaseModel):
+    """Read-only institution row (canonical name + its alias variants)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    #: The canonical institution name (e.g. "Capital One").
+    canonical_name: str
+    #: The alias variants folded onto this entity (e.g. "NFCU",
+    #: "Navy Federal Credit Union").
+    aliases: List[str] = []
+    created_at: datetime
+
+
+class FinancialInstitutionCreate(BaseModel):
+    """Create one institution (+ optional alias variants)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    canonical_name: str = Field(min_length=1, max_length=120)
+    #: Name variants that resolve to this entity ("" entries skipped).
+    aliases: List[str] = Field(default_factory=list)
+
+    @field_validator("canonical_name")
+    @classmethod
+    def _strip_name(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Canonical name must not be blank")
+        return stripped
+
+    @field_validator("aliases")
+    @classmethod
+    def _strip_aliases(cls, value: List[str]) -> List[str]:
+        return [alias.strip() for alias in value if alias.strip()]
+
+
+class FinancialInstitutionsResponse(BaseModel):
+    """The institution list (Banking settings + the account forms)."""
+
+    institutions: List[FinancialInstitutionResponse]
+
+
 #: Allowed account kinds; ``other`` is the fail-safe default.
 ACCOUNT_KINDS = (
     "checking",
@@ -3110,6 +3164,10 @@ class AccountCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     institution: str = Field(min_length=1, max_length=120)
+    #: §12.7zvv: the financial-institution ENTITY id when the caller
+    #: resolved one (the import path); null → the service resolves the
+    #: ``institution`` string to an entity (alias family or create).
+    financial_institution_id: Optional[int] = None
     kind: Literal[
         "checking",
         "savings",
@@ -3150,6 +3208,9 @@ class AccountUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     institution: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    #: §12.7zvv: re-point the account at another institution entity
+    #: (null = untouched).
+    financial_institution_id: Optional[int] = None
     kind: Optional[
         Literal[
             "checking",
@@ -3200,6 +3261,10 @@ class AccountResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    #: §12.7zvv: the financial-institution entity id (the tier above this
+    #: account — Capital One, NFCU, BOA).
+    financial_institution_id: int = 0
+    #: The institution's canonical name (denormalized read cache).
     institution: str
     kind: str
     account_number: str

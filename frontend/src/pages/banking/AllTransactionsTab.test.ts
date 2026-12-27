@@ -1,18 +1,19 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  deriveAccountTypeLabel,
   deriveBoundLabel,
   deriveDestination,
   deriveDirectionLabel,
+  deriveInstitutionLabel,
   deriveLegLabel,
   deriveTransferTypeLabel,
-  deriveWhereToLabel,
 } from "./AllTransactionsTab";
 import type { Account, TransferRow } from "@/types";
 
 const TRANSFERS = new Set(["Transfers"]);
 
-/** §12.7zou: the fixture accounts for the Where-to derivation — account
+/** §12.7zou: the fixture accounts for the Bound derivation — account
  *  1 the bank account the statement is pulled into, account 2 the loan
  *  the outflow's money ends in. */
 const ACCOUNTS: ReadonlyMap<number, Account> = new Map([
@@ -298,15 +299,16 @@ describe("deriveLegLabel", () => {
 });
 
 /**
- * §12.7zou: the Where-to column's display rule — the Account column
- * holds the account the statement was pulled INTO; this column holds
- * where a PAIRED transfer leg's money ended (a different account, a
- * loan or a mortgage).
+ * §12.7zou/zvu: the Bound column's display rule (the LEG BOUND — the
+ * §12.7zvu rename of the old "Where to"): the Account column holds the
+ * account the statement was pulled INTO; this column holds where a
+ * PAIRED transfer leg's money ended (a different account, a loan or a
+ * mortgage).
  */
-describe("deriveWhereToLabel", () => {
+describe("deriveBoundLabel", () => {
   it("marks every non-transfer row with an em dash", () => {
     expect(
-      deriveWhereToLabel(
+      deriveBoundLabel(
         { category: "Groceries", account_id: 1 },
         TRANSFERS,
         TRANSFER,
@@ -314,13 +316,13 @@ describe("deriveWhereToLabel", () => {
       ),
     ).toBe("—");
     expect(
-      deriveWhereToLabel({ category: "Mortgage" }, TRANSFERS, TRANSFER, ACCOUNTS),
+      deriveBoundLabel({ category: "Mortgage" }, TRANSFERS, TRANSFER, ACCOUNTS),
     ).toBe("—");
   });
 
   it("marks an UNPAIRED transfer row as Unpaired (no ledger row to resolve)", () => {
     expect(
-      deriveWhereToLabel(
+      deriveBoundLabel(
         { category: "Transfers", account_id: 1 },
         TRANSFERS,
         undefined,
@@ -331,7 +333,7 @@ describe("deriveWhereToLabel", () => {
 
   it("resolves a PAIRED outflow leg to the transfer's TO side (the mortgage)", () => {
     expect(
-      deriveWhereToLabel(
+      deriveBoundLabel(
         { category: "Transfers", account_id: 1, direction: "outflow" },
         TRANSFERS,
         TRANSFER,
@@ -342,7 +344,7 @@ describe("deriveWhereToLabel", () => {
 
   it("resolves a PAIRED inflow leg back to the transfer's FROM side", () => {
     expect(
-      deriveWhereToLabel(
+      deriveBoundLabel(
         { category: "Transfers", account_id: 2, direction: "inflow" },
         TRANSFERS,
         TRANSFER,
@@ -355,7 +357,7 @@ describe("deriveWhereToLabel", () => {
     // The outflow leg's own bound account is account 1 → the counterpart
     // is the TO side (account 2).
     expect(
-      deriveWhereToLabel(
+      deriveBoundLabel(
         { category: "Transfers", account_id: 1, direction: "transfer" },
         TRANSFERS,
         TRANSFER,
@@ -364,7 +366,7 @@ describe("deriveWhereToLabel", () => {
     ).toBe("NFCU Mortgage");
     // The inflow leg (account 2) → the counterpart is the FROM side.
     expect(
-      deriveWhereToLabel(
+      deriveBoundLabel(
         { category: "Transfers", account_id: 2, direction: "transfer" },
         TRANSFERS,
         TRANSFER,
@@ -380,7 +382,7 @@ describe("deriveWhereToLabel", () => {
       partially_bound: true,
     };
     expect(
-      deriveWhereToLabel(
+      deriveBoundLabel(
         { category: "Transfers", account_id: 1, direction: "outflow" },
         TRANSFERS,
         halfBound,
@@ -437,29 +439,79 @@ describe("deriveDirectionLabel", () => {
 });
 
 /**
- * §12.7zou: the Bound column — what the row's account binding is: the
- * bound account's name + its kind in parentheses, "Unbound" otherwise.
+ * §12.7zou/zvu: the Bound column's display rule — the LEG BOUND (the
+ * §12.7zvu rename of the old "Where to"): where a PAIRED transfer leg's
+ * money ended — the counterpart side of the pair, "Unpaired" without a
+ * pair link, "—" for non-transfer rows.
  */
-describe("deriveBoundLabel", () => {
-  it("reads a bound checking account as \"(account)\"", () => {
-    expect(deriveBoundLabel(ACCOUNTS.get(1))).toBe("BOA Checking (account)");
+describe("deriveAccountTypeLabel", () => {
+  it("labels a bound checking account as Checking", () => {
+    expect(deriveAccountTypeLabel(ACCOUNTS.get(1))).toBe("Checking");
   });
 
-  it("reads a bound mortgage account as \"(mortgage)\"", () => {
-    expect(deriveBoundLabel(ACCOUNTS.get(2))).toBe("NFCU Mortgage (mortgage)");
+  it("labels a bound mortgage account as Mortgage", () => {
+    expect(deriveAccountTypeLabel(ACCOUNTS.get(2))).toBe("Mortgage");
   });
 
-  it("reads a bound debt-family account as \"(loan)\"", () => {
-    const loan: Account = {
+  it("labels the debt-family kinds from the shared vocabulary", () => {
+    const card: Account = {
       ...(ACCOUNTS.get(1) as Account),
       id: 3,
       kind: "credit_card",
       label: "Capital One Card",
     };
-    expect(deriveBoundLabel(loan)).toBe("Capital One Card (loan)");
+    expect(deriveAccountTypeLabel(card)).toBe("Credit card");
+    const savings: Account = {
+      ...(ACCOUNTS.get(1) as Account),
+      id: 4,
+      kind: "savings",
+    };
+    expect(deriveAccountTypeLabel(savings)).toBe("Savings");
+  });
+
+  it("capitalizes an unknown kind as its raw value", () => {
+    const wallet: Account = {
+      ...(ACCOUNTS.get(1) as Account),
+      id: 5,
+      kind: "wallet" as Account["kind"],
+    };
+    expect(deriveAccountTypeLabel(wallet)).toBe("Wallet");
   });
 
   it("reads an unbound row as Unbound", () => {
-    expect(deriveBoundLabel(undefined)).toBe("Unbound");
+    expect(deriveAccountTypeLabel(undefined)).toBe("Unbound");
+  });
+});
+
+/**
+ * §12.7zvv: the Financial-institution column — the row's stamped
+ * institution FK resolves through the institutions list (the FK is the
+ * source of truth), with the bound account's cached institution as the
+ * fallback and "—" for a row with no institution.
+ */
+describe("deriveInstitutionLabel", () => {
+  const INSTITUTIONS: ReadonlyMap<number, string> = new Map([
+    [1, "Capital One"],
+    [2, "Navy Federal Credit Union"],
+  ]);
+
+  it("reads the stamped id through the institution list", () => {
+    expect(deriveInstitutionLabel(1, INSTITUTIONS)).toBe("Capital One");
+    expect(deriveInstitutionLabel(2, INSTITUTIONS)).toBe("Navy Federal Credit Union");
+  });
+
+  it("falls back to the bound account's cached institution for an unlisted id", () => {
+    // The institutions list failed / the id is stale — the account's
+    // denormalized cache keeps the column alive (never a crash).
+    expect(deriveInstitutionLabel(9, INSTITUTIONS, "Bank of America")).toBe(
+      "Bank of America",
+    );
+  });
+
+  it("reads an unstamped row as an em dash", () => {
+    expect(deriveInstitutionLabel(null, INSTITUTIONS)).toBe("—");
+    expect(deriveInstitutionLabel(undefined, INSTITUTIONS)).toBe("—");
+    // A stamped id whose lookup misses AND no bound account → "—".
+    expect(deriveInstitutionLabel(9, INSTITUTIONS)).toBe("—");
   });
 });

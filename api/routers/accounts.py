@@ -22,6 +22,9 @@ from api.schemas import (
     BankingForecastResponse,
     CashPositionResponse,
     DebtSummaryResponse,
+    FinancialInstitutionCreate,
+    FinancialInstitutionResponse,
+    FinancialInstitutionsResponse,
     ReconciliationResponse,
     TransferRow,
     TransferUpdate,
@@ -93,6 +96,33 @@ def get_account_activity(
         ) from exc
     except ValueError as exc:
         raise bad_request(exc) from exc
+
+
+@router.get("/institutions", response_model=FinancialInstitutionsResponse)
+def list_institutions(
+    db: Session = Depends(get_db), _user: str = Depends(require_user)
+) -> FinancialInstitutionsResponse:
+    """§12.7zvv: the financial-institution list (the entity tier above
+    the accounts — Capital One, NFCU, BOA; alias families folded)."""
+    return accounts_service.list_institution_responses(db)
+
+
+@router.post(
+    "/institutions",
+    response_model=FinancialInstitutionResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_institution(
+    payload: FinancialInstitutionCreate,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> FinancialInstitutionResponse:
+    """Create one institution (+ alias variants); 400 blank/claimed name."""
+    try:
+        institution = accounts_service.create_institution(db, payload)
+    except ValueError as exc:
+        raise bad_request(exc) from exc
+    return accounts_service.institution_response(institution)
 
 
 @router.get("/transfers", response_model=TransfersResponse)

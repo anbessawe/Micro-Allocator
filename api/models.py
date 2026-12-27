@@ -16,7 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from api.database import Base, DecimalText, MoneyColumn, SharesColumn
 
@@ -74,6 +74,57 @@ class WashLock(Base):
     unlock_date: Mapped[str] = mapped_column(String(10), nullable=False)
 
 
+class FinancialInstitution(Base):
+    """§12.7zvv: one FINANCIAL INSTITUTION — the tier the user thinks of
+    as "an account" (Bank of America, Navy Federal Credit Union, Capital
+    One). The parent of every account: an institution can hold MANY
+    accounts (a checking, a savings, a card that was lost and reissued —
+    each a new account row under the SAME institution). Identity is the
+    canonical name; :class:`FinancialInstitutionAlias` folds the name
+    variants ("NFCU" / "Navy Federal Credit Union") onto ONE entity, so
+    every import stamps the same institution even when the statement's
+    spelling drifts.
+    """
+
+    __tablename__ = "financial_institutions"
+    __table_args__ = (
+        UniqueConstraint("canonical_name", name="uq_financial_institutions_name"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    #: The canonical institution name (e.g. "Capital One").
+    canonical_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    #: Name variants that resolve to this entity (the alias families —
+    #: "NFCU", "Navy Federal Credit Union"). One row per variant.
+    aliases: Mapped[list[FinancialInstitutionAlias]] = relationship(
+        back_populates="institution", cascade="all, delete-orphan"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class FinancialInstitutionAlias(Base):
+    """One alias variant of a :class:`FinancialInstitution`'s name."""
+
+    __tablename__ = "financial_institution_aliases"
+    __table_args__ = (
+        UniqueConstraint("name", name="uq_financial_institution_aliases_name"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    #: The variant name as written (e.g. "NFCU").
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    #: The institution this variant resolves to.
+    financial_institution_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("financial_institutions.id"), nullable=False, index=True
+    )
+    institution: Mapped[FinancialInstitution] = relationship(back_populates="aliases")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
 class Account(Base):
     """One banking/loan/card account — the backbone of the Banking section.
 
@@ -81,7 +132,11 @@ class Account(Base):
     group the Banking report (checking/savings/credit_card/mortgage/
     investment/employer/other). ``account_number`` is the natural key the
     import pipeline parses automatically (D11); uniqueness is enforced on
-    the trimmed ``(institution, account_number)`` pair by the service.
+    the normalized ``(financial_institution, account_number)`` pair by the
+    service. §12.7zvv: the institution tier is the first-class
+    :class:`FinancialInstitution` — a card lost and reissued is a NEW
+    account row under the SAME institution, so the institution never
+    duplicates while the number updates.
     """
 
     __tablename__ = "accounts"
@@ -90,7 +145,17 @@ class Account(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    #: Display/institution name (e.g. "Bank of America", "Capital One").
+    #: §12.7zvv: the financial institution this account belongs to (the
+    #: tier the user thinks of as "an account" — Capital One, NFCU, BOA).
+    #: The service always resolves an entity on create/update; the column
+    #: stays nullable at the DB level (the 0021 backfill populates every
+    #: row — SQLite batch mode cannot add a NOT NULL FK in place).
+    financial_institution_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("financial_institutions.id"), nullable=True, index=True
+    )
+    #: The institution's canonical name (denormalized read cache for the
+    #: display fallbacks — ``financial_institution.canonical_name`` is the
+    #: source of truth; kept in sync by the service on create/update).
     institution: Mapped[str] = mapped_column(String(120), nullable=False)
     #: Account type discriminator (see :data:`api.schemas.ACCOUNT_KINDS`).
     kind: Mapped[str] = mapped_column(String(24), nullable=False, default="other")
@@ -192,6 +257,13 @@ class Transaction(Base):
     account_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("accounts.id"), nullable=True, index=True
     )
+    #: §12.7zvv: the financial institution this row belongs to — stamped
+    #: at import (the identified account's institution, else the import's
+    #: account label's institution). NULL for manual rows until bound or
+    #: backfilled; the grid's Financial-institution column reads it.
+    financial_institution_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("financial_institutions.id"), nullable=True, index=True
+    )
     #: S4 (§5.1/R1): the income source this deposit belongs to (employer,
     #: client, person); NULL leaves the deposit ``Unassigned``. A source
     #: is *where* money came from — distinct from ``category`` (*what
@@ -222,6 +294,12 @@ class Transaction(Base):
     direction: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    #: §12.7zvv: the last-edit timestamp (the grid's Audit column —
+    #: "Imported … · edited …"). NULL until the row is first edited; the
+    #: mutators stamp it.
+    updated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
 
 

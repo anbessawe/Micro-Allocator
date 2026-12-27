@@ -45,7 +45,7 @@ describe("AccountEditDialog", () => {
       <AccountEditDialog account={ACCOUNT} onCancel={vi.fn()} onSaved={onSaved} />,
     );
 
-    const displayNameInput = screen.getByLabelText(/Display name/i);
+    const displayNameInput = screen.getByLabelText(/Account Name/i);
     expect(displayNameInput).toHaveValue("Capital One");
     expect(screen.getByLabelText(/^Institution/i)).toHaveValue("Capital One");
     expect(screen.getByLabelText(/^Label/i)).toHaveValue("Capital One Card 6132");
@@ -97,7 +97,7 @@ describe("AccountEditDialog", () => {
       <AccountEditDialog account={ACCOUNT} onCancel={vi.fn()} onSaved={onSaved} />,
     );
 
-    fireEvent.change(screen.getByLabelText(/Display name/i), {
+    fireEvent.change(screen.getByLabelText(/Account Name/i), {
       target: { value: "" },
     });
     fireEvent.click(screen.getByRole("button", { name: /Save changes/i }));

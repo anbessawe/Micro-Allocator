@@ -1113,7 +1113,7 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       { onAccountDraftChange: vi.fn() },
     );
     expect(screen.getByLabelText("Institution")).toHaveValue("EveryDay");
-    expect(screen.getByLabelText("Display name")).toHaveValue("My Checking");
+    expect(screen.getByLabelText("Account Name")).toHaveValue("My Checking");
   });
 
   it("Edit on a saved draft reopens the form from the parser (entry drops)", () => {
@@ -1199,7 +1199,7 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       },
       { onAccountDraftChange },
     );
-    fireEvent.change(screen.getByLabelText("Display name"), {
+    fireEvent.change(screen.getByLabelText("Account Name"), {
       target: { value: "Capital One" },
     });
     expect(onAccountDraftChange).toHaveBeenCalledWith(

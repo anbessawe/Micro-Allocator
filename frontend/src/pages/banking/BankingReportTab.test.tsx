@@ -112,6 +112,24 @@ const RECONCILIATION: ReconciliationResponse = {
 function stubApiGet(overrides: Record<string, unknown> = {}) {
   const responses: Record<string, unknown> = {
     "/api/accounts": ACCOUNTS,
+    // §12.7zvv: the Financial-institution list — the row's stamped FK
+    // resolves through it (the grid fetches the entity tier).
+    "/api/accounts/institutions": {
+      institutions: [
+        {
+          id: 1,
+          canonical_name: "Bank of America",
+          aliases: ["BOA"],
+          created_at: "2026-01-01T00:00:00",
+        },
+        {
+          id: 2,
+          canonical_name: "Navy Federal Credit Union",
+          aliases: ["NFCU"],
+          created_at: "2026-01-01T00:00:00",
+        },
+      ],
+    },
     "/api/accounts/reconciliation": RECONCILIATION,
     // §12.7zl: the transfer-flow chart's fetch — two months of totals.
     "/api/accounts/transfers/monthly": {
@@ -170,8 +188,11 @@ function stubApiGet(overrides: Record<string, unknown> = {}) {
         account_id: 1,
         source_id: null,
         bucket: "payment",
+        // §12.7zvv: the Financial-institution column rides the stamped
+        // FK (the grid resolves it through the institutions list).
+        financial_institution_id: 1,
         // §12.7zxs: the provenance columns ride the fixtures — the
-        // grid renders ID / Batch / Recorded from them.
+        // grid renders ID / Imported-from / Audit from them.
         import_batch_id: 7,
         created_at: "2026-12-20T08:00:00",
       },
@@ -192,6 +213,7 @@ function stubApiGet(overrides: Record<string, unknown> = {}) {
         // fixture leg carries its pair link so it files under Transfers.
         transfer_pair_id: 2,
         direction: "inflow",
+        financial_institution_id: 1,
         import_batch_id: 7,
         created_at: "2026-12-18T08:00:00",
       },
@@ -303,43 +325,63 @@ describe("BankingReportTab", () => {
     // transfer-category row to Transfers (regardless of its sign).
     const row = firstDataRow();
     const cells = within(row).getAllByRole("cell");
-    // §12.7zou: index 0 = the selection checkbox; 1 ID, 2 Date,
-    // 3 Description, 4 Amount, 5 Account, 6 Category, 7 Subcategory,
-    // 8 Child support, 9 Source, 10 Income source (§12.7zxm), 11 Bucket,
-    // 12 Leg, 13 Where to (§12.7zou), 14 Transfer type (§12.7zou),
-    // 15 Direction (§12.7zou), 16 Bound (§12.7zou), 17 Batch, 18 Notes,
-    // 19 Recorded, 20 "Goes to", 21 Edit.
-    expect(cells[20]?.textContent).toBe("Payments");
+    // §12.7zou/zvu/zvv: index 0 = the selection checkbox; 1 ID, 2 Date,
+    // 3 Description, 4 Amount, 5 Account, 6 Account type (§12.7zvu),
+    // 7 Account # (§12.7zvv), 8 Financial institution (§12.7zvv),
+    // 9 Category, 10 Subcategory, 11 Child support, 12 Source,
+    // 13 Income source (§12.7zxm), 14 Bucket, 15 Leg, 16 Bound (the
+    // leg's counterpart account — §12.7zvu's rename of "Where to"),
+    // 17 Transfer type (§12.7zou), 18 Direction (§12.7zou),
+    // 19 Imported from (§12.7zvv's rename of "Batch"), 20 Notes,
+    // 21 Audit (§12.7zvv's rename of "Recorded"), 22 "Goes to", 23 Edit.
+    expect(cells[22]?.textContent).toBe("Payments");
     // §12.7zxm: the Income-source column shows "—" for an unbound row
     // (and the seeded source's name for a bound one).
-    expect(cells[10]?.textContent).toBe("—");
+    expect(cells[13]?.textContent).toBe("—");
     // §12.7zxs: the provenance columns — the ID column carries the row's
-    // database id, the Batch column the batch's filename (joined from
-    // import_batch_id), the Notes column the row's notes, the Leg column
-    // the transfer pairing state.
+    // database id, the Imported-from column the batch's filename (joined
+    // from import_batch_id), the Notes column the row's notes, the Leg
+    // column the transfer pairing state.
     expect(cells[1]?.textContent).toBe("1");
-    expect(cells[17]?.textContent).toBe("statement_45.pdf");
-    expect(cells[18]?.textContent).toBe("—");
-    expect(cells[12]?.textContent).toBe("—");
+    expect(cells[19]?.textContent).toBe("statement_45.pdf");
+    expect(cells[20]?.textContent).toBe("—");
+    expect(cells[15]?.textContent).toBe("—");
     // §12.7zou: the grocery row — a non-transfer row: "Payment" type,
-    // an Outflow direction (negative amount), the bound checking account.
-    expect(cells[14]?.textContent).toBe("Payment");
-    expect(cells[15]?.textContent).toBe("Outflow");
-    expect(cells[16]?.textContent).toBe("BOA Checking (account)");
+    // an Outflow direction (negative amount).
+    expect(cells[17]?.textContent).toBe("Payment");
+    expect(cells[18]?.textContent).toBe("Outflow");
+    // §12.7zvu: the Account-type column shows the bound account's kind
+    // in human words (the fixture row binds the checking account).
+    expect(cells[6]?.textContent).toBe("Checking");
+    // §12.7zvv: the Account-number column carries the account number the
+    // import identified (the bound account's number).
+    expect(cells[7]?.textContent).toBe("334028955110");
+    // §12.7zvv: the Financial-institution column shows the row's stamped
+    // institution (the fixture's FK resolves through the institutions
+    // list to "Bank of America").
+    expect(cells[8]?.textContent).toBe("Bank of America");
+    // §12.7zvv: the Audit column reads "Imported <created_at>" for a
+    // fresh row (no updated_at on the fixture).
+    expect(cells[21]?.textContent).toContain("Imported");
     const secondRow = screen.getByText("PAYMENT FROM CHK 5110").closest("tr");
     expect(secondRow).not.toBeNull();
     const secondCells = within(secondRow as HTMLElement).getAllByRole("cell");
-    expect(secondCells[20]?.textContent).toBe("Transfers");
+    expect(secondCells[22]?.textContent).toBe("Transfers");
     // The transfer-category row's Leg column reads Paired (its
     // transfer_pair_id is set).
-    expect(secondCells[12]?.textContent).toBe("Paired");
-    expect(secondCells[18]?.textContent).toBe("Paired leg");
+    expect(secondCells[15]?.textContent).toBe("Paired");
+    expect(secondCells[20]?.textContent).toBe("Paired leg");
     // §12.7zou: the transfer row — "Transfer" type, an Inflow direction
-    // (positive amount), and its Where-to column resolves the paired leg
+    // (positive amount), and its Bound column resolves the paired leg
     // to the Transfer's counterpart side (the mortgage account).
-    expect(secondCells[14]?.textContent).toBe("Transfer");
-    expect(secondCells[15]?.textContent).toBe("Inflow");
-    expect(secondCells[13]?.textContent).toBe("BOA Checking");
+    expect(secondCells[17]?.textContent).toBe("Transfer");
+    expect(secondCells[18]?.textContent).toBe("Inflow");
+    expect(secondCells[16]?.textContent).toBe("BOA Checking");
+    // §12.7zvu: the transfer row's account type is the checking kind.
+    expect(secondCells[6]?.textContent).toBe("Checking");
+    // §12.7zvv: the transfer row's institution + account number.
+    expect(secondCells[8]?.textContent).toBe("Bank of America");
+    expect(secondCells[7]?.textContent).toBe("334028955110");
 
     // The view tabs partition the rows: the transfer row destinations as
     // Transfers (one), Incomes zero, Payments the grocery row.
@@ -464,16 +506,18 @@ describe("BankingReportTab", () => {
     // Category column also reads "Refund" — scope to the cell row).
     const row = firstDataRow();
     const cells = within(row).getAllByRole("cell");
-    // §12.7zou: index 0 = the selection checkbox; 1 ID, 2 Date,
-    // 3 Description, 4 Amount, 5 Account, 6 Category, 7 Subcategory,
-    // 8 Child support, 9 Source, 10 Income source, 11 Bucket, 12 Leg,
-    // 13 Where to, 14 Transfer type, 15 Direction, 16 Bound, 17 Batch,
-    // 18 Notes, 19 Recorded, 20 "Goes to", 21 Edit.
-    expect(cells[10]?.textContent).toBe("Refund");
+    // §12.7zou/zvu/zvv: index 0 = the selection checkbox; 1 ID, 2 Date,
+    // 3 Description, 4 Amount, 5 Account, 6 Account type (§12.7zvu),
+    // 7 Account # (§12.7zvv), 8 Financial institution (§12.7zvv),
+    // 9 Category, 10 Subcategory, 11 Child support, 12 Source,
+    // 13 Income source, 14 Bucket, 15 Leg, 16 Bound, 17 Transfer type,
+    // 18 Direction, 19 Imported from, 20 Notes, 21 Audit, 22 "Goes to",
+    // 23 Edit.
+    expect(cells[13]?.textContent).toBe("Refund");
 
     // Clear the binding through the cell's dropdown ("— none —"): the
     // in-place editor opens on a double-click (§12.7zw-next).
-    const incomeCell = cells[10];
+    const incomeCell = cells[13];
     expect(incomeCell).not.toBeNull();
     fireEvent.doubleClick(incomeCell as HTMLElement);
     fireEvent.click(screen.getByLabelText("Edit Income source"));

@@ -10,7 +10,7 @@ import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
-import { accountDisplayName } from "@/lib/accounts";
+import { accountDisplayName, accountKindLabel } from "@/lib/accounts";
 import { batchDisplayName } from "@/lib/imports";
 import {
   formatDate,
@@ -24,6 +24,7 @@ import type {
   Account,
   AccountsResponse,
   Category,
+  FinancialInstitutionsResponse,
   ImportBatch,
   IncomeSourcesResponse,
   Transaction,
@@ -75,13 +76,31 @@ import type {
  *
  * §12.7zou — the TWO account meanings, the user's 2026-12-27 ask: the
  * **Account** column holds the account the statement was PULLED INTO
- * (always a bank account — the ``account_id`` binding); the new
- * **Where to** column holds where an OUTFLOW was recorded (the paired
- * transfer's other side — a different account, a loan or a mortgage),
- * derived from the same ``transfers`` ledger the Banking report reads
+ * (always a bank account — the ``account_id`` binding); the **Bound**
+ * column (§12.7zvu: renamed from "Where to" — the same rule) holds where
+ * an OUTFLOW was recorded (the paired transfer's other side — a
+ * different account, a loan or a mortgage), derived from the same
+ * ``transfers`` ledger the Banking report reads
  * (``/api/accounts/transfers``): the leg's direction picks the side
  * (``outflow`` → ``to_account``, ``inflow`` → ``from_account``), and a
  * transfer-category row WITHOUT a pair link degrades to "Unpaired".
+ *
+ * §12.7zvu — the account-type column + the Bound rename, the user's
+ * 2026-12-27 asks: the **Account type** column (``deriveAccountTypeLabel``
+ * — the bound account's KIND in human words: "Checking" / "Savings" /
+ * "Credit card" / "Mortgage" …) REPLACES the old "Bound" column (the
+ * account name + kind-group — redundant with the Account column now that
+ * the kind has its own column); "Bound" itself is RENAMED ONTO the
+ * counterpart column (the old "Where to") — the leg's destination
+ * account for a transfer row.
+ *
+ * §12.7zvv — the financial-institution tier, the user's 2026-12-27 asks:
+ * the **Account #** column (the account number the import identified),
+ * the **Financial institution** column (``deriveInstitutionLabel`` — the
+ * row's stamped institution FK, the entity tier above the accounts), the
+ * **Imported from** column (the §12.7zxs "Batch" column renamed — the
+ * batch's filename) and the **Audit** column (the §12.7zxs "Recorded"
+ * column renamed — "Imported … · edited …").
  */
 
 /** One view tab of the grid. The value EQUALS the derived destination
@@ -136,20 +155,21 @@ interface GridRow extends Transaction {
   /** Whether the row's category is a transfer category (is_transfer). */
   is_transfer_category: boolean;
   /** §12.7zxs: the import batch's filename ("" when unbound/no batch) —
-   *  the Batch column's display label. */
+   *  the Imported-from column's display label (§12.7zvv: the Batch
+   *  column renamed). */
   batch_label: string;
   /** §12.7zxs: the Leg column's display label — "Paired" (a completed
    *  transfer half), "Unpaired" (a transfer row without a pair link),
    *  "—" (not a transfer row). */
   leg_label: string;
-  /** §12.7zou: the Where-to column's display label — where a PAIRED
-   *  transfer leg's money ended up (the transfer's ``to_account`` side —
-   *  a different account, a loan or a mortgage); the counterpart's
-   *  display name when the leg is the outflow side, the counterpart's
-   *  name when it is the inflow side (both sides read the ledger),
-   *  "Unpaired" for a transfer row without a pair link, "—" for every
-   *  non-transfer row. */
-  where_to_label: string;
+  /** §12.7zvu: the Bound column's display label (renamed from §12.7zou's
+   *  "Where to" — the SAME rule) — where a PAIRED transfer leg's money
+   *  ended up: the transfer's counterpart side (a different account, a
+   *  loan or a mortgage) — the leg's ``direction`` stamp picks the side
+   *  (outflow → ``to_account``, inflow → ``from_account``), "Unpaired"
+   *  for a transfer row without a pair link, "—" for every non-transfer
+   *  row. */
+  bound_label: string;
   /** §12.7zou: the Transfer-type column's display label — "Transfer"
    *  (an ``is_transfer`` category row), "Refund" (the ``Refund``
    *  category) or "Payment" (every other row). */
@@ -158,10 +178,19 @@ interface GridRow extends Transaction {
    *  positive amount) or "Outflow" (a negative one); the same sign
    *  split the Incomes/Payments reports use. */
   direction_label: string;
-  /** §12.7zou: the Bound column's display label — what the row's
-   *  account binding is: "<account name> (account / mortgage / loan)"
-   *  for a bound row, "Unbound" otherwise. */
-  bound_label: string;
+  /** §12.7zvu: the Account-type column's display label — the bound
+   *  account's kind in human words ("Checking" / "Savings" /
+   *  "Credit card" / "Mortgage" …), "Unbound" when the row carries no
+   *  account binding. */
+  account_type_label: string;
+  /** §12.7zvv: the Financial-institution column's display label — the
+   *  row's stamped institution ("Capital One" / "NFCU" …), "—" when the
+   *  row carries no institution (manual rows until bound). */
+  institution_label: string;
+  /** §12.7zvv: the Account-number column's display label — the account
+   *  number the import IDENTIFIED for the row (the bound account's
+   *  number), "—" when unbound. */
+  account_number_label: string;
 }
 
 export function AllTransactionsTab() {
@@ -175,6 +204,15 @@ export function AllTransactionsTab() {
   );
   const accounts = useAsyncData<AccountsResponse>(
     () => api.get<AccountsResponse>("/api/accounts"),
+    [],
+  );
+  // §12.7zvv: the financial-institution list — the Financial-institution
+  // column joins a row's ``financial_institution_id`` to the entity's
+  // canonical name (the FK is the source of truth; the account's
+  // denormalized ``institution`` cache is the fallback). A missing/failed
+  // list degrades the column to the account's cache, never an error.
+  const institutions = useAsyncData<FinancialInstitutionsResponse>(
+    () => api.get<FinancialInstitutionsResponse>("/api/accounts/institutions"),
     [],
   );
   // §12.7zxm: the income sources for the Income-source column's edit
@@ -192,7 +230,7 @@ export function AllTransactionsTab() {
     () => api.get<ImportBatch[]>("/api/imports/batches"),
     [],
   );
-  // §12.7zou: the transfers ledger — the Where-to column joins a paired
+  // §12.7zou: the transfers ledger — the Bound column joins a paired
   // leg's ``transfer_pair_id`` to the Transfer row and picks the
   // counterpart side (the ``direction`` stamp decides which side the
   // leg is: outflow → ``to_account``, inflow → ``from_account``). A
@@ -212,6 +250,14 @@ export function AllTransactionsTab() {
     const categoryRows = categories.data ?? [];
     const accountRows = accounts.data?.accounts ?? [];
     const accountById = new Map(accountRows.map((row) => [row.id, row]));
+    // §12.7zvv: the institution-name lookup for the Financial-institution
+    // column (id → canonical name).
+    const institutionById = new Map(
+      (institutions.data?.institutions ?? []).map((institution) => [
+        institution.id,
+        institution.canonical_name,
+      ]),
+    );
     const transferNames = new Set(
       categoryRows.filter((row) => row.is_transfer).map((row) => row.name),
     );
@@ -219,7 +265,7 @@ export function AllTransactionsTab() {
     const batchById = new Map(
       (batches.data ?? []).map((batch) => [batch.id, batch]),
     );
-    // §12.7zou: the transfer lookup for the Where-to column — one row
+    // §12.7zou: the transfer lookup for the Bound column — one row
     // per inter-account move, keyed by the ledger Transfer id.
     const transferById = new Map(
       (transfers.data?.transfers ?? []).map((transfer) => [transfer.id, transfer]),
@@ -248,7 +294,7 @@ export function AllTransactionsTab() {
               ? batchDisplayName(batch)
               : `batch ${tx.import_batch_id}`,
         leg_label: deriveLegLabel(tx, transferNames),
-        where_to_label: deriveWhereToLabel(
+        bound_label: deriveBoundLabel(
           tx,
           transferNames,
           tx.transfer_pair_id != null ? transferById.get(tx.transfer_pair_id) : undefined,
@@ -256,10 +302,29 @@ export function AllTransactionsTab() {
         ),
         transfer_type_label: deriveTransferTypeLabel(tx, transferNames),
         direction_label: deriveDirectionLabel(tx),
-        bound_label: deriveBoundLabel(account),
+        account_type_label: deriveAccountTypeLabel(account),
+        // §12.7zvv: the Financial-institution column — the row's stamped
+        // FK resolves through the institution list; an unlisted id falls
+        // back to the bound account's denormalized institution cache.
+        institution_label: deriveInstitutionLabel(
+          tx.financial_institution_id,
+          institutionById,
+          account?.institution,
+        ),
+        // §12.7zvv: the Account-number column — the number the import
+        // identified (the bound account's account_number).
+        account_number_label:
+          account !== undefined ? account.account_number : "",
       };
     });
-  }, [transactions.data, categories.data, accounts.data, batches.data, transfers.data]);
+  }, [
+    transactions.data,
+    categories.data,
+    accounts.data,
+    batches.data,
+    transfers.data,
+    institutions.data,
+  ]);
 
   const visible = useMemo(
     () => (view === "All" ? rows : rows.filter((row) => row.destination === view)),
@@ -460,6 +525,53 @@ export function AllTransactionsTab() {
       edit: { kind: "select" as const, options: accountOptions() },
     },
     {
+      // §12.7zvu: the account-type column — the user's 2026-12-27 ask:
+      // the bound account's KIND (checking / savings / credit card /
+      // mortgage / investment / employer / other) shown in its own
+      // column. A pure derivation over the SAME account the Bound column
+      // reads (the accounts list the grid already fetches), so the two
+      // can never disagree; "Unbound" when the row carries no binding.
+      id: "account_type",
+      header: "Account type",
+      accessor: (row) => row.account_type_label,
+      width: "sm",
+    },
+    {
+      // §12.7zvv: the account-number column — the account NUMBER the
+      // import identified for the row (the bound account's number — the
+      // statement's account/card number the D11 parser read). "—" when
+      // the row is unbound.
+      id: "account_number",
+      header: "Account #",
+      accessor: (row) => row.account_number_label,
+      cell: (row) =>
+        row.account_number_label === "" ? (
+          <span className="text-muted-foreground">—</span>
+        ) : (
+          row.account_number_label
+        ),
+      width: "sm",
+    },
+    {
+      // §12.7zvv: the financial-institution column — the user's 2026-12-27
+      // ask: every transaction carries the FINANCIAL INSTITUTION it
+      // belongs to (the entity tier above the accounts — Capital One,
+      // NFCU, BOA). The row's stamped ``financial_institution_id``
+      // resolves through the institutions list; an unlisted id falls back
+      // to the bound account's denormalized institution cache. "—" when
+      // the row carries no institution (manual rows until bound).
+      id: "institution",
+      header: "Financial institution",
+      accessor: (row) => row.institution_label,
+      cell: (row) =>
+        row.institution_label === "—" ? (
+          <span className="text-muted-foreground">—</span>
+        ) : (
+          row.institution_label
+        ),
+      width: "sm",
+    },
+    {
       id: "category",
       header: "Category",
       accessor: (row) => row.category,
@@ -522,22 +634,21 @@ export function AllTransactionsTab() {
       width: "sm",
     },
     {
-      // §12.7zou: the Where-to column — the user's 2026-12-27 ask: the
-      // Account column holds the account the statement was PULLED INTO
-      // (always a bank account); this column holds where an OUTFLOW was
-      // recorded — the paired transfer's counterpart side (a different
+      // §12.7zvu: the Bound column (renamed from §12.7zou's "Where to" —
+      // the same rule): the LEG BOUND — where a paired transfer's money
+      // ended up, the paired transfer's counterpart side (a different
       // account, a loan or a mortgage). Derived from the transfers
       // ledger: the leg's ``direction`` stamp picks the side (outflow →
       // ``to_account``, inflow → ``from_account``). "Unpaired" for a
       // transfer row without a pair link; "—" for every other row.
-      id: "where_to",
-      header: "Where to",
-      accessor: (row) => row.where_to_label,
+      id: "bound",
+      header: "Bound",
+      accessor: (row) => row.bound_label,
       cell: (row) =>
-        row.where_to_label === "—" ? (
+        row.bound_label === "—" ? (
           <span className="text-muted-foreground">—</span>
         ) : (
-          row.where_to_label
+          row.bound_label
         ),
       width: "sm",
     },
@@ -560,20 +671,12 @@ export function AllTransactionsTab() {
       width: "sm",
     },
     {
-      // §12.7zou: the Bound column — what the row's account binding is:
-      // "<account name> (account / mortgage / loan)" for a bound row,
-      // "Unbound" otherwise.
-      id: "bound",
-      header: "Bound",
-      accessor: (row) => row.bound_label,
-      width: "sm",
-    },
-    {
-      // §12.7zxs: the import batch's filename — the row's ``import_batch_id``
-      // joined against ``/api/imports/batches`` ("— manual —" when the row
-      // carries no batch).
+      // §12.7zvv: the imported-from column (the §12.7zxs "Batch" column
+      // renamed) — the import batch's FILENAME (the row's
+      // ``import_batch_id`` joined against ``/api/imports/batches``;
+      // "— manual —" when the row carries no batch).
       id: "batch",
-      header: "Batch",
+      header: "Imported from",
       accessor: (row) => row.batch_label,
       cell: (row) =>
         row.batch_label === "" ? (
@@ -593,11 +696,20 @@ export function AllTransactionsTab() {
       width: "lg",
     },
     {
-      // §12.7zxs: the row's audit timestamp (when it entered the ledger).
-      id: "created_at",
-      header: "Recorded",
+      // §12.7zvv: the audit column (the §12.7zxs "Recorded" column
+      // renamed) — when the row entered the ledger AND when it was last
+      // edited: "Imported <created_at>" for a fresh row, "Imported … ·
+      // edited <updated_at>" once the row was edited.
+      id: "audit",
+      header: "Audit",
       accessor: (row) => row.created_at ?? "",
-      cell: (row) => (row.created_at ? formatDateTime(row.created_at) : "—"),
+      cell: (row) => {
+        if (row.created_at == null) return "—";
+        const imported = `Imported ${formatDateTime(row.created_at)}`;
+        return row.updated_at != null
+          ? `${imported} · edited ${formatDateTime(row.updated_at)}`
+          : imported;
+      },
       width: "sm",
     },
     {
@@ -770,10 +882,12 @@ export function deriveLegLabel(
 }
 
 /**
- * §12.7zou: the Where-to column's display rule — the user's 2026-12-27
- * ask: the **Account** column holds the account the statement was pulled
- * INTO (always a bank account), and where the money ENDED lives in its
- * own column. The rule:
+ * §12.7zou/zvu: the Bound column's display rule — the LEG BOUND: where
+ * the transfer leg's money ended. The §12.7zvu rename ("Where to" →
+ * "Bound" — the same rule): the **Account** column holds the account the
+ * statement was pulled INTO (always a bank account), and this column
+ * holds where an OUTFLOW was recorded — the paired transfer's other
+ * side. The rule:
  *
  * - **"—"** — a row that is not a transfer row at all;
  * - **"Unpaired"** — a transfer-category row WITHOUT a pair link (the
@@ -793,7 +907,7 @@ export function deriveLegLabel(
  * ``accountById`` the accounts lookup for the display names. Exported
  * for the unit tests.
  */
-export function deriveWhereToLabel(
+export function deriveBoundLabel(
   tx: Pick<Transaction, "category" | "transfer_pair_id" | "account_id" | "direction">,
   transferNames: ReadonlySet<string>,
   transfer: TransferRow | undefined,
@@ -822,7 +936,7 @@ export function deriveWhereToLabel(
  * a Transfer, a Refund or a Payment.
  *
  * - **"Transfer"** — the row's category is an ``is_transfer`` name (the
- *   same set the destination/Leg/Where-to derivations read);
+ *   same set the destination/Leg/Bound derivations read);
  * - **"Refund"** — the ``Refund`` category (the §12.7c sign-agnostic
  *   refund family — its own Refunds tab);
  * - **"Payment"** — every other row.
@@ -858,29 +972,51 @@ export function deriveDirectionLabel(
 }
 
 /**
- * §12.7zou: the Bound column's display rule — what the row's ACCOUNT
- * binding is: the bound account's display name plus its kind in
- * parentheses ("BOA Checking (account)", "NFCU Mortgage (mortgage)",
- * "NFCU Auto Loan (loan)"), or **"Unbound"** when ``account_id`` is
- * null or the account is missing from the list. The kind vocabulary
- * collapses to three words — every banking kind is an ``(account)``,
- * the mortgage kind reads ``(mortgage)``, and every debt kind
- * (credit_card/employer/investment/other) reads ``(loan)``.
+ * §12.7zvu: the Account-type column's display rule — the user's
+ * 2026-12-27 ask ("the transaction table doesn't have account type, we
+ * should track that too"): the bound account's KIND in human words, from
+ * the SAME account the Bound column reads — "Checking" / "Savings" /
+ * "Credit card" / "Mortgage" / "Investment" / "Employer / payroll" /
+ * "Other" (the ``accountKindLabel`` vocabulary — an unknown kind falls
+ * back to its capitalized raw value, same contract as the accounts
+ * grids), or **"Unbound"** when ``account_id`` is null or the account is
+ * missing from the list. A deterministic derivation over the accounts
+ * list the grid already fetches — it can never disagree with Bound.
  *
- * ``account`` is the row's bound account (undefined when unbound);
- * ``accountById`` the full accounts lookup (the memo's ``account_id``
- * → Account map). Exported for the unit tests.
+ * ``account`` is the row's bound account (undefined when unbound).
+ * Exported for the unit tests.
  */
-export function deriveBoundLabel(account: Account | undefined): string {
+export function deriveAccountTypeLabel(account: Account | undefined): string {
   if (account === undefined) return "Unbound";
-  const kind =
-    account.kind === "mortgage"
-      ? "mortgage"
-      : account.kind === "credit_card" ||
-          account.kind === "employer" ||
-          account.kind === "investment" ||
-          account.kind === "other"
-        ? "loan"
-        : "account";
-  return `${accountDisplayName(account)} (${kind})`;
+  return accountKindLabel(account.kind);
+}
+
+/**
+ * §12.7zvv: the Financial-institution column's display rule — the user's
+ * 2026-12-27 ask: every transaction carries the FINANCIAL INSTITUTION it
+ * belongs to (the entity tier above the accounts — Capital One, NFCU,
+ * BOA). The row's stamped ``financial_institution_id`` resolves through
+ * the institutions list (the FK is the source of truth — the alias
+ * families mean "NFCU" and "Navy Federal Credit Union" read as ONE
+ * entity); an id missing from the list falls back to the bound account's
+ * denormalized ``institution`` cache (never a crash), and a row with no
+ * stamped id reads **"—"** (manual rows until bound).
+ *
+ * ``institutionId`` is the row's stamped FK (null when unstamped);
+ * ``institutionById`` the id → canonical-name lookup; ``accountInstitution``
+ * the bound account's cached institution name (undefined when unbound).
+ * Exported for the unit tests.
+ */
+export function deriveInstitutionLabel(
+  institutionId: number | null | undefined,
+  institutionById: ReadonlyMap<number, string>,
+  accountInstitution?: string,
+): string {
+  if (institutionId != null) {
+    const name = institutionById.get(institutionId);
+    if (name !== undefined && name !== "") return name;
+  }
+  return accountInstitution !== undefined && accountInstitution !== ""
+    ? accountInstitution
+    : "—";
 }
