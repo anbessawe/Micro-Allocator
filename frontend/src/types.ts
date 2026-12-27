@@ -99,6 +99,8 @@ export interface TradingModeResponse {
   ledger_reset: boolean;
 }
 
+export type BucketValue = "deposit" | "payment" | "loan";
+
 export interface Category {
   id: number;
   name: string;
@@ -117,7 +119,7 @@ export interface Category {
    *  ``loan``) — the relatedness grouping the import pipeline tags
    *  transactions with. Optional so locally-built fixtures stay valid;
    *  the API always sends it (defaults to ``"payment"``). */
-  bucket?: "deposit" | "payment" | "loan";
+  bucket?: BucketValue;
   parent_category: string | null;
   /** Exact-name row count summed across transactions, merchant rules and
    *  recurring entries (``GET /api/tracker/categories``; 0 for locally
@@ -146,7 +148,7 @@ export interface Transaction {
   source_id?: number | null;
   /** §12.7zo: the import-time bucket tag (``deposit``/``payment``/
    *  ``loan``); null when nothing identified a bucket at commit. */
-  bucket?: "deposit" | "payment" | "loan" | null;
+  bucket?: BucketValue | null;
 }
 
 /**
@@ -165,6 +167,10 @@ export interface TransactionUpdate {
   notes: string;
   account_id: number | null;
   source_id: number | null;
+  /** §12.7zxk: the direction bucket tag; null clears it. Required — the
+   *  PUT is a full-row replace, so every payload site pre-fills it from
+   *  the row (omitting it would null an imported bucket). */
+  bucket: BucketValue | null;
 }
 
 export interface RecurringEntry {

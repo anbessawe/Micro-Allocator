@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BankingReportTab } from "@/pages/banking/BankingReportTab";
+import { firstDataRow } from "@/test/grid";
 import { api } from "@/lib/api";
 import type {
   AccountsResponse,
@@ -121,6 +122,44 @@ function stubApiGet(overrides: Record<string, unknown> = {}) {
       total_transfers: "300.00",
       transfer_count: 1,
     },
+    // §12.7zxk: the all-transactions card's fetches — the ledger, the
+    // categories (the transfer flag drives the destination derivation)
+    // and the accounts (the mortgage derivation + the account column).
+    "/api/tracker/transactions": [
+      {
+        id: 1,
+        date: "2026-12-20T00:00:00",
+        description: "PUBLIX #1777",
+        amount: "-20.29",
+        category: "Groceries",
+        subcategory: "",
+        is_child_support: false,
+        source: "Statement",
+        notes: "",
+        account_id: 1,
+        source_id: null,
+        bucket: "payment",
+      },
+      {
+        id: 2,
+        date: "2026-12-18T00:00:00",
+        description: "PAYMENT FROM CHK 5110",
+        amount: "483.33",
+        category: "Transfers",
+        subcategory: "",
+        is_child_support: false,
+        source: "Statement",
+        notes: "",
+        account_id: 1,
+        source_id: null,
+        bucket: "deposit",
+      },
+    ],
+    "/api/tracker/categories": [
+      { id: 1, name: "Groceries", description: "", is_income: false },
+      { id: 2, name: "Transfers", description: "", is_income: false, is_transfer: true },
+      { id: 3, name: "Other Income", description: "", is_income: true },
+    ],
     ...overrides,
   };
   vi.mocked(api.get).mockImplementation(((path: string) =>
@@ -165,11 +204,68 @@ describe("BankingReportTab", () => {
     // The transfers card fetched the ledger.
     expect(api.get).toHaveBeenCalledWith("/api/accounts/transfers");
     expect(api.get).toHaveBeenCalledWith("/api/accounts/reconciliation");
+    // §12.7zxk: the all-transactions card fetched the full ledger + the
+    // categories/accounts it derives the destination from.
+    expect(api.get).toHaveBeenCalledWith("/api/tracker/transactions");
+    expect(api.get).toHaveBeenCalledWith("/api/tracker/categories");
     // §12.7zl: the transfer-flow chart renders the monthly totals.
     expect(
       screen.getByRole("img", { name: "Monthly transfer totals" }),
     ).toBeInTheDocument();
     expect(screen.getByText("Transfer flow over time")).toBeInTheDocument();
+  });
+
+  it("renders the all-transactions grid with destinations, tabs and bulk edits (§12.7zxk)", async () => {
+    stubApiGet();
+    vi.mocked(api.put).mockResolvedValue({ id: 1 } as never);
+    render(<BankingReportTab />);
+
+    await waitFor(
+      () => {
+        expect(screen.getByText("All transactions")).toBeInTheDocument();
+        expect(screen.getByText("PUBLIX #1777")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+
+    // The destination column: the grocery row goes to Payments, the
+    // transfer-category row to Transfers (regardless of its sign).
+    const row = firstDataRow();
+    const cells = within(row).getAllByRole("cell");
+    // Index 0 = the selection checkbox; 1 Date, 2 Description,
+    // 3 Amount, 4 Account, 5 Category, 6 Subcategory, 7 Source,
+    // 8 Bucket, 9 "Goes to".
+    expect(cells[9]?.textContent).toBe("Payments");
+    const secondRow = screen.getByText("PAYMENT FROM CHK 5110").closest("tr");
+    expect(secondRow).not.toBeNull();
+    const secondCells = within(secondRow as HTMLElement).getAllByRole("cell");
+    expect(secondCells[9]?.textContent).toBe("Transfers");
+
+    // The view tabs partition the rows: the transfer row destinations as
+    // Transfers (one), Incomes zero, Payments the grocery row.
+    expect(screen.getByRole("button", { name: "Incomes (0)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Payments (1)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Transfers (1)" })).toBeInTheDocument();
+    // Switching to Transfers hides the grocery row.
+    fireEvent.click(screen.getByRole("button", { name: "Transfers (1)" }));
+    await waitFor(() => {
+      expect(screen.queryByText("PUBLIX #1777")).toBeNull();
+      expect(screen.getByText("PAYMENT FROM CHK 5110")).toBeInTheDocument();
+    });
+
+    // Bulk-apply Bucket to the single remaining selected row: one PUT
+    // carrying the full-row body with the new bucket.
+    fireEvent.click(screen.getByLabelText("Select all rows"));
+    fireEvent.click(screen.getByLabelText("Apply Bucket to selected"));
+    fireEvent.click(screen.getAllByText("Loan").at(-1) as HTMLElement);
+    await waitFor(() => {
+      expect(api.put).toHaveBeenCalledTimes(1);
+    });
+    expect(vi.mocked(api.put).mock.calls[0]?.[0]).toBe(
+      "/api/tracker/transactions/2",
+    );
+    const body = vi.mocked(api.put).mock.calls[0]?.[1] as { bucket: string | null };
+    expect(body.bucket).toBe("loan");
   });
 
   it("flags the reconciliation summary when a transfer is flagged", async () => {

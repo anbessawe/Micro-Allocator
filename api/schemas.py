@@ -430,6 +430,11 @@ class TransactionCreate(BaseModel):
     #: income-category transactions; the service validates each name
     #: against the ``kv_state`` vocabulary.
     allocations: List[IncomeAllocationEntry] = Field(default_factory=list)
+    #: §12.7zxk: the direction bucket tag (``deposit``/``payment``/``loan``);
+    #: null leaves the row untagged. The import path derives it at commit
+    #: (account kind + sign, else the category's bucket); a manual entry may
+    #: set it explicitly.
+    bucket: Optional[Literal["deposit", "payment", "loan"]] = None
 
     @field_validator("amount", mode="before")
     @classmethod
@@ -469,6 +474,10 @@ class TransactionUpdate(BaseModel):
     #: S4 (§5.1/R1): the income source this deposit belongs to; null
     #: leaves it ``Unassigned`` in the waterfall.
     source_id: Optional[int] = None
+    #: §12.7zxk: the direction bucket tag (``deposit``/``payment``/``loan``);
+    #: null clears the tag. Full-row PUT — the UI pre-fills this from the
+    #: row, so omitting it would silently null an imported bucket.
+    bucket: Optional[Literal["deposit", "payment", "loan"]] = None
 
     @field_validator("amount", mode="before")
     @classmethod

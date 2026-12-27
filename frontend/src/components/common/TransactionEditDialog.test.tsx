@@ -201,9 +201,52 @@ describe("TransactionEditDialog", () => {
         notes: "",
         account_id: 7,
         source_id: null,
+        // §12.7zxk: the full-row PUT carries the bucket; an untagged row
+        // sends null.
+        bucket: null,
       });
     });
     expect(onSaved).toHaveBeenCalled();
+  });
+
+  it("edits the bucket and PUTs it (§12.7zxk)", async () => {
+    // A tagged row: the dialog pre-fills the bucket from it.
+    const tagged: EditableTransactionRow = { ...ROW, bucket: "payment" };
+    vi.mocked(api.put).mockResolvedValue({ ...tagged, bucket: "loan" } as never);
+    render(
+      <TransactionEditDialog
+        row={tagged}
+        categories={CATEGORIES}
+        categoriesLoading={false}
+        categoriesError={null}
+        onRetryCategories={vi.fn()}
+        onCancel={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    // The trigger shows the row's tag; open it and pick Loan.
+    await waitFor(() => {
+      expect(document.querySelector("[aria-label='Bucket']")).not.toBeNull();
+    });
+    const trigger = document.querySelector("[aria-label='Bucket']") as HTMLElement;
+    expect(trigger).toHaveTextContent("Payment");
+    fireEvent.click(trigger);
+    await waitFor(() => {
+      expect(screen.getAllByText("Loan").length).toBeGreaterThan(0);
+    });
+    fireEvent.click(screen.getAllByText("Loan").at(-1) as HTMLElement);
+    await waitFor(() => {
+      expect(trigger).toHaveTextContent("Loan");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => {
+      expect(api.put).toHaveBeenCalledWith(
+        "/api/tracker/transactions/42",
+        expect.objectContaining({ bucket: "loan" }),
+      );
+    });
   });
 
   it("surfaces the backend 400 detail inside the dialog", async () => {

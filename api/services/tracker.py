@@ -348,6 +348,7 @@ def create_transaction(db: Session, payload: TransactionCreate) -> Transaction:
         notes=payload.notes.strip(),
         account_id=payload.account_id,
         source_id=payload.source_id,
+        bucket=payload.bucket,
     )
     db.add(transaction)
     db.flush()
@@ -409,6 +410,7 @@ def update_transaction(db: Session, transaction_id: int, payload: TransactionUpd
     transaction.notes = payload.notes.strip()
     transaction.account_id = payload.account_id
     transaction.source_id = payload.source_id
+    transaction.bucket = payload.bucket
     db.commit()
     db.refresh(transaction)
     return transaction

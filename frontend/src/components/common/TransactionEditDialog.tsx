@@ -54,6 +54,8 @@ export interface EditableTransactionRow {
   notes: string;
   source_id?: number | null;
   account_id?: number | null;
+  /** §12.7zxk: the direction bucket tag (null = untagged). */
+  bucket?: "deposit" | "payment" | "loan" | null;
 }
 
 export function TransactionEditDialog({
@@ -129,6 +131,7 @@ export function TransactionEditDialog({
         notes: form.notes.trim(),
         account_id: form.account_id,
         source_id: form.source_id,
+        bucket: form.bucket,
       };
       await api.put<Transaction>(`/api/tracker/transactions/${row.id}`, payload);
       onSaved();
@@ -301,6 +304,35 @@ export function TransactionEditDialog({
               </Select>
             )}
           </Field>
+          <Field
+            label="Bucket"
+            htmlFor="edit-tx-bucket"
+            hint="Which world this row belongs to — deposit in, payment out, loan servicing."
+          >
+            <Select
+              value={form.bucket === null ? "none" : form.bucket}
+              onValueChange={(value) =>
+                setForm((prev) => ({
+                  ...prev,
+                  bucket:
+                    value === "none"
+                      ? null
+                      : (value as NonNullable<typeof form.bucket>),
+                }))
+              }
+              disabled={busy}
+            >
+              <SelectTrigger id="edit-tx-bucket" aria-label="Bucket">
+                <SelectValue placeholder="None" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="deposit">Deposit</SelectItem>
+                <SelectItem value="payment">Payment</SelectItem>
+                <SelectItem value="loan">Loan</SelectItem>
+                <SelectItem value="none">— none — (untagged)</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
           <Field label="Notes" htmlFor="edit-tx-notes" className="sm:col-span-2">
             <Textarea
               id="edit-tx-notes"
@@ -390,5 +422,6 @@ function draftFromRow(row: EditableTransactionRow) {
     notes: row.notes,
     source_id: row.source_id ?? null,
     account_id: row.account_id ?? null,
+    bucket: row.bucket ?? null,
   };
 }

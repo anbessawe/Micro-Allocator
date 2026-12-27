@@ -1103,3 +1103,112 @@ def test_create_category_honors_an_explicit_bucket(client: TestClient) -> None:
     )
     assert response.status_code == 201, response.text
     assert response.json()["bucket"] == "loan"
+
+
+# ---------------------------------------------------------------------------
+# §12.7zxk: the transaction bucket edit path (create/update payloads)
+# ---------------------------------------------------------------------------
+
+
+def test_create_transaction_accepts_an_explicit_bucket(client: TestClient) -> None:
+    """A manual entry may carry its direction bucket (the Banking all-
+    transactions grid writes it); the response echoes it."""
+    _login(client)
+    response = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": "2026-12-15T00:00:00",
+            "description": "Car loan payment",
+            "amount": "-450.00",
+            "category": "Debt Payments",
+            "bucket": "loan",
+        },
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["bucket"] == "loan"
+
+
+def test_create_transaction_without_a_bucket_stays_untagged(client: TestClient) -> None:
+    """The legacy path (no bucket in the payload) keeps the row untagged —
+    the seed backfill or a later edit assigns one."""
+    _login(client)
+    response = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": "2026-12-15T00:00:00",
+            "description": "Salary deposit",
+            "amount": "5000.00",
+            "category": "Salary",
+        },
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["bucket"] is None
+
+
+def test_update_transaction_rewrites_the_bucket(client: TestClient) -> None:
+    """The full-row PUT edits the bucket end-to-end: set, then clear."""
+    _login(client)
+    created = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": "2026-12-15T00:00:00",
+            "description": "Salary deposit",
+            "amount": "5000.00",
+            "category": "Salary",
+        },
+    )
+    assert created.status_code == 201, created.text
+    transaction_id = created.json()["id"]
+
+    tagged = client.put(
+        f"/api/tracker/transactions/{transaction_id}",
+        json={
+            "date": "2026-12-15T00:00:00",
+            "description": "Salary deposit",
+            "amount": "5000.00",
+            "category": "Salary",
+            "bucket": "deposit",
+        },
+    )
+    assert tagged.status_code == 200, tagged.text
+    assert tagged.json()["bucket"] == "deposit"
+
+    cleared = client.put(
+        f"/api/tracker/transactions/{transaction_id}",
+        json={
+            "date": "2026-12-15T00:00:00",
+            "description": "Salary deposit",
+            "amount": "5000.00",
+            "category": "Salary",
+            "bucket": None,
+        },
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["bucket"] is None
+
+
+def test_update_transaction_rejects_an_unknown_bucket(client: TestClient) -> None:
+    """Only the three known buckets are accepted; anything else is a 400
+    (the Literal narrows the write path at the schema boundary)."""
+    _login(client)
+    created = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": "2026-12-15T00:00:00",
+            "description": "Salary deposit",
+            "amount": "5000.00",
+            "category": "Salary",
+        },
+    )
+    assert created.status_code == 201, created.text
+    response = client.put(
+        f"/api/tracker/transactions/{created.json()['id']}",
+        json={
+            "date": "2026-12-15T00:00:00",
+            "description": "Salary deposit",
+            "amount": "5000.00",
+            "category": "Salary",
+            "bucket": "savings",
+        },
+    )
+    assert response.status_code == 422, response.text

@@ -187,6 +187,7 @@ export function PaymentsReportTab() {
       notes: row.notes,
       account_id: row.account_id ?? null,
       source_id: row.source_id ?? null,
+      bucket: row.bucket ?? null,
     };
     switch (columnId) {
       case "category":
@@ -197,6 +198,9 @@ export function PaymentsReportTab() {
         break;
       case "source":
         payload.source = value;
+        break;
+      case "bucket":
+        payload.bucket = value === "" ? null : (value as TransactionUpdate["bucket"]);
         break;
       default:
         return;
@@ -312,6 +316,24 @@ export function PaymentsReportTab() {
             },
           }
         : {}),
+    },
+    {
+      // §12.7zxk: the direction bucket tag — editable (deposit/payment/
+      // loan or the untagged null).
+      id: "bucket",
+      header: "Bucket",
+      accessor: (row) => row.bucket ?? "",
+      cell: (row) => (row.bucket == null ? "—" : row.bucket),
+      width: "sm",
+      edit: {
+        kind: "select" as const,
+        options: [
+          { value: "deposit", label: "Deposit" },
+          { value: "payment", label: "Payment" },
+          { value: "loan", label: "Loan" },
+          { value: "", label: "— none — (untagged)" },
+        ],
+      },
     },
     { id: "notes", header: "Notes", accessor: (row) => row.notes, width: "lg" },
     {
