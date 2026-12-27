@@ -14,6 +14,7 @@ import { useMemo, useState } from "react";
 import { EmptyState, LoadingState } from "@/components/common/States";
 import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import { ProcessedGrid } from "@/components/imports/ProcessedGrid";
+import { MortgageActivityTable } from "@/components/mortgage/MortgageActivityTable";
 import { MortgagePaymentHistoryTable } from "@/components/mortgage/MortgagePaymentHistoryTable";
 import { formatDate, formatSignedMoney } from "@/lib/format";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -47,6 +48,7 @@ import {
   editableKeysFor,
   kindLabel,
   maskTin,
+  mortgageActivityRows,
   mortgagePaymentRows,
 } from "@/lib/documents";
 import type { BankRow } from "@/lib/documents";
@@ -771,6 +773,12 @@ export function DocumentImportItem({
       preview !== null && kind === "mortgage"
         ? mortgagePaymentRows(preview.fields)
         : [];
+    // §12.7zxn: the preview's Transaction Activity lines (same hide-when-
+    // empty contract).
+    const activityRows =
+      preview !== null && kind === "mortgage"
+        ? mortgageActivityRows(preview.fields)
+        : [];
     if (item.status === "checking") {
       return (
         <LoadingState
@@ -1254,7 +1262,10 @@ export function DocumentImportItem({
               )}
             </form>
             {kind === "mortgage" && (
-              <MortgagePaymentHistoryTable rows={paymentHistoryRows} />
+              <>
+                <MortgagePaymentHistoryTable rows={paymentHistoryRows} />
+                <MortgageActivityTable rows={activityRows} />
+              </>
             )}
           </div>
         )}

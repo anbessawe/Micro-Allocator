@@ -1362,6 +1362,8 @@ export interface MortgageStatement {
   escrow: string | null;
   remaining_balance: string | null;
   interest_rate_percent: string | null;
+  /** §12.7zxn: the loan's maturity date (Account Information section). */
+  maturity_date: string | null;
   source_sha256: string;
   created_at: string;
   /**
@@ -1374,6 +1376,10 @@ export interface MortgageStatement {
    * falls back to empty.
    */
   payments?: MortgagePaymentResponse[];
+  /** §12.7zxn: the statement's Transaction Activity lines (the backend's
+   * ``MortgageActivityResponse``); same list-response fallback contract
+   * as ``payments``. */
+  activity?: MortgageActivityResponse[];
 }
 
 /** One past-payment row of a committed mortgage statement's history. */
@@ -1383,6 +1389,22 @@ export interface MortgagePaymentResponse {
   escrow: string | null;
   total: string | null;
   ytd_interest: string | null;
+  /**
+   * §12.7zxn: the breakdown's "Paid Year to Date" column figures.
+   * Optional: rows captured before the slice (and the planner's
+   * ``model_copy`` replays) carry no YTD data — the table renders "—".
+   */
+  ytd_principal?: string | null;
+  ytd_escrow?: string | null;
+  ytd_total?: string | null;
+}
+
+/** One Transaction Activity line of a committed mortgage statement (§12.7zxn). */
+export interface MortgageActivityResponse {
+  date: string | null;
+  description: string;
+  charges: string | null;
+  payments: string | null;
 }
 
 /* --------------------------- §11.9 mortgage planner ------------------------ */

@@ -538,6 +538,10 @@ class MortgageStatement(Base):
     interest_rate_percent: Mapped[Optional[object]] = mapped_column(
         DecimalText(9, 4), nullable=True
     )
+    #: §12.7zxn: the loan's maturity date (the Account Information
+    #: section's "Maturity Date" line; nullable — the statement may print
+    #: none).
+    maturity_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     source_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
@@ -582,6 +586,49 @@ class MortgageStatementPayment(Base):
     ytd_interest: Mapped[Optional[object]] = mapped_column(
         MoneyColumn, nullable=True
     )
+    #: §12.7zxn: the breakdown's "Paid Year to Date" column figures —
+    #: the YTD totals the extraction used to drop (the user: "you can see
+    #: the YTD is 17,935.77 and it's ignoring that").
+    ytd_principal: Mapped[Optional[object]] = mapped_column(
+        MoneyColumn, nullable=True
+    )
+    ytd_escrow: Mapped[Optional[object]] = mapped_column(
+        MoneyColumn, nullable=True
+    )
+    ytd_total: Mapped[Optional[object]] = mapped_column(
+        MoneyColumn, nullable=True
+    )
+
+
+class MortgageStatementActivity(Base):
+    """One Transaction Activity line of a mortgage statement (§12.7zxn).
+
+    The statement's Transaction Activity ledger (e.g. NewRez's "Transaction
+    Activity (11/03/2026 - 12/04/2026)" — Date / Description / Charges /
+    Payments) lands here instead of vanishing. Insert-only alongside the
+    statement row — the parent's fingerprint upsert deletes the statement's
+    existing lines and re-inserts them (same replace contract as
+    :class:`MortgageStatementPayment`). ``ON DELETE CASCADE`` drops them
+    with the statement row.
+    """
+
+    __tablename__ = "mortgage_statement_activities"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    statement_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("mortgage_statements.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    #: The activity line's date (nullable — the line may print none).
+    activity_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    #: The line's description as printed on the statement.
+    description: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    #: The line's Charges amount (money applied out; MoneyColumn, nullable).
+    charges: Mapped[Optional[object]] = mapped_column(MoneyColumn, nullable=True)
+    #: The line's Payments amount (money paid in; MoneyColumn, nullable).
+    payments: Mapped[Optional[object]] = mapped_column(MoneyColumn, nullable=True)
 
 
 class DocumentImport(Base):

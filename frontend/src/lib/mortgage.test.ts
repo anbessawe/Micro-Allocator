@@ -21,6 +21,7 @@ function result(overrides: Partial<MortgagePlannerResponse> = {}): MortgagePlann
       escrow: "0.00",
       remaining_balance: "200000.00",
       interest_rate_percent: "6.0000",
+      maturity_date: null,
       source_sha256: "d".repeat(64),
       created_at: "2026-01-01T00:00:00Z",
     },

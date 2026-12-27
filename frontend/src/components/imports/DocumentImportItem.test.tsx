@@ -699,7 +699,7 @@ describe("DocumentImportItem — mortgage payment history", () => {
         editedFields: { lender: "PIEDMONT MORTGAGE" },
       },
     );
-    expect(screen.getByText("Payment history")).toBeInTheDocument();
+    expect(screen.getByText("Past payment breakdown")).toBeInTheDocument();
     // Bare ISO dates render via formatDate (pinned to local midnight).
     expect(screen.getByText("Oct 01, 2026")).toBeInTheDocument();
     expect(screen.getByText("Nov 01, 2026")).toBeInTheDocument();
@@ -718,7 +718,7 @@ describe("DocumentImportItem — mortgage payment history", () => {
       { kind: "mortgage", fields: withoutHistory },
       { kind: "mortgage" },
     );
-    expect(screen.queryByText("Payment history")).not.toBeInTheDocument();
+    expect(screen.queryByText("Past payment breakdown")).not.toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
 });

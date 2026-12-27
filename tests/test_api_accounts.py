@@ -2286,6 +2286,11 @@ def test_debt_summary_loans_carry_the_statement_payment_history(
             "escrow": "899.24",
             "total": "2686.95",
             "ytd_interest": "787.71",
+            # §12.7zxn: the YTD breakdown columns (null when the row
+            # carries none).
+            "ytd_principal": None,
+            "ytd_escrow": None,
+            "ytd_total": None,
         }
     ]
 

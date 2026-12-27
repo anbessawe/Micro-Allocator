@@ -80,7 +80,7 @@ MORTGAGE_MAP = SectionMap(
             ),
         ),
         Section(
-            heading="Payment Summary / Regular Monthly Payment",
+            heading="Payment Summary / Amount Due / Regular Monthly Payment",
             feeds=(
                 "the due-payment fields only: total_payment, principal, "
                 "interest, escrow"
@@ -101,8 +101,31 @@ MORTGAGE_MAP = SectionMap(
                 "payment_date = the statement's last payment date (the "
                 "Transaction Activity's latest payment line, else the "
                 "statement date). The \"Paid Year to Date\" column is the "
-                "year-to-date totals — it never fills principal_and_interest "
-                "and is not its own row."
+                "year-to-date totals: ytd_principal = its Principal, "
+                "ytd_escrow = its Escrow, ytd_total = its Total — the "
+                "YTD figures never fill principal_and_interest and are "
+                "never their own row."
+            ),
+        ),
+        Section(
+            heading="Account Information / Outstanding Principal / Maturity Date",
+            feeds=(
+                "maturity_date — the loan's maturity date (ISO) when the "
+                "section prints one; the section's other figures "
+                "(outstanding principal, escrow/reserve balances, property "
+                "address, due date) are display-only — no schema field."
+            ),
+        ),
+        Section(
+            heading=(
+                "Transaction Activity (e.g. \"Transaction Activity "
+                "(11/03/2026 - 12/04/2026)\")"
+            ),
+            feeds=(
+                "activity_rows[] — one row per activity line (Date, "
+                "Description, Charges, Payments). The section's date-range "
+                "heading is context, never a row; a subtotal line is NOT "
+                "a transaction."
             ),
         ),
         Section(
@@ -118,6 +141,9 @@ MORTGAGE_MAP = SectionMap(
         "payments breakdown, no transaction ledger), payment_history is "
         "an EMPTY list — never synthesize a row from the Payment Summary "
         "or the Account Information.",
+        "When the statement prints NO Transaction Activity section, "
+        "activity_rows is an EMPTY list — never synthesize a row from "
+        "the Past Payments Breakdown.",
     ),
 )
 

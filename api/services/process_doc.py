@@ -42,6 +42,7 @@ from api.models import (
     ImportBatch,
     LedgerEntry,
     MortgageStatement,
+    MortgageStatementActivity,
     MortgageStatementPayment,
     TaxDocument,
     Transaction,
@@ -144,12 +145,16 @@ _MORTGAGE_MONEY_FIELDS = (
 )
 #: §slice A: the money fields on :class:`PaymentHistoryRow`, quantized to
 #: cents like every other money field (the ``payment_date`` is not money —
-#: it rides the statement-date parse instead).
+#: it rides the statement-date parse instead). §12.7zxn added the three
+#: year-to-date columns of the "Paid Year to Date" breakdown.
 _PAYMENT_HISTORY_MONEY_FIELDS = (
     "principal_and_interest",
     "escrow",
     "total",
     "ytd_interest",
+    "ytd_principal",
+    "ytd_escrow",
+    "ytd_total",
 )
 
 
@@ -746,12 +751,94 @@ class PaymentHistoryRow(BaseModel):
             "shows none."
         ),
     )
+    #: §12.7zxn: the statement's "Paid Year to Date" column figures. The
+    #: NewRez/NFCU breakdowns print BOTH columns side by side — the last
+    #: month's per-component figures (the row's own fields) AND the
+    #: year-to-date totals; before this slice the YTD column was dropped
+    #: entirely (the user: "you can see the YTD is 17,935.77 and it's
+    #: ignoring that").
+    ytd_principal: Optional[Decimal] = Field(
+        default=None,
+        description=(
+            "The year-to-date PRINCIPAL paid (the breakdown's \"Paid Year "
+            "to Date\" Principal figure); null when the row shows none."
+        ),
+    )
+    ytd_escrow: Optional[Decimal] = Field(
+        default=None,
+        description=(
+            "The year-to-date ESCROW paid (the breakdown's \"Paid Year to "
+            "Date\" Escrow figure); null when the row shows none."
+        ),
+    )
+    ytd_total: Optional[Decimal] = Field(
+        default=None,
+        description=(
+            "The year-to-date TOTAL paid (the breakdown's \"Paid Year to "
+            "Date\" Total figure); null when the row shows none."
+        ),
+    )
 
     @field_validator("payment_date", mode="before")
     @classmethod
     def _none_to_none(cls, value: object) -> Optional[str]:
         """Coerce a cleared date cell sent as JSON null to ``None``."""
         return None if value is None else str(value)
+
+
+class ActivityRow(BaseModel):
+    """Canonical item: ONE line of a mortgage statement's Transaction
+    Activity section (§12.7zxn).
+
+    The statement's Transaction Activity ledger (e.g. NewRez's
+    "Transaction Activity (11/03/2026 - 12/04/2026)" block — Date /
+    Description / Charges / Payments) lands here instead of vanishing.
+    The field descriptions ARE the extraction contract (they ride
+    ``model_json_schema()`` into the prompt). Charges and Payments are
+    decimal strings or null; the Charges column is money OUT (the
+    payment the servicer applied) and Payments is money IN — per the
+    statement's own column headers, not a sign convention.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    date: Optional[str] = Field(
+        default=None,
+        description=(
+            "The activity line's date as ISO (YYYY-MM-DD); null when the "
+            "line shows no date."
+        ),
+    )
+    description: str = Field(
+        default="",
+        description="The activity line's description as printed.",
+    )
+    charges: Optional[Decimal] = Field(
+        default=None,
+        description=(
+            "The line's Charges amount (money applied out of the loan, "
+            "e.g. a Regular Payment); null when the line shows none."
+        ),
+    )
+    payments: Optional[Decimal] = Field(
+        default=None,
+        description=(
+            "The line's Payments amount (money paid IN by the borrower); "
+            "null when the line shows none."
+        ),
+    )
+
+    @field_validator("date", mode="before")
+    @classmethod
+    def _none_to_none(cls, value: object) -> Optional[str]:
+        """Coerce a cleared date cell sent as JSON null to ``None``."""
+        return None if value is None else str(value)
+
+    @field_validator("description", mode="before")
+    @classmethod
+    def _none_to_empty(cls, value: object) -> object:
+        """Coerce a JSON null description to the empty string."""
+        return "" if value is None else value
 
 
 class MortgageFields(BaseModel):
@@ -823,6 +910,28 @@ class MortgageFields(BaseModel):
             "never fills total_payment/principal/interest/escrow."
         ),
     )
+    #: §12.7zxn: the loan's maturity date (the Account Information
+    #: section's "Maturity Date" line, e.g. NewRez's 12/01/2049). A
+    #: declared field so the edited-fields path accepts it.
+    maturity_date: Optional[str] = Field(
+        default=None,
+        description=(
+            "The loan's maturity date as ISO (YYYY-MM-DD) from the "
+            "Account Information section's \"Maturity Date\" line; null "
+            "when the statement shows none."
+        ),
+    )
+    #: §12.7zxn: the statement's Transaction Activity ledger rows
+    #: (Date / Description / Charges / Payments). A declared field so
+    #: the edited-fields path accepts the list.
+    activity_rows: List[ActivityRow] = Field(
+        default_factory=list,
+        description=(
+            "The statement's Transaction Activity lines — one row per "
+            "activity line (date, description, charges, payments). The "
+            "section's date-range heading is context, never a row."
+        ),
+    )
 
     @field_validator("loan_number", mode="before")
     @classmethod
@@ -834,6 +943,12 @@ class MortgageFields(BaseModel):
     @classmethod
     def _none_to_empty_history(cls, value: object) -> object:
         """Accept a cleared history list sent as JSON null."""
+        return [] if value is None else value
+
+    @field_validator("activity_rows", mode="before")
+    @classmethod
+    def _none_to_empty_activity(cls, value: object) -> object:
+        """Accept a cleared activity list sent as JSON null (§12.7zxn)."""
         return [] if value is None else value
 
 
@@ -1524,6 +1639,16 @@ def _coerce_mortgage(fields: MortgageFields) -> MortgageFields:
             ).isoformat()
         except ValueError:
             updates["statement_date"] = None
+    # §12.7zxn: the maturity date rides the same ISO repair — an
+    # unparseable value degrades to null (the field clears, the rest of
+    # the extraction survives), mirroring the statement-date path.
+    if fields.maturity_date is not None:
+        try:
+            updates["maturity_date"] = date.fromisoformat(
+                fields.maturity_date.strip()
+            ).isoformat()
+        except ValueError:
+            updates["maturity_date"] = None
     # §slice A: the payment-history rows are untrusted input like every
     # other field — each row's money quantizes to cents and its date
     # normalizes to ISO. An unparseable date degrades to null (the row
@@ -1545,6 +1670,26 @@ def _coerce_mortgage(fields: MortgageFields) -> MortgageFields:
                 row_updates["payment_date"] = None
         history.append(row.model_copy(update=row_updates))
     updates["payment_history"] = history
+    # §12.7zxn: the Transaction Activity rows are untrusted input too —
+    # each line's charges/payments quantize to cents and its date
+    # normalizes to ISO (an unparseable date degrades to null; the line
+    # survives), same contract as the history rows above.
+    activity: List[ActivityRow] = []
+    for line in fields.activity_rows:
+        line_updates: Dict[str, Any] = {"description": line.description.strip()}
+        for name in ("charges", "payments"):
+            value = getattr(line, name)
+            if value is not None:
+                line_updates[name] = money(value, field=name)
+        if line.date is not None:
+            try:
+                line_updates["date"] = date.fromisoformat(
+                    line.date.strip()
+                ).isoformat()
+            except ValueError:
+                line_updates["date"] = None
+        activity.append(line.model_copy(update=line_updates))
+    updates["activity_rows"] = activity
     return fields.model_copy(update=updates)
 
 
@@ -2402,6 +2547,7 @@ def _commit_mortgage(
             escrow=fields.escrow,
             remaining_balance=fields.remaining_balance,
             interest_rate_percent=fields.interest_rate_percent,
+            maturity_date=_parse_date(fields.maturity_date),
             source_sha256=fingerprint,
         )
         db.add(row)
@@ -2418,9 +2564,11 @@ def _commit_mortgage(
             "escrow",
             "remaining_balance",
             "interest_rate_percent",
+            "maturity_date",
         ):
-            value = statement_date if name == "statement_date" else getattr(
-                fields, name
+            value = statement_date if name == "statement_date" else (
+                _parse_date(fields.maturity_date) if name == "maturity_date"
+                else getattr(fields, name)
             )
             if value is not None:
                 setattr(existing, name, value)
@@ -2428,11 +2576,16 @@ def _commit_mortgage(
         existing.loan_number = fields.loan_number.strip()
         existing.source_sha256 = fingerprint
         row = existing
-        # REPLACE the history children: the parent upsert owns them (they
-        # never upsert on their own).
+        # REPLACE the history + activity children: the parent upsert owns
+        # them (they never upsert on their own).
         db.execute(
             delete(MortgageStatementPayment).where(
                 MortgageStatementPayment.statement_id == row.id
+            )
+        )
+        db.execute(
+            delete(MortgageStatementActivity).where(
+                MortgageStatementActivity.statement_id == row.id
             )
         )
         db.flush()
@@ -2452,10 +2605,41 @@ def _commit_mortgage(
                 escrow=history_row.escrow,
                 total=history_row.total,
                 ytd_interest=history_row.ytd_interest,
+                ytd_principal=history_row.ytd_principal,
+                ytd_escrow=history_row.ytd_escrow,
+                ytd_total=history_row.ytd_total,
+            )
+        )
+    # §12.7zxn: the Transaction Activity lines ride the same replace-on-
+    # upsert contract as the history children.
+    for activity_row in fields.activity_rows:
+        activity_date: Optional[date] = None
+        if activity_row.date:
+            try:
+                activity_date = date.fromisoformat(activity_row.date)
+            except ValueError:
+                activity_date = None
+        db.add(
+            MortgageStatementActivity(
+                statement_id=row.id,
+                activity_date=activity_date,
+                description=activity_row.description,
+                charges=activity_row.charges,
+                payments=activity_row.payments,
             )
         )
     db.flush()
     return row.id
+
+
+def _parse_date(value: Optional[str]) -> Optional[date]:
+    """Parse an ISO date string, degrading a bad value to ``None``."""
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
 
 
 def _csv_quote(value: str) -> str:

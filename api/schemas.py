@@ -2938,6 +2938,27 @@ class MortgagePaymentResponse(BaseModel):
     escrow: Optional[Decimal] = None
     total: Optional[Decimal] = None
     ytd_interest: Optional[Decimal] = None
+    #: §12.7zxn: the breakdown's "Paid Year to Date" column figures.
+    ytd_principal: Optional[Decimal] = None
+    ytd_escrow: Optional[Decimal] = None
+    ytd_total: Optional[Decimal] = None
+
+
+class MortgageActivityResponse(BaseModel):
+    """One Transaction Activity line of a committed mortgage statement (§12.7zxn).
+
+    Mirrors the extraction's ``ActivityRow`` (Date / Description / Charges /
+    Payments). Money is typed ``Decimal`` like every other response field
+    here — the response JSON serializes to strings, matching
+    ``MortgageStatementResponse``'s decimal-string money contract.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    date: Optional[date] = None
+    description: str = ""
+    charges: Optional[Decimal] = None
+    payments: Optional[Decimal] = None
 
 
 class MortgageStatementResponse(BaseModel):
@@ -2956,6 +2977,9 @@ class MortgageStatementResponse(BaseModel):
     escrow: Optional[Decimal] = None
     remaining_balance: Optional[Decimal] = None
     interest_rate_percent: Optional[Decimal] = None
+    #: §12.7zxn: the loan's maturity date (the Account Information
+    #: section's Maturity Date line).
+    maturity_date: Optional[date] = None
     #: Fingerprint of the source document bytes (matches the audit row).
     source_sha256: str
     created_at: datetime
@@ -2964,6 +2988,10 @@ class MortgageStatementResponse(BaseModel):
     #: relationship fills it; standalone validation (the planner's
     #: ``model_copy`` replay of the ORM row) falls back to empty.
     payments: List[MortgagePaymentResponse] = []
+    #: §12.7zxn: the statement's Transaction Activity lines (the
+    #: ``mortgage_statement_activities`` children). Same list-response
+    #: fallback contract as ``payments``.
+    activity: List[MortgageActivityResponse] = []
 
 
 class MortgageSuggestionResponse(BaseModel):

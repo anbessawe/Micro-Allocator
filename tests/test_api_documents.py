@@ -39,6 +39,7 @@ from api.database import Base, engine, init_db
 from api.main import app
 from api.services import process_doc as process_doc_service
 from api.services.process_doc import (
+    ActivityRow,
     BankRow,
     BankStatementFields,
     MortgageFields,
@@ -48,7 +49,11 @@ from api.services.process_doc import (
 )
 from api.services.process_doc import mortgage_prompt
 from api.database import SessionLocal
-from api.models import MortgageStatement, MortgageStatementPayment
+from api.models import (
+    MortgageStatement,
+    MortgageStatementActivity,
+    MortgageStatementPayment,
+)
 from api.services.process_doc import suggest_account_label
 from tests.test_api_imports import _patch_gate
 
@@ -756,6 +761,9 @@ def test_mortgage_preview_captures_the_payment_history(
                 escrow="700.00",
                 total="2500.00",
                 ytd_interest="11000.00",
+                ytd_principal="17935.77",
+                ytd_escrow="8112.90",
+                ytd_total="31016.90",
             ),
             PaymentHistoryRow(
                 payment_date="2026-12-01",
@@ -763,6 +771,15 @@ def test_mortgage_preview_captures_the_payment_history(
                 escrow="700.00",
                 total="2500.00",
                 ytd_interest="12000.00",
+            ),
+        ],
+        maturity_date="2049-12-01",
+        activity_rows=[
+            ActivityRow(
+                date="2026-12-01",
+                description="Regular Payment - (Due 12/1/2026)",
+                charges="0.00",
+                payments="1721.50",
             ),
         ],
     )
@@ -777,9 +794,21 @@ def test_mortgage_preview_captures_the_payment_history(
     assert history[0]["payment_date"] == "2026-11-01"
     assert history[0]["principal_and_interest"] == "1800.00"
     assert history[1]["ytd_interest"] == "12000.00"
+    # §12.7zxn: the YTD breakdown figures ride the preview payload.
+    assert history[0]["ytd_principal"] == "17935.77"
+    assert history[0]["ytd_escrow"] == "8112.90"
+    assert history[0]["ytd_total"] == "31016.90"
     # The due-payment fields carry the CURRENT payment (the sum matches
     # the total — no warning).
     assert preview["fields"]["total_payment"] == "2511.13"
+    # §12.7zxn: the maturity date + the Transaction Activity lines ride
+    # the preview payload too.
+    assert preview["fields"]["maturity_date"] == "2049-12-01"
+    activity = preview["fields"]["activity_rows"]
+    assert len(activity) == 1
+    assert activity[0]["date"] == "2026-12-01"
+    assert activity[0]["description"] == "Regular Payment - (Due 12/1/2026)"
+    assert activity[0]["payments"] == "1721.50"
     assert preview["warnings"] == []
 
 
@@ -809,6 +838,18 @@ def test_mortgage_commit_fingerprint_upserts(
                 escrow="700.00",
                 total="2500.00",
                 ytd_interest="11000.00",
+                ytd_principal="17935.77",
+                ytd_escrow="8112.90",
+                ytd_total="31016.90",
+            ),
+        ],
+        maturity_date="2049-12-01",
+        activity_rows=[
+            ActivityRow(
+                date="2026-12-01",
+                description="Regular Payment - (Due 12/1/2026)",
+                charges="0.00",
+                payments="1721.50",
             ),
         ],
     )
@@ -837,8 +878,18 @@ def test_mortgage_commit_fingerprint_upserts(
     with SessionLocal() as db:
         statements = db.query(MortgageStatement).all()
         assert len(statements) == 1  # the upsert did NOT double the row
+        assert statements[0].maturity_date is not None
+        assert statements[0].maturity_date.isoformat() == "2049-12-01"
         payments = db.query(MortgageStatementPayment).all()
         assert len(payments) == 1  # the history was replaced, not appended
+        # §12.7zxn: the YTD breakdown columns are committed.
+        assert str(payments[0].ytd_principal) == "17935.77"
+        assert str(payments[0].ytd_escrow) == "8112.90"
+        assert str(payments[0].ytd_total) == "31016.90"
+        activities = db.query(MortgageStatementActivity).all()
+        assert len(activities) == 1  # the activity lines ride the upsert
+        assert activities[0].description == "Regular Payment - (Due 12/1/2026)"
+        assert str(activities[0].payments) == "1721.50"
 
     listed = client.get("/api/documents/mortgage-statements")
     assert listed.status_code == 200
@@ -846,6 +897,12 @@ def test_mortgage_commit_fingerprint_upserts(
     assert len(rows) == 1
     assert len(rows[0]["payments"]) == 1
     assert rows[0]["payments"][0]["principal_and_interest"] == "1800.00"
+    # §12.7zxn: the list response carries the YTD columns + the activity
+    # lines + the maturity date.
+    assert rows[0]["payments"][0]["ytd_principal"] == "17935.77"
+    assert rows[0]["maturity_date"] == "2049-12-01"
+    assert len(rows[0]["activity"]) == 1
+    assert rows[0]["activity"][0]["payments"] == "1721.50"
 
 
 def test_commit_bank_statement_dedupes(client: TestClient, monkeypatch) -> None:
@@ -2608,6 +2665,27 @@ def test_mortgage_prompt_names_the_paid_last_month_breakdown() -> None:
     assert "principal_and_interest" in prompt
     assert "ytd_interest" in prompt
     assert "EMPTY list" in prompt
+
+
+def test_mortgage_prompt_names_the_ytd_and_activity_sections() -> None:
+    """§12.7zxn: the NewRez statement prints BOTH breakdown columns —
+    "Paid Last Month" AND "Paid Year to Date" (the user: "you can see the
+    YTD is 17,935.77 and it's ignoring that") — plus a Transaction
+    Activity ledger and an Account Information maturity date. The map must
+    name all three so the extraction fills them instead of dropping the
+    YTD column and the activity lines."""
+    prompt = mortgage_prompt()
+    # The YTD column → field mapping (ytd_principal / ytd_escrow /
+    # ytd_total — never their own row, never the due fields).
+    assert "ytd_principal" in prompt
+    assert "ytd_escrow" in prompt
+    assert "ytd_total" in prompt
+    # The Transaction Activity section + its empty-list rule.
+    assert "Transaction Activity" in prompt
+    assert "activity_rows" in prompt
+    # The maturity date + its section.
+    assert "maturity_date" in prompt
+    assert "Maturity Date" in prompt
 
 
 def test_mortgage_prompt_ships_the_section_map() -> None:

@@ -35,6 +35,7 @@ function statement(overrides: Partial<MortgageStatement> = {}): MortgageStatemen
     escrow: "78.12",
     remaining_balance: "210000.00",
     interest_rate_percent: "6.125",
+    maturity_date: null,
     source_sha256: "a".repeat(64),
     created_at: "2026-12-01T00:00:00",
     ...overrides,

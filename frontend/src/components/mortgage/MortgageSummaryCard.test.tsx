@@ -34,6 +34,7 @@ const STATEMENT: MortgageStatement = {
   escrow: "729.52",
   remaining_balance: "123169.96",
   interest_rate_percent: "3.7500",
+  maturity_date: "2049-12-01",
   source_sha256: "c947f003199512bb8d5b3e2820bcd700f1d7dd1059a461af265cdc7bcf9ca6c7",
   created_at: "2026-12-23T09:45:25.598045Z",
 };
@@ -88,6 +89,8 @@ describe("MortgageSummaryCard", () => {
     // Both prod mortgage statements carry a past-payment breakdown (§slice
     // A captured it into mortgage_statement_payments + the list endpoint's
     // ``payments``), but the mortgage data views never rendered it.
+    // §12.7zxn: the table now renders the paid-last-month / paid-year-to-
+    // date paired columns — the YTD figures the extraction used to drop.
     mockFetch([
       {
         ...STATEMENT,
@@ -105,18 +108,60 @@ describe("MortgageSummaryCard", () => {
             escrow: "729.52",
             total: "1338.62",
             ytd_interest: "4809.10",
+            ytd_principal: "17935.77",
+            ytd_escrow: "8112.90",
+            ytd_total: "31016.90",
           },
         ],
       },
     ]);
     render(<MortgageSummaryCard />);
     await waitFor(() =>
-      expect(screen.getByText("Payment history")).toBeInTheDocument(),
+      expect(screen.getByText("Past payment breakdown")).toBeInTheDocument(),
     );
     // The money cells render via formatMoney (decimal strings, display only).
     expect(screen.getByText("$1,336.61")).toBeInTheDocument();
     expect(screen.getByText("$1,338.62")).toBeInTheDocument();
     expect(screen.getByText("$4,809.10")).toBeInTheDocument();
+    // §12.7zxn: the YTD column figures render too ("you can see the YTD
+    // is 17,935.77 and it's ignoring that").
+    expect(screen.getByText("$17,935.77")).toBeInTheDocument();
+    expect(screen.getByText("$8,112.90")).toBeInTheDocument();
+    expect(screen.getByText("$31,016.90")).toBeInTheDocument();
+  });
+
+  it("§12.7zxn: renders the four statement sections — amount due, breakdown, account info, activity", async () => {
+    mockFetch([
+      {
+        ...STATEMENT,
+        activity: [
+          {
+            date: "2026-12-01",
+            description: "Regular Payment - (Due 12/1/2026)",
+            charges: "0.00",
+            payments: "1721.50",
+          },
+        ],
+      },
+    ]);
+    render(<MortgageSummaryCard />);
+    await waitFor(() =>
+      expect(screen.getByText("Amount due")).toBeInTheDocument(),
+    );
+    // Section 1 — the amount due rows carry the due fields.
+    const dueSection = screen.getByText("Amount due").parentElement;
+    expect(dueSection?.textContent).toContain("$1,721.52");
+    // Section 3 — the account information (maturity date included).
+    expect(screen.getByText("Account information")).toBeInTheDocument();
+    const infoSection = screen.getByText("Account information").parentElement;
+    expect(infoSection?.textContent).toContain("2049");
+    expect(infoSection?.textContent).toContain("$123,169.96");
+    // Section 4 — the Transaction Activity ledger.
+    expect(screen.getByText("Transaction activity")).toBeInTheDocument();
+    expect(
+      screen.getByText("Regular Payment - (Due 12/1/2026)"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("$1,721.50")).toBeInTheDocument();
   });
 
   it("§12.7zxk: shows no history table when the statement carries none", async () => {
@@ -127,7 +172,7 @@ describe("MortgageSummaryCard", () => {
     await waitFor(() =>
       expect(screen.getByText("NEWREZ LLC")).toBeInTheDocument(),
     );
-    expect(screen.queryByText("Payment history")).toBeNull();
+    expect(screen.queryByText("Past payment breakdown")).toBeNull();
   });
 
   it("§12.7zg: Delete removes the statement row through the new endpoint", async () => {

@@ -34,6 +34,7 @@ function statement(overrides: Partial<MortgageStatement> = {}): MortgageStatemen
     escrow: "78.12",
     remaining_balance: "210000.00",
     interest_rate_percent: "6.125",
+    maturity_date: null,
     source_sha256: "a".repeat(64),
     created_at: "2026-12-01T00:00:00",
     ...overrides,
@@ -290,7 +291,7 @@ describe("DebtSummaryCard", () => {
 
     await waitFor(
       () => {
-        expect(screen.getByText("Payment history")).toBeInTheDocument();
+        expect(screen.getByText("Past payment breakdown")).toBeInTheDocument();
         expect(screen.getByText("$1,000.00")).toBeInTheDocument();
         expect(screen.getByText("$899.24")).toBeInTheDocument();
         expect(screen.getByText("$2,686.95")).toBeInTheDocument();
@@ -310,6 +311,6 @@ describe("DebtSummaryCard", () => {
       },
       { timeout: 4000 },
     );
-    expect(screen.queryByText("Payment history")).not.toBeInTheDocument();
+    expect(screen.queryByText("Past payment breakdown")).not.toBeInTheDocument();
   });
 });

@@ -12,7 +12,11 @@ from sqlalchemy.orm import Session
 
 from api.auth import require_user
 from api.database import get_db, parse_decimal
-from api.models import MortgageStatement, MortgageStatementPayment
+from api.models import (
+    MortgageStatement,
+    MortgageStatementActivity,
+    MortgageStatementPayment,
+)
 from api.routers._errors import bad_request
 from api.schemas import (
     DocumentCommitRequest,
@@ -22,6 +26,7 @@ from api.schemas import (
     DocumentPreview,
     DocumentPreviewRequest,
     ImportProcessResponse,
+    MortgageActivityResponse,
     MortgagePaymentResponse,
     MortgagePlannerResponse,
     MortgageStatementResponse,
@@ -166,6 +171,8 @@ def list_mortgage_statements(
     (the ``mortgage_statement_payments`` children, statement order) —
     the models carry no ORM relationship (the file is pure mapped
     columns), so the children are queried per statement here.
+    §12.7zxn adds the ``activity`` children (the
+    ``mortgage_statement_activities`` lines, same contract).
     """
     responses: List[MortgageStatementResponse] = []
     for row in process_doc_service.list_mortgage_statements(db):
@@ -178,6 +185,17 @@ def list_mortgage_statements(
                 .order_by(
                     MortgageStatementPayment.payment_date.asc(),
                     MortgageStatementPayment.id.asc(),
+                )
+            ).all()
+        ]
+        response.activity = [
+            MortgageActivityResponse.model_validate(child)
+            for child in db.scalars(
+                select(MortgageStatementActivity)
+                .where(MortgageStatementActivity.statement_id == row.id)
+                .order_by(
+                    MortgageStatementActivity.activity_date.asc(),
+                    MortgageStatementActivity.id.asc(),
                 )
             ).all()
         ]

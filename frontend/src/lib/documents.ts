@@ -254,6 +254,87 @@ export function mortgageFieldRows(fields: Record<string, unknown>): FieldRow[] {
         return rate === null ? "—" : `${rate}%`;
       })(),
     },
+    {
+      // §12.7zxn: the loan's maturity date (Account Information section).
+      label: "Maturity date",
+      value: (() => {
+        const raw = textValue(fields, "maturity_date");
+        const iso = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+          ? `${raw}T00:00:00`
+          : raw;
+        return iso ? formatDate(iso) : "—";
+      })(),
+    },
+  ];
+}
+
+/**
+ * §12.7zxn: the statement's **Amount due** section — the regular monthly
+ * payment and its split (the Payment Summary / "Amount Due" figures). A
+ * labelled row group so the mortgage views render the due fields as one
+ * section (the user: "the mortgage should have amount due the regular
+ * amount that is due").
+ */
+export function mortgageAmountDueRows(fields: Record<string, unknown>): FieldRow[] {
+  return [
+    {
+      label: "Total payment",
+      value: formatMoney(moneyValue(fields, "total_payment")),
+    },
+    { label: "Principal", value: formatMoney(moneyValue(fields, "principal")) },
+    { label: "Interest", value: formatMoney(moneyValue(fields, "interest")) },
+    { label: "Escrow", value: formatMoney(moneyValue(fields, "escrow")) },
+  ];
+}
+
+/**
+ * §12.7zxn: the statement's **Account information** section — the loan
+ * identity + balance facts (Account Information / Account Summary).
+ */
+export function mortgageAccountInfoRows(
+  fields: Record<string, unknown>,
+): FieldRow[] {
+  return [
+    { label: "Lender", value: textValue(fields, "lender") || "—" },
+    { label: "Loan number", value: textValue(fields, "loan_number") || "—" },
+    {
+      label: "Statement date",
+      value: (() => {
+        const raw = textValue(fields, "statement_date");
+        const iso = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+          ? `${raw}T00:00:00`
+          : raw;
+        return iso ? formatDate(iso) : "—";
+      })(),
+    },
+    {
+      label: "Due day",
+      value: (() => {
+        const day = intValue(fields, "due_day");
+        return day ?? "—";
+      })(),
+    },
+    {
+      label: "Remaining balance",
+      value: formatMoney(moneyValue(fields, "remaining_balance")),
+    },
+    {
+      label: "Interest rate",
+      value: (() => {
+        const rate = moneyValue(fields, "interest_rate_percent");
+        return rate === null ? "—" : `${rate}%`;
+      })(),
+    },
+    {
+      label: "Maturity date",
+      value: (() => {
+        const raw = textValue(fields, "maturity_date");
+        const iso = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+          ? `${raw}T00:00:00`
+          : raw;
+        return iso ? formatDate(iso) : "—";
+      })(),
+    },
   ];
 }
 
@@ -269,6 +350,23 @@ export interface MortgagePaymentRow {
   escrow: string | null;
   total: string | null;
   ytd_interest: string | null;
+  /**
+   * §12.7zxn: the breakdown's "Paid Year to Date" column figures.
+   * Optional — rows captured before the slice carry no YTD data and the
+   * table renders "—" for them.
+   */
+  ytd_principal?: string | null;
+  ytd_escrow?: string | null;
+  ytd_total?: string | null;
+}
+
+/** One Transaction Activity line of a mortgage statement's
+ * ``activity_rows`` (§12.7zxn — mirrors the backend's ``ActivityRow``). */
+export interface MortgageActivityRow {
+  date: string | null;
+  description: string;
+  charges: string | null;
+  payments: string | null;
 }
 
 /**
@@ -298,6 +396,34 @@ export function mortgagePaymentRows(
       escrow: moneyValue(record, "escrow"),
       total: moneyValue(record, "total"),
       ytd_interest: moneyValue(record, "ytd_interest"),
+      ytd_principal: moneyValue(record, "ytd_principal"),
+      ytd_escrow: moneyValue(record, "ytd_escrow"),
+      ytd_total: moneyValue(record, "ytd_total"),
+    });
+  }
+  return rows;
+}
+
+/**
+ * Read a mortgage statement's Transaction Activity lines (``fields
+ * .activity_rows``) as display rows (§12.7zxn). Same defensive contract
+ * as ``mortgagePaymentRows`` — a missing/wrong-typed payload yields
+ * ``[]``; non-object entries are skipped.
+ */
+export function mortgageActivityRows(
+  fields: Record<string, unknown>,
+): MortgageActivityRow[] {
+  const raw = fields["activity_rows"];
+  if (!Array.isArray(raw)) return [];
+  const rows: MortgageActivityRow[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const record = item as Record<string, unknown>;
+    rows.push({
+      date: nullableTextValue(record, "date"),
+      description: textValue(record, "description"),
+      charges: moneyValue(record, "charges"),
+      payments: moneyValue(record, "payments"),
     });
   }
   return rows;
@@ -651,10 +777,15 @@ export function commitFieldsFor(
     // the commit's fields contract keeps it (dropping it would commit a
     // statement with no history). Same non-editable carry as the bank
     // branch's ``rows_status``/``ending_balance``/etc. — no per-row
-    // overrides exist for this array.
+    // overrides exist for this array. §12.7zxn: ``activity_rows`` rides
+    // the same verbatim carry (the Transaction Activity lines).
     const history = previewFields["payment_history"];
     if (Array.isArray(history)) {
       out["payment_history"] = history;
+    }
+    const activity = previewFields["activity_rows"];
+    if (Array.isArray(activity)) {
+      out["activity_rows"] = activity;
     }
   }
   if (kind === "bank_statement") {

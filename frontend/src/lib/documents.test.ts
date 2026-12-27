@@ -9,6 +9,9 @@ import {
   fileToBase64,
   kindLabel,
   maskTin,
+  mortgageAccountInfoRows,
+  mortgageActivityRows,
+  mortgageAmountDueRows,
   mortgageFieldRows,
   mortgagePaymentRows,
   mortgageScheduleSeed,
@@ -230,6 +233,9 @@ describe("mortgagePaymentRows", () => {
           escrow: "300.00",
           total: "1500.00",
           ytd_interest: "6100.00",
+          ytd_principal: "17935.77",
+          ytd_escrow: "8112.90",
+          ytd_total: "31016.90",
         },
         {
           payment_date: "2026-11-01",
@@ -241,12 +247,16 @@ describe("mortgagePaymentRows", () => {
       ],
     });
     expect(rows).toHaveLength(2);
+    // §12.7zxn: the YTD breakdown columns ride the display rows.
     expect(rows[0]).toEqual({
       payment_date: "2026-10-01",
       principal_and_interest: "1200.00",
       escrow: "300.00",
       total: "1500.00",
       ytd_interest: "6100.00",
+      ytd_principal: "17935.77",
+      ytd_escrow: "8112.90",
+      ytd_total: "31016.90",
     });
     expect(rows[1]?.payment_date).toBe("2026-11-01");
     // Dates stay raw strings (the caller formats them; a bare ISO date is
@@ -271,6 +281,9 @@ describe("mortgagePaymentRows", () => {
       escrow: null,
       total: null,
       ytd_interest: null,
+      ytd_principal: null,
+      ytd_escrow: null,
+      ytd_total: null,
     });
     // A null/empty date stays null; empty money strings normalize to null.
     expect(rows[1]).toEqual({
@@ -279,6 +292,9 @@ describe("mortgagePaymentRows", () => {
       escrow: null,
       total: null,
       ytd_interest: null,
+      ytd_principal: null,
+      ytd_escrow: null,
+      ytd_total: null,
     });
   });
 
@@ -287,6 +303,65 @@ describe("mortgagePaymentRows", () => {
     expect(mortgagePaymentRows({ payment_history: null })).toEqual([]);
     expect(mortgagePaymentRows({ payment_history: "nope" })).toEqual([]);
     expect(mortgagePaymentRows({ payment_history: [] })).toEqual([]);
+  });
+
+  it("§12.7zxn: reads the activity_rows array into display rows", () => {
+    const rows = mortgageActivityRows({
+      activity_rows: [
+        {
+          date: "2026-12-01",
+          description: "Regular Payment - (Due 12/1/2026)",
+          charges: "0.00",
+          payments: "1721.50",
+        },
+        "bogus",
+        null,
+      ],
+    });
+    expect(rows).toEqual([
+      {
+        date: "2026-12-01",
+        description: "Regular Payment - (Due 12/1/2026)",
+        charges: "0.00",
+        payments: "1721.50",
+      },
+    ]);
+    expect(mortgageActivityRows({})).toEqual([]);
+    expect(mortgageActivityRows({ activity_rows: null })).toEqual([]);
+  });
+
+  it("§12.7zxn: the amount-due + account-info section helpers", () => {
+    const fields = {
+      lender: "NEWREZ LLC",
+      loan_number: "0580112914",
+      statement_date: "2026-12-05",
+      due_day: 1,
+      total_payment: "1721.52",
+      principal: "607.09",
+      interest: "384.91",
+      escrow: "729.52",
+      remaining_balance: "123169.96",
+      interest_rate_percent: "3.7500",
+      maturity_date: "2049-12-01",
+    };
+    const due = mortgageAmountDueRows(fields);
+    expect(due.map((row) => row.label)).toEqual([
+      "Total payment",
+      "Principal",
+      "Interest",
+      "Escrow",
+    ]);
+    expect(due[0]?.value).toBe("$1,721.52");
+    const info = mortgageAccountInfoRows(fields);
+    expect(info.map((row) => row.label)).toContain("Maturity date");
+    expect(info.find((row) => row.label === "Maturity date")?.value).toMatch(
+      /2049/,
+    );
+    // An empty fields object never throws — every cell degrades to "—".
+    expect(mortgageAmountDueRows({})[0]?.value).toBe("—");
+    expect(
+      mortgageAccountInfoRows({}).find((row) => row.label === "Lender")?.value,
+    ).toBe("—");
   });
 });
 
@@ -700,7 +775,19 @@ describe("commitFieldsFor", () => {
         ytd_interest: "6100.00",
       },
     ];
-    const previewFields = { ...MORTGAGE_FIELDS, payment_history: history };
+    const activity = [
+      {
+        date: "2026-12-01",
+        description: "Regular Payment - (Due 12/1/2026)",
+        charges: "0.00",
+        payments: "1721.50",
+      },
+    ];
+    const previewFields = {
+      ...MORTGAGE_FIELDS,
+      payment_history: history,
+      activity_rows: activity,
+    };
     const fields = commitFieldsFor(
       "mortgage",
       {
@@ -721,8 +808,10 @@ describe("commitFieldsFor", () => {
     // The editable keys still build as usual …
     expect(fields?.["lender"]).toBe("PIEDMONT MORTGAGE");
     expect(fields?.["due_day"]).toBe(1);
-    // … and the non-editable history rides verbatim (same reference).
+    // … and the non-editable history + activity rows ride verbatim
+    // (same reference — §12.7zxn).
     expect(fields?.["payment_history"]).toBe(history);
+    expect(fields?.["activity_rows"]).toBe(activity);
   });
 
   it("omits payment_history when the mortgage preview carries none", () => {
