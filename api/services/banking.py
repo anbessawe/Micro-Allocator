@@ -177,25 +177,6 @@ def _loan_key(statement: MortgageStatement) -> Tuple[str, str]:
     )
 
 
-def _statement_principal(row: MortgageStatement) -> Decimal:
-    """The principal one statement applied: ``payment − interest − escrow``.
-
-    Any missing leg counts as zero. ``None`` when the statement has no
-    payment (a fully-blank row) — the paid-to-date accumulator skips it.
-    A non-positive result (interest + escrow already ate the payment)
-    floors at zero: the paydown can never be negative.
-    """
-    if row.total_payment is None:
-        return ZERO
-    payment = parse_decimal(row.total_payment, field="total_payment")
-    interest = (
-        parse_decimal(row.interest, field="interest") if row.interest is not None else ZERO
-    )
-    escrow = parse_decimal(row.escrow, field="escrow") if row.escrow is not None else ZERO
-    principal = payment - interest - escrow
-    return principal if principal > ZERO else ZERO
-
-
 def _debt_plan(
     process_doc_service: Any, statement: MortgageStatement
 ) -> Optional[Dict[str, Any]]:
@@ -268,8 +249,13 @@ def debt_summary(db: Session) -> Dict[str, Any]:
       ``None`` when there is no history to reconstruct from (a single
       statement, or one whose balance is unknown).
     - ``paid_to_date_principal`` / ``paid_to_date_interest`` — the principal
-      and interest the older statements applied (the newest statement is a
-      snapshot, not a payment, so it contributes nothing).
+      and interest paid so far. §12.7zqr: the principal's fallback (no
+      older balance to anchor on) reads the loan's REAL payment-history
+      children (``total − escrow`` per row — the statement's own
+      per-payment figures) instead of decomposing the older statements'
+      payment figures; the interest legs stay the older statements'
+      recorded monthly interest (the history's interest is a running
+      YTD total, never summed per row).
     - ``interest_remaining`` — the planner's total interest to payoff from
       the newest statement (None when the planner cannot run).
     - ``total_cost_to_date`` — principal + interest paid so far.
@@ -343,14 +329,32 @@ def debt_summary(db: Session) -> Dict[str, Any]:
                 # The balance grew (extra borrowing): no net paydown.
                 paid_principal = ZERO
         else:
-            # FALLBACK — no older balance to anchor on: decompose each
-            # older statement's payment (payment − interest − escrow).
-            for row in older:
-                if row.total_payment is None:
-                    continue
-                paid_principal += _statement_principal(row)
+            # §12.7zqr: FALLBACK — no older balance to anchor on: read the
+            # loan's REAL payment-history children instead of decomposing
+            # the older statements' payment figures (the approximation the
+            # user flagged). The history's principal leg IS
+            # ``total − escrow`` — the statement's own per-payment figures
+            # (the map's "Paid Last Month" column: principal_and_interest
+            # already carries the P&I leg when the statement prints it,
+            # else total − escrow). EVERY statement of the loan's history
+            # contributes its children (the newest statement itself is a
+            # snapshot, but its HISTORY rows are past payments too).
+            for row in loan_history:
+                for child in _statement_payments(db, row.id):
+                    total = child.total
+                    if total is None:
+                        continue
+                    escrow = child.escrow if child.escrow is not None else ZERO
+                    principal = parse_decimal(total, field="total") - money(
+                        escrow, field="escrow"
+                    )
+                    if principal > ZERO:
+                        paid_principal += principal
             paid_principal = money(paid_principal, field="paid_principal")
-        # Interest: every older statement's recorded monthly interest leg.
+        # §12.7zqr: interest — the older statements' recorded monthly
+        # interest legs (a per-payment ledger has no interest leg of its
+        # own; the history's interest rides ``ytd_interest`` — a running
+        # total, never summed per row).
         paid_interest = ZERO
         for row in older:
             if row.interest is not None:

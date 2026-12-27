@@ -37,7 +37,7 @@ from api.services import process_doc as process_doc_service
 from api.services.process_doc import (
     BankRow,
     BankStatementFields,
-    MortgageFields,
+    LoanFields,
     W2Fields,
     mortgage_schedule_suggestion,
     suggest_account_label,
@@ -161,7 +161,7 @@ def _commit_mortgage(
     client: TestClient,
     monkeypatch,
     *,
-    statement: MortgageFields,
+    statement: LoanFields,
     filename: str,
 ) -> dict:
     """Commit one mortgage statement; return the newest list row."""
@@ -549,7 +549,7 @@ def test_navy_mortgage_shape(client: TestClient, monkeypatch) -> None:
     and the payoff plan amortizes to 2034-10 / $39,813.24 over 95 points
     (D6, per-loan planner)."""
     _login(client)
-    statement = MortgageFields(
+    statement = LoanFields(
         lender="Navy Federal Credit Union",
         loan_number="8050512014",
         statement_date="2026-12-01",
@@ -631,7 +631,7 @@ def test_newrez_mortgage_shape(client: TestClient, monkeypatch) -> None:
     # = 992.00; escrow 729.52; total 1721.52. The 1336.61 principal is the
     # first amortization month's principal, which mortgage_warnings flags
     # as a split mismatch (607.09 + 384.91 + 729.52 = 1721.52 ✓).
-    statement = MortgageFields(
+    statement = LoanFields(
         lender="NEWREZ LLC",
         loan_number="0580112914",
         statement_date="2026-12-05",
@@ -666,7 +666,7 @@ def test_newrez_mortgage_shape(client: TestClient, monkeypatch) -> None:
 
     # A mismatching split (the first-month principal 1336.61 in place of
     # the statement's 607.09) warns; the committed row keeps verbatim values.
-    mismatched = MortgageFields(
+    mismatched = LoanFields(
         lender="NEWREZ LLC",
         loan_number="0580112914",
         statement_date="2026-12-05",

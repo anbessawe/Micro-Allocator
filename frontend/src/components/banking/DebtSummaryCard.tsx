@@ -123,6 +123,7 @@ function DebtLoanCard({ loan }: { loan: DebtLoanRow }) {
   const label = loanLabel(
     loan.statement.lender,
     loan.statement.loan_number,
+    loan.statement.loan_type,
   );
   const missing =
     loan.remaining_balance === null && loan.monthly_payment === null;

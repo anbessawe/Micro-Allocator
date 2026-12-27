@@ -57,6 +57,7 @@ from api.schemas import (
     RerunRuleEngineResult,
 )
 from api.services import derive
+from api.services import category_policy as policy_module
 from api.services.incomes import delete_allocations_for_transaction as _delete_allocations
 
 ZERO = Decimal("0.00")
@@ -452,9 +453,15 @@ def _category_map(db: Session) -> Dict[str, bool]:
     payment categories; the transfer-aware callers (:func:`_suggest_category`,
     :func:`commit_import`) consult :func:`_transfer_categories` to accept
     their sign-agnostic rows.
+
+    §12.7zxp: now a thin projection of the policy module's table (one
+    query, same contract) — the sign semantics live in
+    :mod:`api.services.category_policy`.
     """
-    rows = db.scalars(select(FinancialCategory)).all()
-    return {row.name: bool(row.is_income) for row in rows}
+    policies = policy_module.load_policies(db)
+    return {
+        name: policy.accepts_allocations for name, policy in policies.items()
+    }
 
 
 def _category_bucket_map(db: Session) -> Dict[str, str]:
@@ -468,13 +475,11 @@ def _category_bucket_map(db: Session) -> Dict[str, str]:
 
 
 def _transfer_categories(db: Session) -> frozenset:
-    """The names of every ``is_transfer`` category (S2 third sign class)."""
-    rows = db.scalars(
-        select(FinancialCategory.name).where(
-            FinancialCategory.is_transfer.is_(True)
-        )
-    ).all()
-    return frozenset(str(name) for name in rows)
+    """The names of every ``is_transfer`` category (S2 third sign class).
+
+    §12.7zxp: a thin alias of the policy module's ``transfer_names``.
+    """
+    return policy_module.transfer_names(db)
 
 
 #: §12.7c: the sign-mismatch sink category name (seeded in
@@ -495,13 +500,11 @@ def _refund_category(db: Session) -> Optional[str]:
 
 
 def _sign_agnostic_names(db: Session) -> frozenset:
-    """Every ``sign_agnostic`` category name (§12.7c: Refund et al.)."""
-    rows = db.scalars(
-        select(FinancialCategory.name).where(
-            FinancialCategory.sign_agnostic.is_(True)
-        )
-    ).all()
-    return frozenset(str(name) for name in rows)
+    """Every ``sign_agnostic`` category name (§12.7c: Refund et al.).
+
+    §12.7zxp: a thin alias of the policy module's ``sign_agnostic_names``.
+    """
+    return policy_module.sign_agnostic_names(db)
 
 
 #: Substrings (compared against the LOWERED description) that mark an

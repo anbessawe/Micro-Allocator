@@ -14,7 +14,7 @@ Payment Summary section ONLY — a year-to-date or history-table figure
 must never fill them (the reported bug: the LLM shoveled YTD history sums
 into the summary fields and the sum-check warning fired on history
 figures masquerading as the current payment's breakdown). The past
-payments now have their own home (``MortgageFields.payment_history``).
+payments now have their own home (``LoanFields.payment_history``).
 """
 
 from __future__ import annotations

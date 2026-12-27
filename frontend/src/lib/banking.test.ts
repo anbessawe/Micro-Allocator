@@ -144,6 +144,17 @@ describe("loanLabel", () => {
     expect(loanLabel("  ", " ")).toBe("Mortgage");
   });
 
+  it("§12.7zpq: names the loan family when both are blank", () => {
+    // A non-mortgage loan with no lender/number reads as its family
+    // instead of mislabeling as a mortgage.
+    expect(loanLabel("", "", "auto")).toBe("Auto Loan");
+    expect(loanLabel("", "", "student")).toBe("Student Loan");
+    expect(loanLabel("", "", "card")).toBe("Card Loan");
+    expect(loanLabel("", "", "mortgage")).toBe("Mortgage");
+    // An unknown family degrades to the mortgage default.
+    expect(loanLabel("", "", "boat")).toBe("Mortgage");
+  });
+
   it("handles a missing loan number", () => {
     expect(loanLabel("NFCU", "")).toBe("NFCU");
   });

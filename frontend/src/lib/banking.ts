@@ -129,11 +129,24 @@ export function payoffEstimateCopy(loan: DebtLoanRow): string {
 
 /**
  * The per-loan display label (D13): ``"<lender> <loan_number>"`` trimmed,
- * falling back to "Mortgage" when both are blank.
+ * falling back to "Mortgage" when both are blank. §12.7zpq (slice B):
+ * an optional ``loanType`` names the loan family — a non-mortgage loan
+ * whose lender/number are both blank reads as its family ("Auto Loan")
+ * instead of mislabeling as a mortgage.
  */
-export function loanLabel(lender: string, loanNumber: string): string {
+export function loanLabel(
+  lender: string,
+  loanNumber: string,
+  loanType?: string,
+): string {
   const parts = [lender.trim(), loanNumber.trim()].filter((part) => part !== "");
-  return parts.length > 0 ? parts.join(" ") : "Mortgage";
+  if (parts.length > 0) return parts.join(" ");
+  const family: Record<string, string> = {
+    auto: "Auto Loan",
+    student: "Student Loan",
+    card: "Card Loan",
+  };
+  return family[loanType ?? "mortgage"] ?? "Mortgage";
 }
 /**
  * Slice A (§12.7l) balance helpers — pure functions for the cash view.

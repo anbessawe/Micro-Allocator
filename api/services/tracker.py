@@ -31,6 +31,7 @@ from api.schemas import (
 )
 
 from api.services import incomes as incomes_service
+from api.services import category_policy as policy_module
 
 ZERO = Decimal("0.00")
 PCT = Decimal("0.01")
@@ -248,43 +249,12 @@ def _category_exists(db: Session, name: str) -> bool:
     )
 
 
-def _category_is_income(db: Session, name: str) -> Optional[bool]:
-    return db.scalars(
-        select(FinancialCategory.is_income).where(FinancialCategory.name == name)
-    ).first()
-
-
-def _category_is_transfer(db: Session, name: str) -> bool:
-    """True when the category carries the S2 ``is_transfer`` flag.
-
-    Unknown categories answer ``False`` — callers that need the
-    unknown-vs-payment distinction consult :func:`_category_is_income`
-    (whose ``None`` signals a missing category) first.
-    """
-    return bool(
-        db.scalars(
-            select(FinancialCategory.is_transfer).where(
-                FinancialCategory.name == name
-            )
-        ).first()
-    )
-
-
-def _category_sign_agnostic(db: Session, name: str) -> bool:
-    """True when the category carries the §12.7c ``sign_agnostic`` flag.
-
-    Unknown categories answer ``False`` — the ``None``-signals-missing
-    distinction lives in :func:`_category_is_income`.
-    """
-    return bool(
-        db.scalars(
-            select(FinancialCategory.sign_agnostic).where(
-                FinancialCategory.name == name
-            )
-        ).first()
-    )
-
-
+#: §12.7zxp (the category-policy spec, slice A): the scattered
+#: ``is_income``/``is_transfer``/``sign_agnostic`` queries collapse into
+#: ONE policy lookup — :func:`api.services.category_policy.policy_lookup`
+#: (``None`` still signals the unknown-category path). The legacy
+#: ``_transfer_categories`` helper stays a thin alias of the policy
+#: module's ``transfer_names``.
 def _transfer_categories(db: Session) -> frozenset:
     """The names of every ``is_transfer`` category (S2 third sign class).
 
@@ -292,14 +262,7 @@ def _transfer_categories(db: Session) -> frozenset:
     names from their income/expense buckets (D2 — transfers are
     inter-account moves, never income or expenses).
     """
-    return frozenset(
-        str(name)
-        for name in db.scalars(
-            select(FinancialCategory.name).where(
-                FinancialCategory.is_transfer.is_(True)
-            )
-        ).all()
-    )
+    return policy_module.transfer_names(db)
 
 
 def create_transaction(db: Session, payload: TransactionCreate) -> Transaction:
@@ -309,20 +272,19 @@ def create_transaction(db: Session, payload: TransactionCreate) -> Transaction:
         raise ValueError("Description must not be empty")
     if not category:
         raise ValueError("Category must not be empty")
-    is_income = _category_is_income(db, category)
-    if is_income is None:
+    # §12.7zxp: the policy lookup replaces the three flag queries — the
+    # ``None`` keeps the unknown-category 400 path, ``accepts_either_sign``
+    # the transfer/sign-agnostic exemption (S2 / §12.7c).
+    policy = policy_module.policy_lookup(db, category)
+    if policy is None:
         raise ValueError(f"Unknown category: {category}")
-    is_transfer = _category_is_transfer(db, category)
-    is_sign_agnostic = _category_sign_agnostic(db, category)
     amount = money(parse_decimal(payload.amount, field="amount"), field="amount")
     if amount == ZERO:
         raise ValueError("Transaction amount must not be zero")
-    if not is_transfer and not is_sign_agnostic:
-        # Transfer categories accept either sign (S2 third sign class);
-        # §12.7c sign-agnostic categories (Refund) do too.
-        if is_income and amount < ZERO:
+    if not policy.accepts_either_sign:
+        if policy.accepts_allocations and amount < ZERO:
             raise ValueError("Income transactions must have a positive amount")
-        if not is_income and amount > ZERO:
+        if not policy.accepts_allocations and amount > ZERO:
             raise ValueError("Payment transactions must have a negative amount")
 
     # S4 (§5.1/R1): validate the source/allocation wiring before writing.
@@ -377,20 +339,17 @@ def update_transaction(db: Session, transaction_id: int, payload: TransactionUpd
         raise ValueError("Description must not be empty")
     if not category:
         raise ValueError("Category must not be empty")
-    is_income = _category_is_income(db, category)
-    if is_income is None:
+    # §12.7zxp: the policy lookup — same contract as create_transaction.
+    policy = policy_module.policy_lookup(db, category)
+    if policy is None:
         raise ValueError(f"Unknown category: {category}")
-    is_transfer = _category_is_transfer(db, category)
-    is_sign_agnostic = _category_sign_agnostic(db, category)
     amount = money(parse_decimal(payload.amount, field="amount"), field="amount")
     if amount == ZERO:
         raise ValueError("Transaction amount must not be zero")
-    if not is_transfer and not is_sign_agnostic:
-        # Transfer categories accept either sign (S2 third sign class);
-        # §12.7c sign-agnostic categories (Refund) do too.
-        if is_income and amount < ZERO:
+    if not policy.accepts_either_sign:
+        if policy.accepts_allocations and amount < ZERO:
             raise ValueError("Income transactions must have a positive amount")
-        if not is_income and amount > ZERO:
+        if not policy.accepts_allocations and amount > ZERO:
             raise ValueError("Payment transactions must have a negative amount")
 
     # S4 (§5.1/R1): validate the source binding before writing. A source
@@ -501,10 +460,10 @@ def validate_allocations(
     ``ValueError`` for an unknown/duplicate name, a slice exceeding the
     transaction amount, or slices on a non-income (or transfer) row.
     """
-    is_income = _category_is_income(db, transaction.category)
-    is_transfer = _category_is_transfer(db, transaction.category)
-    is_sign_agnostic = _category_sign_agnostic(db, transaction.category)
-    if entries and (is_income is not True or is_transfer or is_sign_agnostic):
+    # §12.7zxp: the policy's ``accepts_allocations`` IS the income-only
+    # rule (transfer/refund/unknown categories all answer False).
+    policy = policy_module.policy_lookup(db, transaction.category)
+    if entries and not (policy is not None and policy.accepts_allocations):
         raise ValueError("Allocations are only valid on income transactions")
     amount = parse_decimal(transaction.amount, field="transactions.amount")
     vocabulary = {value.lower() for value in incomes_service.list_allocations(db)}
@@ -536,10 +495,10 @@ def validate_payload_allocations(
     Mirrors :func:`validate_allocations` for a not-yet-persisted
     transaction (the create path validates before the row exists).
     """
-    is_income = _category_is_income(db, category)
-    is_transfer = _category_is_transfer(db, category)
-    is_sign_agnostic = _category_sign_agnostic(db, category)
-    if entries and (is_income is not True or is_transfer or is_sign_agnostic):
+    # §12.7zxp: the policy's ``accepts_allocations`` IS the income-only
+    # rule (transfer/refund/unknown categories all answer False).
+    policy = policy_module.policy_lookup(db, category)
+    if entries and not (policy is not None and policy.accepts_allocations):
         raise ValueError("Allocations are only valid on income transactions")
     vocabulary = {value.lower() for value in incomes_service.list_allocations(db)}
     seen: set = set()
@@ -728,17 +687,17 @@ def transactions_csv(
 
 
 def _validate_recurring_category(db: Session, kind: str, category: str) -> None:
-    is_income = _category_is_income(db, category)
-    if is_income is None:
+    # §12.7zxp: the policy lookup — the ``None`` keeps the unknown
+    # category 400; a transfer category belongs to neither schedule kind
+    # (S2): its rows are inter-account moves, not recurring schedules.
+    policy = policy_module.policy_lookup(db, category)
+    if policy is None:
         raise ValueError(f"Unknown category: {category}")
-    # A transfer category belongs to neither schedule kind (S2): its rows
-    # are inter-account moves, not recurring income or payments.
-    if _category_is_transfer(db, category):
+    if policy.kind == "transfer":
         label = "income" if kind == "income" else "payment"
         raise ValueError(f"Category {category} is not a valid {label} category")
-    expected_income = kind == "income"
-    if bool(is_income) != expected_income:
-        label = "income" if expected_income else "payment"
+    if policy.accepts_allocations != (kind == "income"):
+        label = "income" if kind == "income" else "payment"
         raise ValueError(f"Category {category} is not a valid {label} category")
 
 

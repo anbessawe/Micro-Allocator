@@ -1354,6 +1354,10 @@ export interface MortgageStatement {
   id: number;
   lender: string;
   loan_number: string;
+  /** §12.7zpq (slice B): the loan family — mortgage/auto/student/card.
+   *  Optional: the pre-slice payload rows ship no key (they read as
+   *  mortgages); the card labels non-mortgage loans once re-committed. */
+  loan_type?: "mortgage" | "auto" | "student" | "card";
   statement_date: string | null;
   due_day: number | null;
   total_payment: string | null;

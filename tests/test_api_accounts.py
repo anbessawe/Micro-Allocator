@@ -2295,39 +2295,114 @@ def test_debt_summary_loans_carry_the_statement_payment_history(
     ]
 
 
-def test_debt_summary_paid_to_date_falls_back_to_payment_decomposition(
+def test_debt_summary_paid_to_date_falls_back_to_history_children(
     client: TestClient,
 ) -> None:
-    """No older balance to anchor on: the payment legs decide the paydown."""
+    """No older balance to anchor on (§12.7zqr): the loan's REAL
+    payment-history children decide the paydown (``total − escrow`` per
+    row) instead of decomposing the older statements' payment figures."""
     _login(client)
     from api.database import SessionLocal
 
     db = SessionLocal()
     try:
         # Older statement WITHOUT a remaining balance — the observed-delta
-        # path can't run; the decomposition (payment − interest − escrow)
-        # takes over.
+        # path can't run; its HISTORY children carry the real payments.
+        older = models.MortgageStatement(
+            lender="Ghost",
+            loan_number="0001",
+            total_payment=Decimal("1800.00"),
+            interest=Decimal("1100.00"),
+            escrow=Decimal("78.12"),
+            remaining_balance=None,
+            interest_rate_percent=Decimal("6.5"),
+            source_sha256="e" * 64,
+            created_at=datetime(2025, 11, 1, 12, 0, tzinfo=UTC),
+        )
+        db.add(older)
+        newest = models.MortgageStatement(
+            lender="Ghost",
+            loan_number="0001",
+            total_payment=Decimal("1850.00"),
+            remaining_balance=Decimal("210000.00"),
+            interest_rate_percent=Decimal("6.125"),
+            source_sha256="f" * 64,
+            created_at=datetime(2026, 12, 1, 12, 0, tzinfo=UTC),
+        )
+        db.add(newest)
+        db.flush()
+        # The older statement's history: one real payment row.
+        db.add(
+            models.MortgageStatementPayment(
+                statement_id=older.id,
+                payment_date=date(2025, 11, 1),
+                principal_and_interest=Decimal("1721.88"),
+                escrow=Decimal("78.12"),
+                total=Decimal("1800.00"),
+                ytd_interest=Decimal("1100.00"),
+            )
+        )
+        # The newest statement's history: another real payment row — the
+        # statement itself is a snapshot, its HISTORY is payments too.
+        db.add(
+            models.MortgageStatementPayment(
+                statement_id=newest.id,
+                payment_date=date(2026, 11, 1),
+                principal_and_interest=Decimal("1800.00"),
+                escrow=Decimal("50.00"),
+                total=Decimal("1850.00"),
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    data = client.get("/api/accounts/debt-summary").json()
+    loan = data["loans"][0]
+    # §12.7zqr: every statement's history counts —
+    # (1800.00 − 78.12) + (1850.00 − 50.00) = 3521.88.
+    assert loan["paid_to_date_principal"] == "3521.88"
+    # The interest legs stay the older statements' recorded monthly
+    # interest (the history's ytd_interest is a running total).
+    assert loan["paid_to_date_interest"] == "1100.00"
+    assert loan["total_cost_to_date"] == "4621.88"
+    # No anchor balance → no original reconstruction.
+    assert loan["original_balance"] is None
+    assert loan["percent_paid"] is None
+    assert data["total_original_balance"] == "0.00"
+
+
+def test_debt_summary_historyless_loans_stay_zero(
+    client: TestClient,
+) -> None:
+    """No older balance AND no history children: the paydown stays zero
+    (the decomposition it replaced never invents a payment)."""
+    _login(client)
+    from api.database import SessionLocal
+
+    db = SessionLocal()
+    try:
         db.add(
             models.MortgageStatement(
                 lender="Ghost",
-                loan_number="0001",
+                loan_number="0002",
                 total_payment=Decimal("1800.00"),
                 interest=Decimal("1100.00"),
                 escrow=Decimal("78.12"),
                 remaining_balance=None,
                 interest_rate_percent=Decimal("6.5"),
-                source_sha256="e" * 64,
+                source_sha256="a" * 64,
                 created_at=datetime(2025, 11, 1, 12, 0, tzinfo=UTC),
             )
         )
         db.add(
             models.MortgageStatement(
                 lender="Ghost",
-                loan_number="0001",
+                loan_number="0002",
                 total_payment=Decimal("1850.00"),
                 remaining_balance=Decimal("210000.00"),
                 interest_rate_percent=Decimal("6.125"),
-                source_sha256="f" * 64,
+                source_sha256="b" * 64,
                 created_at=datetime(2026, 12, 1, 12, 0, tzinfo=UTC),
             )
         )
@@ -2337,14 +2412,8 @@ def test_debt_summary_paid_to_date_falls_back_to_payment_decomposition(
 
     data = client.get("/api/accounts/debt-summary").json()
     loan = data["loans"][0]
-    # Fallback decomposition: 1800.00 − 1100.00 − 78.12 = 621.88.
-    assert loan["paid_to_date_principal"] == "621.88"
+    assert loan["paid_to_date_principal"] == "0.00"
     assert loan["paid_to_date_interest"] == "1100.00"
-    assert loan["total_cost_to_date"] == "1721.88"
-    # No anchor balance → no original reconstruction.
-    assert loan["original_balance"] is None
-    assert loan["percent_paid"] is None
-    assert data["total_original_balance"] == "0.00"
 
 
 def test_debt_summary_single_statement_has_no_paid_to_date(

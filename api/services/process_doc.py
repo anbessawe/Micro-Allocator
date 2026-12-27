@@ -68,7 +68,13 @@ from api.schemas import (
 )
 from api.services import derive
 from api.services import process_csv as process_csv_service
-from api.statement_map import MORTGAGE_MAP, render_sections
+from api.statement_map import (
+    BANK_MAP,
+    MORTGAGE_MAP,
+    TAX1099_MAP,
+    W2_MAP,
+    render_sections,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -841,8 +847,10 @@ class ActivityRow(BaseModel):
         return "" if value is None else value
 
 
-class MortgageFields(BaseModel):
-    """Canonical item: ONE mortgage statement's summary (§12.7zw, §slice A).
+class LoanFields(BaseModel):
+    """Canonical item: ONE loan statement's summary (§12.7zw, §slice A;
+    §12.7zpq slice B: the LOAN family — mortgage / auto / student / card
+    loan all share this shape, ``loan_type`` names the kind).
 
     The LLM fills this shape — the field descriptions ARE the extraction
     contract (they ride ``model_json_schema()`` into the prompt); the
@@ -855,7 +863,18 @@ class MortgageFields(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    lender: str = Field(description="The mortgage lender/servicer's name.")
+    lender: str = Field(description="The loan's lender/servicer name.")
+    #: §12.7zpq (slice B): the loan family the statement belongs to.
+    loan_type: Literal["mortgage", "auto", "student", "card"] = Field(
+        default="mortgage",
+        description=(
+            "The loan family the statement is: \"mortgage\", \"auto\", "
+            "\"student\" or \"card\". Read it from the statement's own "
+            "wording (\"Your Loan\"/\"Auto Loan\"/\"Student Loan\"/"
+            "\"Card\"); default to \"mortgage\" when the statement never "
+            "says."
+        ),
+    )
     loan_number: str = Field(
         default="", description="The loan number; null when absent."
     )
@@ -938,6 +957,19 @@ class MortgageFields(BaseModel):
     def _none_to_empty(cls, value: object) -> object:
         """Accept a cleared optional text field sent as JSON null."""
         return "" if value is None else value
+
+    @field_validator("loan_type", mode="before")
+    @classmethod
+    def _normalize_loan_type(cls, value: object) -> object:
+        """§12.7zpq (slice B): the loan family normalizes BEFORE the
+        ``Literal`` narrows it — a case/whitespace variant of a known
+        kind reads as that kind; an unknown word degrades to the
+        "mortgage" default (the extraction never fails the extraction).
+        A null (the model emitted the key cleared) reads as the default."""
+        if value is None:
+            return "mortgage"
+        loan_type = " ".join(str(value).lower().split())
+        return loan_type if loan_type in ("mortgage", "auto", "student", "card") else "mortgage"
 
     @field_validator("payment_history", mode="before")
     @classmethod
@@ -1124,7 +1156,7 @@ class BankStatementFields(BaseModel):
 _KIND_FIELDS_MODELS: Dict[str, type] = {
     "w2": W2Fields,
     "tax_1099": Tax1099Fields,
-    "mortgage": MortgageFields,
+    "mortgage": LoanFields,
     "bank_statement": BankStatementFields,
 }
 
@@ -1350,21 +1382,25 @@ def _reconcile_and_validate(
 
 def w2_prompt() -> str:
     """Extraction prompt for a Form W-2 (§12.7zw: conventions only — the
-    field semantics ride the schema's ``Field(description=...)``)."""
+    field semantics ride the schema's ``Field(description=...)``).
+    §12.7zpq: the declared section map (``W2_MAP``) is load-bearing — it
+    rides the prompt like the mortgage map has since slice A."""
     return (
         "Extract the W-2 from the document as JSON matching the schema. "
         "Send every money value as a decimal string without currency "
-        "symbols; use null when a box is absent."
+        "symbols; use null when a box is absent.\n" + render_sections(W2_MAP)
     )
 
 
 def tax1099_prompt() -> str:
     """Extraction prompt for a Form 1099-INT / 1099-DIV (§12.7zw: the
-    field semantics ride the schema's ``Field(description=...)``)."""
+    field semantics ride the schema's ``Field(description=...)``).
+    §12.7zpq: ``TAX1099_MAP`` is load-bearing (same contract as the
+    W-2's)."""
     return (
         "Extract the 1099 from the document as JSON matching the schema. "
         "Send every money value as a decimal string without currency "
-        "symbols; use null when a box is absent."
+        "symbols; use null when a box is absent.\n" + render_sections(TAX1099_MAP)
     )
 
 
@@ -1376,13 +1412,19 @@ def mortgage_prompt() -> str:
     Interest Paid" lines the bare schema words left the model guessing.
     §slice A: the section map (:data:`api.statement_map.MORTGAGE_MAP`)
     rides too — the due-payment fields come from the Payment Summary
-    section ONLY and the past payments land in ``payment_history``."""
+    section ONLY and the past payments land in ``payment_history``.
+    §12.7zpq (slice B): the model + prompt name the whole LOAN family —
+    the same shape serves mortgage / auto / student / card-loan bills
+    (statement 45's NFCU car-loan bill is the motivating document); the
+    ``loan_type`` line captures WHICH kind the statement is."""
     return (
-        "Extract the mortgage statement summary from the document as JSON "
-        "matching the schema. Send every money value as a decimal string "
-        "without currency symbols; use null when a field is absent. "
-        "statement_date is ISO (YYYY-MM-DD); interest_rate_percent is a "
-        "percent (e.g. 6.5 for 6.5%); due_day is 1-31. "
+        "Extract the loan statement summary (mortgage, auto, student or "
+        "card loan) from the document as JSON matching the schema. Send "
+        "every money value as a decimal string without currency symbols; "
+        "use null when a field is absent. statement_date is ISO "
+        "(YYYY-MM-DD); interest_rate_percent is a percent (e.g. 6.5 for "
+        "6.5%); due_day is 1-31. loan_type names the loan family the "
+        "statement is (\"mortgage\", \"auto\", \"student\" or \"card\"). "
         "When the statement shows a 'Regular Monthly Payment', 'Payment "
         "Due' or 'TOTAL' amount, that is the total_payment. When it shows "
         "'Current Year Interest Paid' or an interest breakdown, that is "
@@ -1417,7 +1459,7 @@ def bank_prompt() -> str:
         "statement's account name or a combined label) and \"rows\" (a "
         "flat list of BankRow objects — date/description/amount/"
         "running_balance/account). Do NOT nest the transactions under "
-        "accounts or sections."
+        "accounts or sections.\n" + render_sections(BANK_MAP)
     )
 
 
@@ -1502,7 +1544,7 @@ def tax1099_warnings(fields: Tax1099Fields) -> List[str]:
     return warnings
 
 
-def mortgage_warnings(fields: MortgageFields) -> List[str]:
+def mortgage_warnings(fields: LoanFields) -> List[str]:
     """Reconciliation warnings for one extracted mortgage statement."""
     warnings: List[str] = []
     if (
@@ -1620,12 +1662,20 @@ def _coerce_tax1099(fields: Tax1099Fields) -> Tax1099Fields:
     return fields.model_copy(update=updates)
 
 
-def _coerce_mortgage(fields: MortgageFields) -> MortgageFields:
+def _coerce_mortgage(fields: LoanFields) -> LoanFields:
     updates: Dict[str, Any] = {}
     for name in _MORTGAGE_MONEY_FIELDS:
         value = getattr(fields, name)
         if value is not None:
             updates[name] = money(value, field=name)
+    # §12.7zpq (slice B): the loan family normalizes the same way — a
+    # case/whitespace variant of a known kind reads as that kind, an
+    # unknown word degrades to the "mortgage" default (the field never
+    # fails the extraction).
+    loan_type = " ".join(str(fields.loan_type).lower().split())
+    if loan_type not in ("mortgage", "auto", "student", "card"):
+        loan_type = "mortgage"
+    updates["loan_type"] = loan_type
     if fields.interest_rate_percent is not None:
         updates["interest_rate_percent"] = parse_decimal(
             fields.interest_rate_percent, field="interest_rate_percent"
@@ -1975,7 +2025,7 @@ def _extract_fields(
     prompts: Dict[str, Any] = {
         "w2": (w2_prompt(), W2Fields),
         "tax_1099": (tax1099_prompt(), Tax1099Fields),
-        "mortgage": (mortgage_prompt(), MortgageFields),
+        "mortgage": (mortgage_prompt(), LoanFields),
         "bank_statement": (bank_prompt(), BankStatementFields),
     }
     prompt, schema_model = prompts[kind]
@@ -2004,7 +2054,7 @@ def _extract_fields(
         coerced = _coerce_tax1099(model)
         return coerced, shape_repairs + tax1099_warnings(coerced)
     if kind == "mortgage":
-        assert isinstance(model, MortgageFields)
+        assert isinstance(model, LoanFields)
         coerced = _coerce_mortgage(model)
         warnings = shape_repairs + mortgage_warnings(coerced)
         if model.statement_date is not None and coerced.statement_date is None:
@@ -2045,7 +2095,7 @@ def _validate_edited_fields(
         coerced = _coerce_tax1099(model)
         return coerced, tax1099_warnings(coerced)
     if kind == "mortgage":
-        assert isinstance(model, MortgageFields)
+        assert isinstance(model, LoanFields)
         coerced = _coerce_mortgage(model)
         warnings = mortgage_warnings(coerced)
         if model.statement_date is not None and coerced.statement_date is None:
@@ -2508,7 +2558,7 @@ def _upsert_w2_tax_document(
 
 
 def _commit_mortgage(
-    db: Session, fields: MortgageFields, fingerprint: str
+    db: Session, fields: LoanFields, fingerprint: str
 ) -> int:
     """Upsert one MortgageStatement row keyed by its source fingerprint.
 
@@ -2539,6 +2589,10 @@ def _commit_mortgage(
         row = MortgageStatement(
             lender=fields.lender.strip(),
             loan_number=fields.loan_number.strip(),
+            # §12.7zpq (slice B): the loan family rides the row — the
+            # coercion normalized it (an unknown word degraded to the
+            # "mortgage" default, so it is never empty here).
+            loan_type=fields.loan_type,
             statement_date=statement_date,
             due_day=fields.due_day,
             total_payment=fields.total_payment,
@@ -2574,6 +2628,9 @@ def _commit_mortgage(
                 setattr(existing, name, value)
         existing.lender = fields.lender.strip()
         existing.loan_number = fields.loan_number.strip()
+        # §12.7zpq (slice B): the family always overwrites — the
+        # re-commit's extraction is the latest reading.
+        existing.loan_type = fields.loan_type
         existing.source_sha256 = fingerprint
         row = existing
         # REPLACE the history + activity children: the parent upsert owns
@@ -3270,7 +3327,7 @@ def commit_document(
         document_id = _upsert_tax_document(db, fields_model, fingerprint)
         warnings.extend(_tax1099_commit_warnings(db, fields_model))
     elif kind == "mortgage":
-        assert isinstance(fields_model, MortgageFields)
+        assert isinstance(fields_model, LoanFields)
         statement_id = _commit_mortgage(db, fields_model, fingerprint)
         document_id = statement_id
         # The schedule-seed offer (§12.7f follow-up): the commit response

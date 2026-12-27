@@ -42,7 +42,7 @@ from api.services.process_doc import (
     ActivityRow,
     BankRow,
     BankStatementFields,
-    MortgageFields,
+    LoanFields,
     PaymentHistoryRow,
     Tax1099Fields,
     W2Fields,
@@ -496,7 +496,7 @@ def test_extract_fields_warns_on_unparseable_mortgage_statement_date(
     monkeypatch,
 ) -> None:
     """A mortgage statement_date the coercion cannot parse is surfaced as a warning."""
-    bad_date = MortgageFields(
+    bad_date = LoanFields(
         lender="ACME MORTGAGE CO",
         loan_number="LN-123",
         statement_date="01/15/2026",
@@ -509,7 +509,7 @@ def test_extract_fields_warns_on_unparseable_mortgage_statement_date(
         ai_extract, "extract_structured", _fake_extract(bad_date)
     )
     coerced, warnings = process_doc_service._extract_fields("mortgage", "stmt text")
-    assert isinstance(coerced, MortgageFields)
+    assert isinstance(coerced, LoanFields)
     assert coerced.statement_date is None
     assert warnings
     assert "01/15/2026" in warnings[0]
@@ -680,7 +680,7 @@ def test_commit_w2_twice_upserts(client: TestClient, monkeypatch) -> None:
 
 def test_commit_mortgage_and_warnings(client: TestClient, monkeypatch) -> None:
     _login(client)
-    good = MortgageFields(
+    good = LoanFields(
         lender="PIEDMONT MORTGAGE",
         loan_number="PM-99001",
         statement_date="2026-11-01",
@@ -743,7 +743,7 @@ def test_mortgage_preview_captures_the_payment_history(
     reported bug). The due-payment fields sum to the total (the warning
     stays silent); the history rows ride the preview payload."""
     _login(client)
-    fields = MortgageFields(
+    fields = LoanFields(
         lender="NAVY FEDERAL CREDIT UNION",
         loan_number="8050512014",
         statement_date="2026-12-18",
@@ -820,7 +820,7 @@ def test_mortgage_commit_fingerprint_upserts(
     table used to be insert-only and doubled the row) and REPLACES the
     history children instead of appending a second copy."""
     _login(client)
-    fields = MortgageFields(
+    fields = LoanFields(
         lender="NAVY FEDERAL CREDIT UNION",
         loan_number="8050512014",
         statement_date="2026-12-18",
@@ -2286,7 +2286,7 @@ def test_mortgage_statements_list_newest_first(
     client: TestClient, monkeypatch
 ) -> None:
     _login(client)
-    statement = MortgageFields(
+    statement = LoanFields(
         lender="PIEDMONT MORTGAGE",
         loan_number="PM-99001",
         statement_date="2026-11-01",
@@ -2327,7 +2327,7 @@ def test_mortgage_statement_delete_removes_the_row(
     """§12.7zg: the statements table was insert-only — the audit-row delete
     kept it alive forever. The new DELETE removes the row itself."""
     _login(client)
-    statement = MortgageFields(
+    statement = LoanFields(
         lender="PIEDMONT MORTGAGE",
         loan_number="PM-99001",
         statement_date="2026-11-01",
@@ -2353,7 +2353,7 @@ def test_mortgage_statement_delete_keeps_recurring_schedules(
     """The schedule seeded from a statement lives on its own — deleting the
     statement never touches the recurring entries."""
     _login(client)
-    statement = MortgageFields(
+    statement = LoanFields(
         lender="PIEDMONT MORTGAGE",
         loan_number="PM-99001",
         statement_date="2026-11-01",
@@ -2392,7 +2392,7 @@ def test_mortgage_statement_delete_requires_auth(client: TestClient) -> None:
 
 
 def _commit_mortgage_statement(
-    client: TestClient, monkeypatch, statement: MortgageFields, filename: str
+    client: TestClient, monkeypatch, statement: LoanFields, filename: str
 ) -> dict:
     """Commit one mortgage statement and return its list row (newest first)."""
     monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(statement))
@@ -2417,7 +2417,7 @@ def test_mortgage_schedule_suggestion_seeds_payment_payload(
     client: TestClient, monkeypatch
 ) -> None:
     _login(client)
-    statement = MortgageFields(
+    statement = LoanFields(
         lender="PIEDMONT MORTGAGE",
         loan_number="PM-99001",
         statement_date="2026-11-01",
@@ -2461,7 +2461,7 @@ def test_commit_mortgage_carries_schedule_suggestion(
     panel can seed the schedule in one step.
     """
     _login(client)
-    statement = MortgageFields(
+    statement = LoanFields(
         lender="PIEDMONT MORTGAGE",
         loan_number="PM-99001",
         statement_date="2026-11-01",
@@ -2503,7 +2503,7 @@ def test_commit_mortgage_without_total_payment_has_no_suggestion(
 ) -> None:
     """A statement without a usable payment carries no schedule suggestion."""
     _login(client)
-    statement = MortgageFields(
+    statement = LoanFields(
         lender="PIEDMONT MORTGAGE",
         loan_number="PM-99001",
         statement_date="2026-11-01",
@@ -2566,7 +2566,7 @@ def test_mortgage_schedule_suggestion_clamps_out_of_range_due_day(
     client: TestClient, monkeypatch
 ) -> None:
     _login(client)
-    statement = MortgageFields(
+    statement = LoanFields(
         lender="PIEDMONT MORTGAGE",
         loan_number="PM-99002",
         statement_date="2026-02-01",
@@ -2587,7 +2587,7 @@ def test_mortgage_schedule_suggestion_requires_total_payment(
     client: TestClient, monkeypatch
 ) -> None:
     _login(client)
-    statement = MortgageFields(
+    statement = LoanFields(
         lender="PIEDMONT MORTGAGE",
         loan_number="PM-99003",
         statement_date="2026-11-01",
@@ -2621,9 +2621,9 @@ def test_mortgage_fields_accept_the_lender_name_alias() -> None:
             "remaining_balance": "21728.61",
             "interest_rate_percent": "4.79",
         },
-        MortgageFields,
+        LoanFields,
     )
-    fields = MortgageFields.model_validate(reconciled)
+    fields = LoanFields.model_validate(reconciled)
     assert fields.lender == "Navy Federal Credit Union"
     assert fields.total_payment == Decimal("1857.79")
     assert fields.interest == Decimal("0.00")
@@ -2631,7 +2631,7 @@ def test_mortgage_fields_accept_the_lender_name_alias() -> None:
     # A lender the model emitted correctly stays untouched.
     direct, direct_repairs = process_doc_service._reconcile_shape(
         {"lender": "PIEDMONT MORTGAGE", "loan_number": "PM-1"},
-        MortgageFields,
+        LoanFields,
     )
     assert direct["lender"] == "PIEDMONT MORTGAGE"
     assert direct_repairs == []
@@ -2641,12 +2641,68 @@ def test_mortgage_prompt_names_the_consumer_loan_bill_amounts() -> None:
     """§12.7zxd: the statement's own amount wording rides the prompt — the
     bare field descriptions left the model guessing null for the
     'Regular Monthly Payment' / 'Current Year Interest Paid' lines a
-    consumer-loan bill prints."""
+    consumer-loan bill prints. §12.7zpq (slice B): the prompt names the
+    LOAN family (mortgage/auto/student/card) and the ``loan_type``
+    capture."""
     prompt = mortgage_prompt()
     assert "Regular Monthly Payment" in prompt
     assert "Current Year Interest Paid" in prompt
+    # §12.7zpq: the family wording + the loan_type contract.
+    assert "loan family" in prompt
+    assert "loan_type" in prompt
     # The money-encoding convention survives the addition.
     assert "decimal string" in prompt
+
+
+def test_coerce_mortgage_normalizes_the_loan_type() -> None:
+    """§12.7zpq (slice B): the loan family normalizes deterministically —
+    a case/whitespace variant reads as that kind; an unknown word
+    degrades to the "mortgage" default (the extraction never fails). The
+    construction goes through ``model_validate`` because the LLM's raw
+    string is untrusted input — the ``Literal`` narrows the validated
+    model, not the coerce path."""
+    known = process_doc_service._coerce_mortgage(
+        LoanFields.model_validate({"lender": "NFCU", "loan_type": "Auto"})
+    )
+    assert known.loan_type == "auto"
+    spaced = process_doc_service._coerce_mortgage(
+        LoanFields.model_validate({"lender": "FedLoan", "loan_type": " student "})
+    )
+    assert spaced.loan_type == "student"
+    unknown = process_doc_service._coerce_mortgage(
+        LoanFields.model_validate({"lender": "Servicer", "loan_type": "boat"})
+    )
+    assert unknown.loan_type == "mortgage"
+    # The default never ships empty.
+    assert LoanFields(lender="X").loan_type == "mortgage"
+
+
+def test_commit_records_the_loan_type(client: TestClient, monkeypatch) -> None:
+    """§12.7zpq (slice B): the committed statement row carries the
+    extracted family — the list response ships ``loan_type`` (an auto
+    loan's statement reads "auto", not a silent mortgage)."""
+    _login(client)
+    monkeypatch.setattr(
+        ai_extract,
+        "extract_structured",
+        _fake_extract(LoanFields(lender="Auto Finance", loan_type="auto")),
+    )
+    commit = client.post(
+        "/api/documents/commit",
+        json={
+            "filename": "auto-loan-stmt.txt",
+            "content_type": "text/plain",
+            "text": "Auto loan statement from Auto Finance",
+            "kind": "mortgage",
+        },
+    )
+    assert commit.status_code == 201, commit.text
+    listed = client.get("/api/documents/mortgage-statements")
+    assert listed.status_code == 200
+    row = next(
+        item for item in listed.json() if item["lender"] == "Auto Finance"
+    )
+    assert row["loan_type"] == "auto"
 
 
 def test_mortgage_prompt_names_the_paid_last_month_breakdown() -> None:
@@ -2713,7 +2769,7 @@ def test_reconcile_shape_maps_the_servicer_name_alias() -> None:
             "total_payment": "1721.52",
             "interest": "384.91",
         },
-        MortgageFields,
+        LoanFields,
     )
     assert reconciled["lender"] == "NEWREZ LLC"
     assert reconciled["remaining_balance"] == "123169.96"
@@ -2726,7 +2782,7 @@ def test_reconcile_shape_never_overwrites_a_correct_field() -> None:
     only fires when the target is absent."""
     reconciled, repairs = process_doc_service._reconcile_shape(
         {"lender": "PIEDMONT MORTGAGE", "servicer_name": "SHOULD NOT WIN"},
-        MortgageFields,
+        LoanFields,
     )
     assert reconciled["lender"] == "PIEDMONT MORTGAGE"
     assert "servicer_name" not in reconciled
@@ -2795,7 +2851,7 @@ def test_reconcile_and_validate_returns_the_model_and_repairs() -> None:
     reply — the preview rides the repairs into its warnings."""
     model, repairs, error = process_doc_service._reconcile_and_validate(
         {"servicer_name": "NEWREZ LLC", "total_payment": "1721.52", "interest": "384.91"},
-        MortgageFields,
+        LoanFields,
     )
     assert error is None
     assert model is not None
@@ -2808,7 +2864,7 @@ def test_reconcile_and_validate_reports_the_pydantic_error() -> None:
     the corrective retry feeds the error back as its second chance."""
     model, _repairs, error = process_doc_service._reconcile_and_validate(
         {"totally_wrong_key": "x"},
-        MortgageFields,
+        LoanFields,
     )
     assert model is None
     assert error is not None
@@ -3379,7 +3435,7 @@ def test_every_kind_fields_model_carries_field_descriptions() -> None:
     for model in (
         process_doc_service.W2Fields,
         process_doc_service.Tax1099Fields,
-        process_doc_service.MortgageFields,
+        process_doc_service.LoanFields,
         process_doc_service.BankStatementFields,
         process_doc_service.BankRow,
     ):
@@ -3445,10 +3501,14 @@ def test_bank_prompt_pins_ending_balance_and_account_type() -> None:
     """§12.7ze/§12.7zf + §12.7zw: the ending-balance + account-type
     semantics moved from the prompt prose into the schema's field
     descriptions (the BOA balance lives ONLY in the summary; the
-    digits-only label carries no kind keyword) — pin them THERE."""
+    digits-only label carries no kind keyword) — pin them THERE.
+    §12.7zpq: ``BANK_MAP`` is load-bearing, so the ending-balance
+    contract ALSO rides the prompt (the map's section entry) — the pin
+    checks the map's wording instead of its absence."""
     prompt = process_doc_service.bank_prompt()
-    # The prompt keeps only the cross-cutting conventions now.
-    assert "ending_balance" not in prompt
+    # §12.7zpq: the section map names the ending-balance block's feed.
+    assert "ending_balance" in prompt
+    assert "never a row" in prompt
     schema = process_doc_service.BankStatementFields.model_json_schema()
     properties = schema["properties"]
     ending_description = properties["ending_balance"]["description"]

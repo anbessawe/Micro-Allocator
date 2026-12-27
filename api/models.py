@@ -542,6 +542,13 @@ class MortgageStatement(Base):
     #: section's "Maturity Date" line; nullable — the statement may print
     #: none).
     maturity_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    #: §12.7zpq (slice B): the loan family — mortgage/auto/student/card.
+    #: NOT NULL with a server default: the pre-slice rows read as
+    #: mortgages (the table's original contract) until a re-commit
+    #: records the extracted family.
+    loan_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="mortgage", server_default="mortgage"
+    )
     source_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
@@ -556,7 +563,7 @@ class MortgageStatementPayment(Base):
     """One past-payment row of a mortgage statement's payment history.
 
     The statement's Payment History / Transaction Ledger section lands
-    here (``MortgageFields.payment_history``) instead of masquerading as
+    here (``LoanFields.payment_history``) instead of masquerading as
     the due-payment breakdown. Insert-only alongside its parent — the
     parent's fingerprint upsert deletes the statement's existing children
     and re-inserts them, so the children never upsert on their own.

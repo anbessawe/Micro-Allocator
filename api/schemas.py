@@ -2969,6 +2969,10 @@ class MortgageStatementResponse(BaseModel):
     id: int
     lender: str
     loan_number: str
+    #: §12.7zpq (slice B): the loan family — mortgage/auto/student/card.
+    #: Not-null with a "mortgage" default: the pre-slice rows read as
+    #: mortgages until a re-commit records the extracted family.
+    loan_type: str = "mortgage"
     statement_date: Optional[date] = None
     due_day: Optional[int] = None
     total_payment: Optional[Decimal] = None
