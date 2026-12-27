@@ -7,14 +7,23 @@ import {
 } from "@/components/common/TransactionEditDialog";
 import { ErrorState, LoadingState } from "@/components/common/States";
 import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { accountDisplayName } from "@/lib/accounts";
-import { formatDate, formatMoney, safeErrorMessage, toIsoDateTime } from "@/lib/format";
+import { batchDisplayName } from "@/lib/imports";
+import {
+  formatDate,
+  formatDateTime,
+  formatMoney,
+  safeErrorMessage,
+  toIsoDateTime,
+} from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import type {
   AccountsResponse,
   Category,
+  ImportBatch,
   IncomeSourcesResponse,
   Transaction,
   TransactionUpdate,
@@ -113,6 +122,13 @@ interface GridRow extends Transaction {
   destination: string;
   /** Whether the row's category is a transfer category (is_transfer). */
   is_transfer_category: boolean;
+  /** §12.7zxs: the import batch's filename ("" when unbound/no batch) —
+   *  the Batch column's display label. */
+  batch_label: string;
+  /** §12.7zxs: the Leg column's display label — "Paired" (a completed
+   *  transfer half), "Unpaired" (a transfer row without a pair link),
+   *  "—" (not a transfer row). */
+  leg_label: string;
 }
 
 export function AllTransactionsTab() {
@@ -135,6 +151,14 @@ export function AllTransactionsTab() {
     () => api.get<IncomeSourcesResponse>("/api/incomes/sources"),
     [],
   );
+  // §12.7zxs: the import batches — the Batch column joins a row's
+  // ``import_batch_id`` to its filename ("— manual —" when unbound). A
+  // missing/failed list degrades the column to the batch id, never an
+  // error state.
+  const batches = useAsyncData<ImportBatch[]>(
+    () => api.get<ImportBatch[]>("/api/imports/batches"),
+    [],
+  );
 
   const [view, setView] = useState<ViewTab>("All");
   /** The row currently open in the shared edit dialog (null = closed). */
@@ -149,8 +173,14 @@ export function AllTransactionsTab() {
     const transferNames = new Set(
       categoryRows.filter((row) => row.is_transfer).map((row) => row.name),
     );
+    // §12.7zxs: the batch filename lookup for the Batch column.
+    const batchById = new Map(
+      (batches.data ?? []).map((batch) => [batch.id, batch]),
+    );
     return txs.map((tx) => {
       const account = tx.account_id != null ? accountById.get(tx.account_id) : undefined;
+      const batch =
+        tx.import_batch_id != null ? batchById.get(tx.import_batch_id) : undefined;
       return {
         ...tx,
         account_label: account !== undefined ? accountDisplayName(account) : "Unbound",
@@ -164,9 +194,16 @@ export function AllTransactionsTab() {
           tx.transfer_pair_id != null,
         ),
         is_transfer_category: transferNames.has(tx.category),
+        batch_label:
+          tx.import_batch_id == null
+            ? ""
+            : batch !== undefined
+              ? batchDisplayName(batch)
+              : `batch ${tx.import_batch_id}`,
+        leg_label: deriveLegLabel(tx, transferNames),
       };
     });
-  }, [transactions.data, categories.data, accounts.data]);
+  }, [transactions.data, categories.data, accounts.data, batches.data]);
 
   const visible = useMemo(
     () => (view === "All" ? rows : rows.filter((row) => row.destination === view)),
@@ -329,6 +366,15 @@ export function AllTransactionsTab() {
 
   const columns: DataTableColumn<GridRow>[] = [
     {
+      // §12.7zxs: the row's database id — the user's 2026-12-27 ask
+      // ("show ALL available columns from all available data"): the grid
+      // carries every column the imported data holds, id included.
+      id: "id",
+      header: "ID",
+      accessor: (row) => row.id,
+      width: "sm",
+    },
+    {
       id: "date",
       header: "Date",
       accessor: (row) => row.date,
@@ -372,6 +418,20 @@ export function AllTransactionsTab() {
       width: "sm",
     },
     {
+      // §12.7zxs: the Child-support flag — a badge when set (the column
+      // the import's "Child support" detection stamps).
+      id: "child_support",
+      header: "Child support",
+      accessor: (row) => (row.is_child_support ? "Yes" : ""),
+      cell: (row) =>
+        row.is_child_support ? (
+          <Badge variant="outline">Yes</Badge>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        ),
+      width: "sm",
+    },
+    {
       id: "source",
       header: "Source",
       accessor: (row) => row.source,
@@ -394,6 +454,48 @@ export function AllTransactionsTab() {
       cell: (row) => (row.bucket == null ? "—" : row.bucket),
       width: "sm",
       edit: { kind: "select" as const, options: BUCKET_OPTIONS },
+    },
+    {
+      // §12.7zxs: the Leg column — the transfer row's pairing state
+      // (the committed ledger's counterpart of the preview grid's Leg
+      // column): Paired (a completed pair half), Unpaired (a transfer
+      // row without a pair link) or "—" (not a transfer row).
+      id: "leg",
+      header: "Leg",
+      accessor: (row) => row.leg_label,
+      width: "sm",
+    },
+    {
+      // §12.7zxs: the import batch's filename — the row's ``import_batch_id``
+      // joined against ``/api/imports/batches`` ("— manual —" when the row
+      // carries no batch).
+      id: "batch",
+      header: "Batch",
+      accessor: (row) => row.batch_label,
+      cell: (row) =>
+        row.batch_label === "" ? (
+          <span className="text-muted-foreground">— manual —</span>
+        ) : (
+          row.batch_label
+        ),
+      width: "sm",
+    },
+    {
+      // §12.7zxs: the notes column (the import's "Imported from <file>"
+      // text and the manual corrections live here).
+      id: "notes",
+      header: "Notes",
+      accessor: (row) => row.notes,
+      cell: (row) => (row.notes === "" ? "—" : row.notes),
+      width: "lg",
+    },
+    {
+      // §12.7zxs: the row's audit timestamp (when it entered the ledger).
+      id: "created_at",
+      header: "Recorded",
+      accessor: (row) => row.created_at ?? "",
+      cell: (row) => (row.created_at ? formatDateTime(row.created_at) : "—"),
+      width: "sm",
     },
     {
       id: "destination",
@@ -540,4 +642,26 @@ export function deriveDestination(
   const amount = Number(tx.amount);
   if (Number.isFinite(amount) && amount > 0) return "Incomes";
   return "Payments";
+}
+
+/**
+ * §12.7zxs: the Leg column's display rule — the committed ledger's
+ * counterpart of the preview grid's Paired/Unpaired badge (the user's
+ * 2026-12-27 ask: the grid shows ALL available columns):
+ *
+ * - **Paired** — a transfer-category row whose ``transfer_pair_id`` is
+ *   set (a completed pair half; the leg itself belongs to a Transfer);
+ * - **Unpaired** — a transfer-category row WITHOUT a pair link (the
+ *   card-payment family the pairing never linked — the §12.7zxo signal);
+ * - **"—"** — every other row (not a transfer row at all).
+ *
+ * ``transferNames`` is the ``is_transfer`` category-name set (same input
+ * as ``deriveDestination``). Exported for the unit tests.
+ */
+export function deriveLegLabel(
+  tx: Pick<Transaction, "category" | "transfer_pair_id">,
+  transferNames: ReadonlySet<string>,
+): string {
+  if (!transferNames.has(tx.category)) return "—";
+  return tx.transfer_pair_id != null ? "Paired" : "Unpaired";
 }

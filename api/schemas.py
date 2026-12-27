@@ -505,6 +505,13 @@ class TransactionResponse(BaseModel):
     is_child_support: bool
     source: str
     notes: str
+    #: §12.7zxs: the deterministic import-hash column — the CSV/commit
+    #: dedupe key; null for manual entries and legacy rows.
+    import_hash: Optional[str] = None
+    #: §12.7zxs: the owning import batch (revert grouping; null for manual
+    #: entries) — the Banking grid's Batch column joins this to
+    #: ``/api/imports/batches`` for the filename.
+    import_batch_id: Optional[int] = None
     #: S2 (§5.1/D2): the transfer row this leg belongs to; null for every
     #: non-transfer transaction.
     transfer_pair_id: Optional[int] = None
@@ -521,6 +528,9 @@ class TransactionResponse(BaseModel):
     #: ``loan``); null for manual entries and legacy rows. Derived from
     #: the bound account's kind at commit, else the category's bucket.
     bucket: Optional[str] = None
+    #: §12.7zxs: the row's audit timestamp (the model's ``created_at``) —
+    #: the Banking grid's Recorded column.
+    created_at: datetime
 
 
 class IncomeAllocationEntry(BaseModel):

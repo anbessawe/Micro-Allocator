@@ -148,8 +148,21 @@ export function addMoneyStrings(...values: Array<string | null | undefined>): st
   return `${negative ? "-" : ""}${dollars}.${cents}`;
 }
 
+/** A full ISO-8601 dateTIME (``YYYY-MM-DDTHH:MM:SS`` + optional zone):
+ *  §12.7zxs — ``toIsoDateTime`` must NOT append ``T12:00:00`` to these. */
+const ISO_DATETIME_PATTERN = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}/;
+
+/**
+ * §12.7zxs: idempotent — an input that already IS a full ISO datetime
+ * (the API's ``TransactionResponse.date`` shape, e.g.
+ * ``2026-12-18T12:00:00Z``) passes through unchanged instead of getting
+ * ``T12:00:00`` appended a second time (the 422 on every bulk PUT:
+ * ``2026-12-18T12:00:00ZT12:00:00``). Date-only inputs keep the existing
+ * noon-stamp / today-stamp behavior.
+ */
 export function toIsoDateTime(dateValue: string): string {
   const date = dateValue.trim();
+  if (ISO_DATETIME_PATTERN.test(date)) return date;
   if (date === todayIsoDate()) {
     const now = new Date();
     const hours = String(now.getHours()).padStart(2, "0");

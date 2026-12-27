@@ -23,6 +23,7 @@ import {
   isPositiveDecimal,
   negatePositiveAmount,
   scaledSumEqualsOne,
+  toIsoDateTime,
   validatePositiveAmount,
 } from "./format";
 
@@ -266,5 +267,33 @@ describe("calibration helpers", () => {
     expect(calibrationDirection("0.00")).toBe("on target");
     expect(calibrationDirection("-0.00")).toBe("on target");
     expect(calibrationDirection("nope")).toBe("on target");
+  });
+});
+
+/**
+ * §12.7zxs: the datetime stamp must be IDEMPOTENT — the grid rows carry
+ * the API's full ISO datetime (``TransactionResponse.date``), and a
+ * blind ``T12:00:00`` append used to double-stamp (``…T12:00:00ZT12:00:00``)
+ * and 422 every bulk PUT.
+ */
+describe("toIsoDateTime", () => {
+  it("passes a full ISO datetime through unchanged", () => {
+    expect(toIsoDateTime("2026-12-18T12:00:00Z")).toBe("2026-12-18T12:00:00Z");
+    expect(toIsoDateTime("2026-12-18T12:00:00")).toBe("2026-12-18T12:00:00");
+    expect(toIsoDateTime("2026-12-18t12:00:00")).toBe("2026-12-18t12:00:00");
+    expect(toIsoDateTime(" 2026-12-18T12:00:00 ")).toBe("2026-12-18T12:00:00");
+  });
+
+  it("stamps a date-only input with noon", () => {
+    expect(toIsoDateTime("2026-12-18")).toBe("2026-12-18T12:00:00");
+    expect(toIsoDateTime(" 2026-12-18 ")).toBe("2026-12-18T12:00:00");
+  });
+
+  it("stamps a today-only input with the current time", () => {
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const result = toIsoDateTime(today);
+    expect(result.startsWith(`${today}T`)).toBe(true);
+    expect(result).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
   });
 });

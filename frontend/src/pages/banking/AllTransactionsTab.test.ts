@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { deriveDestination } from "./AllTransactionsTab";
+import { deriveDestination, deriveLegLabel } from "./AllTransactionsTab";
 
 const TRANSFERS = new Set(["Transfers"]);
 
@@ -197,5 +197,33 @@ describe("deriveDestination", () => {
         false,
       ),
     ).toBe("Mortgages");
+  });
+});
+
+/**
+ * §12.7zxs: the Leg column's display rule — the committed ledger's
+ * counterpart of the preview grid's Paired/Unpaired badge.
+ */
+describe("deriveLegLabel", () => {
+  it("marks a PAIRED transfer-category row as Paired", () => {
+    expect(
+      deriveLegLabel({ category: "Transfers", transfer_pair_id: 5 }, TRANSFERS),
+    ).toBe("Paired");
+  });
+
+  it("marks an UNPAIRED transfer-category row as Unpaired", () => {
+    expect(
+      deriveLegLabel({ category: "Transfers", transfer_pair_id: null }, TRANSFERS),
+    ).toBe("Unpaired");
+    expect(
+      deriveLegLabel({ category: "Transfers" }, TRANSFERS),
+    ).toBe("Unpaired");
+  });
+
+  it("marks every non-transfer row with an em dash", () => {
+    expect(
+      deriveLegLabel({ category: "Groceries", transfer_pair_id: null }, TRANSFERS),
+    ).toBe("—");
+    expect(deriveLegLabel({ category: "Mortgage" }, TRANSFERS)).toBe("—");
   });
 });

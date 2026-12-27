@@ -140,6 +140,10 @@ function stubApiGet(overrides: Record<string, unknown> = {}) {
         account_id: 1,
         source_id: null,
         bucket: "payment",
+        // §12.7zxs: the provenance columns ride the fixtures — the
+        // grid renders ID / Batch / Recorded from them.
+        import_batch_id: 7,
+        created_at: "2026-12-20T08:00:00",
       },
       {
         id: 2,
@@ -150,7 +154,7 @@ function stubApiGet(overrides: Record<string, unknown> = {}) {
         subcategory: "",
         is_child_support: false,
         source: "Statement",
-        notes: "",
+        notes: "Paired leg",
         account_id: 1,
         source_id: null,
         bucket: "deposit",
@@ -158,6 +162,8 @@ function stubApiGet(overrides: Record<string, unknown> = {}) {
         // fixture leg carries its pair link so it files under Transfers.
         transfer_pair_id: 2,
         direction: "inflow",
+        import_batch_id: 7,
+        created_at: "2026-12-18T08:00:00",
       },
     ],
     "/api/tracker/categories": [
@@ -179,6 +185,22 @@ function stubApiGet(overrides: Record<string, unknown> = {}) {
         },
       ],
     },
+    // §12.7zxs: the Batch column's fetch — the batch the fixtures'
+    // import_batch_id points at.
+    "/api/imports/batches": [
+      {
+        id: 7,
+        created_at: "2026-12-18T08:00:00",
+        source_kind: "statement",
+        filename: "statement_45.pdf",
+        account: "checking",
+        source_label: "Statement Import",
+        transaction_count: 2,
+        reverted_at: null,
+        unbound_count: 0,
+        document_import_id: null,
+      },
+    ],
     ...overrides,
   };
   vi.mocked(api.get).mockImplementation(((path: string) =>
@@ -251,17 +273,30 @@ describe("BankingReportTab", () => {
     // transfer-category row to Transfers (regardless of its sign).
     const row = firstDataRow();
     const cells = within(row).getAllByRole("cell");
-    // Index 0 = the selection checkbox; 1 Date, 2 Description,
-    // 3 Amount, 4 Account, 5 Category, 6 Subcategory, 7 Source,
-    // 8 Income source (§12.7zxm), 9 Bucket, 10 "Goes to".
-    expect(cells[10]?.textContent).toBe("Payments");
+    // §12.7zxs: index 0 = the selection checkbox; 1 ID, 2 Date,
+    // 3 Description, 4 Amount, 5 Account, 6 Category, 7 Subcategory,
+    // 8 Child support, 9 Source, 10 Income source (§12.7zxm), 11 Bucket,
+    // 12 Leg, 13 Batch, 14 Notes, 15 Recorded, 16 "Goes to", 17 Edit.
+    expect(cells[16]?.textContent).toBe("Payments");
     // §12.7zxm: the Income-source column shows "—" for an unbound row
     // (and the seeded source's name for a bound one).
-    expect(cells[8]?.textContent).toBe("—");
+    expect(cells[10]?.textContent).toBe("—");
+    // §12.7zxs: the provenance columns — the ID column carries the row's
+    // database id, the Batch column the batch's filename (joined from
+    // import_batch_id), the Notes column the row's notes, the Leg column
+    // the transfer pairing state.
+    expect(cells[1]?.textContent).toBe("1");
+    expect(cells[13]?.textContent).toBe("statement_45.pdf");
+    expect(cells[14]?.textContent).toBe("—");
+    expect(cells[12]?.textContent).toBe("—");
     const secondRow = screen.getByText("PAYMENT FROM CHK 5110").closest("tr");
     expect(secondRow).not.toBeNull();
     const secondCells = within(secondRow as HTMLElement).getAllByRole("cell");
-    expect(secondCells[10]?.textContent).toBe("Transfers");
+    expect(secondCells[16]?.textContent).toBe("Transfers");
+    // The transfer-category row's Leg column reads Paired (its
+    // transfer_pair_id is set).
+    expect(secondCells[12]?.textContent).toBe("Paired");
+    expect(secondCells[14]?.textContent).toBe("Paired leg");
 
     // The view tabs partition the rows: the transfer row destinations as
     // Transfers (one), Incomes zero, Payments the grocery row.
@@ -386,14 +421,15 @@ describe("BankingReportTab", () => {
     // Category column also reads "Refund" — scope to the cell row).
     const row = firstDataRow();
     const cells = within(row).getAllByRole("cell");
-    // Index 0 = the selection checkbox; 1 Date, 2 Description,
-    // 3 Amount, 4 Account, 5 Category, 6 Subcategory, 7 Source,
-    // 8 Income source, 9 Bucket, 10 "Goes to".
-    expect(cells[8]?.textContent).toBe("Refund");
+    // §12.7zxs: index 0 = the selection checkbox; 1 ID, 2 Date,
+    // 3 Description, 4 Amount, 5 Account, 6 Category, 7 Subcategory,
+    // 8 Child support, 9 Source, 10 Income source, 11 Bucket, 12 Leg,
+    // 13 Batch, 14 Notes, 15 Recorded, 16 "Goes to", 17 Edit.
+    expect(cells[10]?.textContent).toBe("Refund");
 
     // Clear the binding through the cell's dropdown ("— none —"): the
     // in-place editor opens on a double-click (§12.7zw-next).
-    const incomeCell = cells[8];
+    const incomeCell = cells[10];
     expect(incomeCell).not.toBeNull();
     fireEvent.doubleClick(incomeCell as HTMLElement);
     fireEvent.click(screen.getByLabelText("Edit Income source"));

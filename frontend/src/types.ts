@@ -149,6 +149,14 @@ export interface Transaction {
   /** §12.7zo: the import-time bucket tag (``deposit``/``payment``/
    *  ``loan``); null when nothing identified a bucket at commit. */
   bucket?: BucketValue | null;
+  /** §12.7zxs: the deterministic import-hash column (null for manual
+   *  entries) — the CSV/commit dedupe key. */
+  import_hash?: string | null;
+  /** §12.7zxs: the owning import batch (null for manual entries) — the
+   *  grid's Batch column joins it to ``/api/imports/batches``. */
+  import_batch_id?: number | null;
+  /** §12.7zxs: the row's audit timestamp — the grid's Recorded column. */
+  created_at?: string;
 }
 
 /**
