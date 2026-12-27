@@ -1,8 +1,77 @@
 import { describe, expect, it } from "vitest";
 
-import { deriveDestination, deriveLegLabel } from "./AllTransactionsTab";
+import {
+  deriveBoundLabel,
+  deriveDestination,
+  deriveDirectionLabel,
+  deriveLegLabel,
+  deriveTransferTypeLabel,
+  deriveWhereToLabel,
+} from "./AllTransactionsTab";
+import type { Account, TransferRow } from "@/types";
 
 const TRANSFERS = new Set(["Transfers"]);
+
+/** §12.7zou: the fixture accounts for the Where-to derivation — account
+ *  1 the bank account the statement is pulled into, account 2 the loan
+ *  the outflow's money ends in. */
+const ACCOUNTS: ReadonlyMap<number, Account> = new Map([
+  [
+    1,
+    {
+      id: 1,
+      institution: "Bank of America",
+      kind: "checking",
+      account_number: "334028955110",
+      label: "BOA Checking",
+      display_name: "",
+      is_asset: true,
+      interest_rate_percent: null,
+      lender: "",
+      loan_number: "",
+      notes: "",
+      balance: null,
+      balance_as_of: null,
+      transaction_count: 0,
+      created_at: "2026-01-01T00:00:00",
+      updated_at: "2026-01-01T00:00:00",
+    },
+  ],
+  [
+    2,
+    {
+      id: 2,
+      institution: "NFCU",
+      kind: "mortgage",
+      account_number: "555",
+      label: "NFCU Mortgage",
+      display_name: "",
+      is_asset: false,
+      interest_rate_percent: null,
+      lender: "NFCU",
+      loan_number: "555",
+      notes: "",
+      balance: null,
+      balance_as_of: null,
+      transaction_count: 0,
+      created_at: "2026-01-01T00:00:00",
+      updated_at: "2026-01-01T00:00:00",
+    },
+  ],
+]);
+
+/** The fixture Transfer the paired legs link to: checking → mortgage. */
+const TRANSFER: TransferRow = {
+  id: 7,
+  transfer_date: "2026-12-15T00:00:00",
+  amount: "300.00",
+  from_account_id: 1,
+  to_account_id: 2,
+  from_label: "BOA Checking",
+  to_label: "NFCU Mortgage",
+  note: "Mortgage payment",
+  partially_bound: false,
+};
 
 /**
  * §12.7zxk: the destination derivation — the "Goes to" column AND the
@@ -225,5 +294,172 @@ describe("deriveLegLabel", () => {
       deriveLegLabel({ category: "Groceries", transfer_pair_id: null }, TRANSFERS),
     ).toBe("—");
     expect(deriveLegLabel({ category: "Mortgage" }, TRANSFERS)).toBe("—");
+  });
+});
+
+/**
+ * §12.7zou: the Where-to column's display rule — the Account column
+ * holds the account the statement was pulled INTO; this column holds
+ * where a PAIRED transfer leg's money ended (a different account, a
+ * loan or a mortgage).
+ */
+describe("deriveWhereToLabel", () => {
+  it("marks every non-transfer row with an em dash", () => {
+    expect(
+      deriveWhereToLabel(
+        { category: "Groceries", account_id: 1 },
+        TRANSFERS,
+        TRANSFER,
+        ACCOUNTS,
+      ),
+    ).toBe("—");
+    expect(
+      deriveWhereToLabel({ category: "Mortgage" }, TRANSFERS, TRANSFER, ACCOUNTS),
+    ).toBe("—");
+  });
+
+  it("marks an UNPAIRED transfer row as Unpaired (no ledger row to resolve)", () => {
+    expect(
+      deriveWhereToLabel(
+        { category: "Transfers", account_id: 1 },
+        TRANSFERS,
+        undefined,
+        ACCOUNTS,
+      ),
+    ).toBe("Unpaired");
+  });
+
+  it("resolves a PAIRED outflow leg to the transfer's TO side (the mortgage)", () => {
+    expect(
+      deriveWhereToLabel(
+        { category: "Transfers", account_id: 1, direction: "outflow" },
+        TRANSFERS,
+        TRANSFER,
+        ACCOUNTS,
+      ),
+    ).toBe("NFCU Mortgage");
+  });
+
+  it("resolves a PAIRED inflow leg back to the transfer's FROM side", () => {
+    expect(
+      deriveWhereToLabel(
+        { category: "Transfers", account_id: 2, direction: "inflow" },
+        TRANSFERS,
+        TRANSFER,
+        ACCOUNTS,
+      ),
+    ).toBe("BOA Checking");
+  });
+
+  it("falls back to the counterpart side for a neutral/unknown direction", () => {
+    // The outflow leg's own bound account is account 1 → the counterpart
+    // is the TO side (account 2).
+    expect(
+      deriveWhereToLabel(
+        { category: "Transfers", account_id: 1, direction: "transfer" },
+        TRANSFERS,
+        TRANSFER,
+        ACCOUNTS,
+      ),
+    ).toBe("NFCU Mortgage");
+    // The inflow leg (account 2) → the counterpart is the FROM side.
+    expect(
+      deriveWhereToLabel(
+        { category: "Transfers", account_id: 2, direction: "transfer" },
+        TRANSFERS,
+        TRANSFER,
+        ACCOUNTS,
+      ),
+    ).toBe("BOA Checking");
+  });
+
+  it("reads an unbound counterpart side as \"— unbound —\"", () => {
+    const halfBound: TransferRow = {
+      ...TRANSFER,
+      to_account_id: null,
+      partially_bound: true,
+    };
+    expect(
+      deriveWhereToLabel(
+        { category: "Transfers", account_id: 1, direction: "outflow" },
+        TRANSFERS,
+        halfBound,
+        ACCOUNTS,
+      ),
+    ).toBe("— unbound —");
+  });
+});
+
+/**
+ * §12.7zou: the Transfer-type column's three-value vocabulary — every
+ * transaction is either a Transfer, a Refund or a Payment.
+ */
+describe("deriveTransferTypeLabel", () => {
+  it("labels a transfer-category row as Transfer", () => {
+    expect(deriveTransferTypeLabel({ category: "Transfers" }, TRANSFERS)).toBe(
+      "Transfer",
+    );
+  });
+
+  it("labels the Refund category as Refund", () => {
+    expect(deriveTransferTypeLabel({ category: "Refund" }, TRANSFERS)).toBe(
+      "Refund",
+    );
+  });
+
+  it("labels every other row as Payment", () => {
+    expect(deriveTransferTypeLabel({ category: "Groceries" }, TRANSFERS)).toBe(
+      "Payment",
+    );
+    expect(deriveTransferTypeLabel({ category: "Mortgage" }, TRANSFERS)).toBe(
+      "Payment",
+    );
+  });
+});
+
+/**
+ * §12.7zou: the Direction column — the row's money direction: the same
+ * sign split the Incomes/Payments reports use.
+ */
+describe("deriveDirectionLabel", () => {
+  it("labels a positive amount as Inflow", () => {
+    expect(deriveDirectionLabel({ amount: "483.33" })).toBe("Inflow");
+  });
+
+  it("labels a negative amount as Outflow", () => {
+    expect(deriveDirectionLabel({ amount: "-20.29" })).toBe("Outflow");
+  });
+
+  it("labels a zero or unparseable amount with an em dash", () => {
+    expect(deriveDirectionLabel({ amount: "0.00" })).toBe("—");
+    expect(deriveDirectionLabel({ amount: "nope" })).toBe("—");
+  });
+});
+
+/**
+ * §12.7zou: the Bound column — what the row's account binding is: the
+ * bound account's name + its kind in parentheses, "Unbound" otherwise.
+ */
+describe("deriveBoundLabel", () => {
+  it("reads a bound checking account as \"(account)\"", () => {
+    expect(deriveBoundLabel(ACCOUNTS.get(1))).toBe("BOA Checking (account)");
+  });
+
+  it("reads a bound mortgage account as \"(mortgage)\"", () => {
+    expect(deriveBoundLabel(ACCOUNTS.get(2))).toBe("NFCU Mortgage (mortgage)");
+  });
+
+  it("reads a bound debt-family account as \"(loan)\"", () => {
+    const loan: Account = {
+      ...(ACCOUNTS.get(1) as Account),
+      id: 3,
+      kind: "credit_card",
+      label: "Capital One Card",
+    };
+    expect(deriveBoundLabel(loan)).toBe("Capital One Card (loan)");
+  });
+
+  it("reads an unbound row as Unbound", () => {
+    expect(deriveBoundLabel(undefined)).toBe("Unbound");
   });
 });

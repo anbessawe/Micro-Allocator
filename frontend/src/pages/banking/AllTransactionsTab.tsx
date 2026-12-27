@@ -21,12 +21,15 @@ import {
 } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import type {
+  Account,
   AccountsResponse,
   Category,
   ImportBatch,
   IncomeSourcesResponse,
   Transaction,
   TransactionUpdate,
+  TransferRow,
+  TransfersResponse,
 } from "@/types";
 
 /**
@@ -69,6 +72,16 @@ import type {
  * derivation) and ``/api/incomes/sources`` (the Income source dropdown).
  * The destination derivation is ``deriveDestination`` below (exported
  * for the unit tests); this component only wires it up.
+ *
+ * §12.7zou — the TWO account meanings, the user's 2026-12-27 ask: the
+ * **Account** column holds the account the statement was PULLED INTO
+ * (always a bank account — the ``account_id`` binding); the new
+ * **Where to** column holds where an OUTFLOW was recorded (the paired
+ * transfer's other side — a different account, a loan or a mortgage),
+ * derived from the same ``transfers`` ledger the Banking report reads
+ * (``/api/accounts/transfers``): the leg's direction picks the side
+ * (``outflow`` → ``to_account``, ``inflow`` → ``from_account``), and a
+ * transfer-category row WITHOUT a pair link degrades to "Unpaired".
  */
 
 /** One view tab of the grid. The value EQUALS the derived destination
@@ -129,6 +142,26 @@ interface GridRow extends Transaction {
    *  transfer half), "Unpaired" (a transfer row without a pair link),
    *  "—" (not a transfer row). */
   leg_label: string;
+  /** §12.7zou: the Where-to column's display label — where a PAIRED
+   *  transfer leg's money ended up (the transfer's ``to_account`` side —
+   *  a different account, a loan or a mortgage); the counterpart's
+   *  display name when the leg is the outflow side, the counterpart's
+   *  name when it is the inflow side (both sides read the ledger),
+   *  "Unpaired" for a transfer row without a pair link, "—" for every
+   *  non-transfer row. */
+  where_to_label: string;
+  /** §12.7zou: the Transfer-type column's display label — "Transfer"
+   *  (an ``is_transfer`` category row), "Refund" (the ``Refund``
+   *  category) or "Payment" (every other row). */
+  transfer_type_label: string;
+  /** §12.7zou: the Direction column's display label — "Inflow" (a
+   *  positive amount) or "Outflow" (a negative one); the same sign
+   *  split the Incomes/Payments reports use. */
+  direction_label: string;
+  /** §12.7zou: the Bound column's display label — what the row's
+   *  account binding is: "<account name> (account / mortgage / loan)"
+   *  for a bound row, "Unbound" otherwise. */
+  bound_label: string;
 }
 
 export function AllTransactionsTab() {
@@ -159,6 +192,15 @@ export function AllTransactionsTab() {
     () => api.get<ImportBatch[]>("/api/imports/batches"),
     [],
   );
+  // §12.7zou: the transfers ledger — the Where-to column joins a paired
+  // leg's ``transfer_pair_id`` to the Transfer row and picks the
+  // counterpart side (the ``direction`` stamp decides which side the
+  // leg is: outflow → ``to_account``, inflow → ``from_account``). A
+  // missing/failed ledger degrades the column to "—", never an error.
+  const transfers = useAsyncData<TransfersResponse>(
+    () => api.get<TransfersResponse>("/api/accounts/transfers"),
+    [],
+  );
 
   const [view, setView] = useState<ViewTab>("All");
   /** The row currently open in the shared edit dialog (null = closed). */
@@ -176,6 +218,11 @@ export function AllTransactionsTab() {
     // §12.7zxs: the batch filename lookup for the Batch column.
     const batchById = new Map(
       (batches.data ?? []).map((batch) => [batch.id, batch]),
+    );
+    // §12.7zou: the transfer lookup for the Where-to column — one row
+    // per inter-account move, keyed by the ledger Transfer id.
+    const transferById = new Map(
+      (transfers.data?.transfers ?? []).map((transfer) => [transfer.id, transfer]),
     );
     return txs.map((tx) => {
       const account = tx.account_id != null ? accountById.get(tx.account_id) : undefined;
@@ -201,9 +248,18 @@ export function AllTransactionsTab() {
               ? batchDisplayName(batch)
               : `batch ${tx.import_batch_id}`,
         leg_label: deriveLegLabel(tx, transferNames),
+        where_to_label: deriveWhereToLabel(
+          tx,
+          transferNames,
+          tx.transfer_pair_id != null ? transferById.get(tx.transfer_pair_id) : undefined,
+          accountById,
+        ),
+        transfer_type_label: deriveTransferTypeLabel(tx, transferNames),
+        direction_label: deriveDirectionLabel(tx),
+        bound_label: deriveBoundLabel(account),
       };
     });
-  }, [transactions.data, categories.data, accounts.data, batches.data]);
+  }, [transactions.data, categories.data, accounts.data, batches.data, transfers.data]);
 
   const visible = useMemo(
     () => (view === "All" ? rows : rows.filter((row) => row.destination === view)),
@@ -466,6 +522,53 @@ export function AllTransactionsTab() {
       width: "sm",
     },
     {
+      // §12.7zou: the Where-to column — the user's 2026-12-27 ask: the
+      // Account column holds the account the statement was PULLED INTO
+      // (always a bank account); this column holds where an OUTFLOW was
+      // recorded — the paired transfer's counterpart side (a different
+      // account, a loan or a mortgage). Derived from the transfers
+      // ledger: the leg's ``direction`` stamp picks the side (outflow →
+      // ``to_account``, inflow → ``from_account``). "Unpaired" for a
+      // transfer row without a pair link; "—" for every other row.
+      id: "where_to",
+      header: "Where to",
+      accessor: (row) => row.where_to_label,
+      cell: (row) =>
+        row.where_to_label === "—" ? (
+          <span className="text-muted-foreground">—</span>
+        ) : (
+          row.where_to_label
+        ),
+      width: "sm",
+    },
+    {
+      // §12.7zou: the Transfer-type column — the deterministic
+      // three-value vocabulary: Transfer (an ``is_transfer`` category),
+      // Refund (the ``Refund`` category) or Payment (every other row).
+      id: "transfer_type",
+      header: "Transfer type",
+      accessor: (row) => row.transfer_type_label,
+      width: "sm",
+    },
+    {
+      // §12.7zou: the Direction column — the row's money direction:
+      // Inflow (a positive amount) / Outflow (a negative one) — the
+      // same sign split the Incomes/Payments reports use.
+      id: "direction",
+      header: "Direction",
+      accessor: (row) => row.direction_label,
+      width: "sm",
+    },
+    {
+      // §12.7zou: the Bound column — what the row's account binding is:
+      // "<account name> (account / mortgage / loan)" for a bound row,
+      // "Unbound" otherwise.
+      id: "bound",
+      header: "Bound",
+      accessor: (row) => row.bound_label,
+      width: "sm",
+    },
+    {
       // §12.7zxs: the import batch's filename — the row's ``import_batch_id``
       // joined against ``/api/imports/batches`` ("— manual —" when the row
       // carries no batch).
@@ -664,4 +767,120 @@ export function deriveLegLabel(
 ): string {
   if (!transferNames.has(tx.category)) return "—";
   return tx.transfer_pair_id != null ? "Paired" : "Unpaired";
+}
+
+/**
+ * §12.7zou: the Where-to column's display rule — the user's 2026-12-27
+ * ask: the **Account** column holds the account the statement was pulled
+ * INTO (always a bank account), and where the money ENDED lives in its
+ * own column. The rule:
+ *
+ * - **"—"** — a row that is not a transfer row at all;
+ * - **"Unpaired"** — a transfer-category row WITHOUT a pair link (the
+ *   card-payment family the pairing never linked — the §12.7zxo signal;
+ *   the destination is unknown until a Transfer forms);
+ * - the counterpart account's display name — a PAIRED transfer row: the
+ *   leg's ``direction`` stamp picks the side (``outflow`` → the
+ *   transfer's ``to_account`` — where the money went; ``inflow`` →
+ *   ``from_account`` — where it came from; a neutral/unknown direction
+ *   falls back to whichever side is NOT the row's own bound account, so
+ *   a same-account pair degrades sensibly). A side that is unbound or
+ *   missing from the accounts list reads "— unbound —".
+ *
+ * ``transferNames`` is the ``is_transfer`` category-name set (same
+ * input as ``deriveDestination``); ``transfer`` the ledger row the pair
+ * link points at (undefined when the transfers ledger failed);
+ * ``accountById`` the accounts lookup for the display names. Exported
+ * for the unit tests.
+ */
+export function deriveWhereToLabel(
+  tx: Pick<Transaction, "category" | "transfer_pair_id" | "account_id" | "direction">,
+  transferNames: ReadonlySet<string>,
+  transfer: TransferRow | undefined,
+  accountById: ReadonlyMap<number, Account>,
+): string {
+  if (!transferNames.has(tx.category)) return "—";
+  if (transfer === undefined) return "Unpaired";
+  const counterpartId =
+    tx.direction === "outflow"
+      ? transfer.to_account_id
+      : tx.direction === "inflow"
+        ? transfer.from_account_id
+        : transfer.from_account_id === tx.account_id
+          ? transfer.to_account_id
+          : transfer.from_account_id;
+  if (counterpartId == null) return "— unbound —";
+  const counterpart = accountById.get(counterpartId);
+  return counterpart !== undefined
+    ? accountDisplayName(counterpart)
+    : "— unbound —";
+}
+
+/**
+ * §12.7zou: the Transfer-type column's display rule — the deterministic
+ * three-value vocabulary the user asked for: every transaction is either
+ * a Transfer, a Refund or a Payment.
+ *
+ * - **"Transfer"** — the row's category is an ``is_transfer`` name (the
+ *   same set the destination/Leg/Where-to derivations read);
+ * - **"Refund"** — the ``Refund`` category (the §12.7c sign-agnostic
+ *   refund family — its own Refunds tab);
+ * - **"Payment"** — every other row.
+ *
+ * Exported for the unit tests.
+ */
+export function deriveTransferTypeLabel(
+  tx: Pick<Transaction, "category">,
+  transferNames: ReadonlySet<string>,
+): string {
+  if (transferNames.has(tx.category)) return "Transfer";
+  if (tx.category === "Refund") return "Refund";
+  return "Payment";
+}
+
+/**
+ * §12.7zou: the Direction column's display rule — the row's money
+ * direction: a POSITIVE amount is an **Inflow** (money into the bound
+ * account), a NEGATIVE one an **Outflow**. The same sign split the
+ * Incomes/Payments reports use, so a row's direction never disagrees
+ * with the tab it files under. A zero/unparseable amount reads "—".
+ *
+ * Exported for the unit tests.
+ */
+export function deriveDirectionLabel(
+  tx: Pick<Transaction, "amount">,
+): string {
+  const amount = Number(tx.amount);
+  if (!Number.isFinite(amount)) return "—";
+  if (amount > 0) return "Inflow";
+  if (amount < 0) return "Outflow";
+  return "—";
+}
+
+/**
+ * §12.7zou: the Bound column's display rule — what the row's ACCOUNT
+ * binding is: the bound account's display name plus its kind in
+ * parentheses ("BOA Checking (account)", "NFCU Mortgage (mortgage)",
+ * "NFCU Auto Loan (loan)"), or **"Unbound"** when ``account_id`` is
+ * null or the account is missing from the list. The kind vocabulary
+ * collapses to three words — every banking kind is an ``(account)``,
+ * the mortgage kind reads ``(mortgage)``, and every debt kind
+ * (credit_card/employer/investment/other) reads ``(loan)``.
+ *
+ * ``account`` is the row's bound account (undefined when unbound);
+ * ``accountById`` the full accounts lookup (the memo's ``account_id``
+ * → Account map). Exported for the unit tests.
+ */
+export function deriveBoundLabel(account: Account | undefined): string {
+  if (account === undefined) return "Unbound";
+  const kind =
+    account.kind === "mortgage"
+      ? "mortgage"
+      : account.kind === "credit_card" ||
+          account.kind === "employer" ||
+          account.kind === "investment" ||
+          account.kind === "other"
+        ? "loan"
+        : "account";
+  return `${accountDisplayName(account)} (${kind})`;
 }

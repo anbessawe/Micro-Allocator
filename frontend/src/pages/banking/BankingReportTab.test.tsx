@@ -39,6 +39,23 @@ const ACCOUNTS: AccountsResponse = {
       created_at: "2026-01-01T00:00:00",
       updated_at: "2026-01-01T00:00:00",
     },
+    {
+      // §12.7zou: the mortgage counterpart — the transfer fixture's TO
+      // side (the Where-to column resolves the paired leg to it).
+      id: 2,
+      institution: "NFCU",
+      kind: "mortgage",
+      account_number: "555",
+      label: "NFCU Mortgage",
+      is_asset: false,
+      interest_rate_percent: null,
+      lender: "NFCU",
+      loan_number: "555",
+      notes: "",
+      transaction_count: 0,
+      created_at: "2026-01-01T00:00:00",
+      updated_at: "2026-01-01T00:00:00",
+    },
   ],
 };
 
@@ -105,9 +122,22 @@ function stubApiGet(overrides: Record<string, unknown> = {}) {
       total_transfers: "550.00",
     },
     // The transfers ledger needs a row for the transfers card (and its
-    // chart) to mount at all.
+    // chart) to mount at all. §12.7zou: row id 2 is the fixture leg's
+    // pair — checking → the mortgage account (the Where-to column
+    // resolves the paired leg to it).
     "/api/accounts/transfers": {
       transfers: [
+        {
+          id: 2,
+          transfer_date: "2026-12-18T00:00:00",
+          amount: "483.33",
+          from_account_id: 1,
+          to_account_id: 2,
+          from_label: "BOA Checking",
+          to_label: "NFCU Mortgage",
+          note: "Mortgage payment",
+          partially_bound: false,
+        },
         {
           id: 7,
           transfer_date: "2026-12-15T00:00:00",
@@ -120,8 +150,8 @@ function stubApiGet(overrides: Record<string, unknown> = {}) {
           partially_bound: false,
         },
       ],
-      total_transfers: "300.00",
-      transfer_count: 1,
+      total_transfers: "783.33",
+      transfer_count: 2,
     },
     // §12.7zxk: the all-transactions card's fetches — the ledger, the
     // categories (the transfer flag drives the destination derivation)
@@ -273,11 +303,13 @@ describe("BankingReportTab", () => {
     // transfer-category row to Transfers (regardless of its sign).
     const row = firstDataRow();
     const cells = within(row).getAllByRole("cell");
-    // §12.7zxs: index 0 = the selection checkbox; 1 ID, 2 Date,
+    // §12.7zou: index 0 = the selection checkbox; 1 ID, 2 Date,
     // 3 Description, 4 Amount, 5 Account, 6 Category, 7 Subcategory,
     // 8 Child support, 9 Source, 10 Income source (§12.7zxm), 11 Bucket,
-    // 12 Leg, 13 Batch, 14 Notes, 15 Recorded, 16 "Goes to", 17 Edit.
-    expect(cells[16]?.textContent).toBe("Payments");
+    // 12 Leg, 13 Where to (§12.7zou), 14 Transfer type (§12.7zou),
+    // 15 Direction (§12.7zou), 16 Bound (§12.7zou), 17 Batch, 18 Notes,
+    // 19 Recorded, 20 "Goes to", 21 Edit.
+    expect(cells[20]?.textContent).toBe("Payments");
     // §12.7zxm: the Income-source column shows "—" for an unbound row
     // (and the seeded source's name for a bound one).
     expect(cells[10]?.textContent).toBe("—");
@@ -286,17 +318,28 @@ describe("BankingReportTab", () => {
     // import_batch_id), the Notes column the row's notes, the Leg column
     // the transfer pairing state.
     expect(cells[1]?.textContent).toBe("1");
-    expect(cells[13]?.textContent).toBe("statement_45.pdf");
-    expect(cells[14]?.textContent).toBe("—");
+    expect(cells[17]?.textContent).toBe("statement_45.pdf");
+    expect(cells[18]?.textContent).toBe("—");
     expect(cells[12]?.textContent).toBe("—");
+    // §12.7zou: the grocery row — a non-transfer row: "Payment" type,
+    // an Outflow direction (negative amount), the bound checking account.
+    expect(cells[14]?.textContent).toBe("Payment");
+    expect(cells[15]?.textContent).toBe("Outflow");
+    expect(cells[16]?.textContent).toBe("BOA Checking (account)");
     const secondRow = screen.getByText("PAYMENT FROM CHK 5110").closest("tr");
     expect(secondRow).not.toBeNull();
     const secondCells = within(secondRow as HTMLElement).getAllByRole("cell");
-    expect(secondCells[16]?.textContent).toBe("Transfers");
+    expect(secondCells[20]?.textContent).toBe("Transfers");
     // The transfer-category row's Leg column reads Paired (its
     // transfer_pair_id is set).
     expect(secondCells[12]?.textContent).toBe("Paired");
-    expect(secondCells[14]?.textContent).toBe("Paired leg");
+    expect(secondCells[18]?.textContent).toBe("Paired leg");
+    // §12.7zou: the transfer row — "Transfer" type, an Inflow direction
+    // (positive amount), and its Where-to column resolves the paired leg
+    // to the Transfer's counterpart side (the mortgage account).
+    expect(secondCells[14]?.textContent).toBe("Transfer");
+    expect(secondCells[15]?.textContent).toBe("Inflow");
+    expect(secondCells[13]?.textContent).toBe("BOA Checking");
 
     // The view tabs partition the rows: the transfer row destinations as
     // Transfers (one), Incomes zero, Payments the grocery row.
@@ -421,10 +464,11 @@ describe("BankingReportTab", () => {
     // Category column also reads "Refund" — scope to the cell row).
     const row = firstDataRow();
     const cells = within(row).getAllByRole("cell");
-    // §12.7zxs: index 0 = the selection checkbox; 1 ID, 2 Date,
+    // §12.7zou: index 0 = the selection checkbox; 1 ID, 2 Date,
     // 3 Description, 4 Amount, 5 Account, 6 Category, 7 Subcategory,
     // 8 Child support, 9 Source, 10 Income source, 11 Bucket, 12 Leg,
-    // 13 Batch, 14 Notes, 15 Recorded, 16 "Goes to", 17 Edit.
+    // 13 Where to, 14 Transfer type, 15 Direction, 16 Bound, 17 Batch,
+    // 18 Notes, 19 Recorded, 20 "Goes to", 21 Edit.
     expect(cells[10]?.textContent).toBe("Refund");
 
     // Clear the binding through the cell's dropdown ("— none —"): the
