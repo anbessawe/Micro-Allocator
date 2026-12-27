@@ -1642,6 +1642,9 @@ export interface DebtLoanRow {
    * relationship), so the payload rides its own key.
    */
   payments: MortgagePaymentResponse[];
+  /** §12.7zxn/zxo: the statement's Transaction Activity lines (date
+   *  order) — the card's expanded detail renders them. */
+  activity: MortgageActivityResponse[];
   /** Remaining balance (null when the statement has none). */
   remaining_balance: string | null;
   /** Monthly payment (null when the statement has none). */

@@ -9,6 +9,9 @@ database.
 
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event
@@ -2954,6 +2957,92 @@ def test_seed_defaults_binds_legacy_refund_rows(client: TestClient) -> None:
         seed_defaults(db)
         db.commit()
         assert tx.source_id == refund_source.id
+
+
+def test_seed_defaults_unbinds_unpaired_transfer_rows(client: TestClient) -> None:
+    """§12.7zxo: the unpaired transfer rows are UNBOUND (the user's
+    2026-12-27 ask). A transfer-category row with no pair link clears its
+    account binding on the next ``seed_defaults`` run; a PAIRED row keeps
+    it (the Transfer row gives the binding meaning)."""
+    from api.database import SessionLocal
+
+    _login(client)
+    account = client.post(
+        "/api/accounts",
+        json={
+            "institution": "Capital One",
+            "kind": "checking",
+            "label": "Cap One Checking",
+        },
+    )
+    assert account.status_code == 201, account.text
+    account_id = account.json()["id"]
+
+    created = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": "2026-05-13T00:00:00",
+            "description": "CAPITAL ONE MOBILE PYMT",
+            "amount": "-500.00",
+            "category": "Transfers",
+            "account_id": account_id,
+            "source": "Statement",
+        },
+    )
+    assert created.status_code == 201, created.text
+
+    with SessionLocal() as db:
+        tx = db.query(models.Transaction).filter_by(
+            description="CAPITAL ONE MOBILE PYMT"
+        ).one()
+        assert tx.account_id == account_id
+        # Pair the row — the paired leg keeps its binding.
+        pair = models.Transfer(
+            from_account_id=account_id,
+            to_account_id=None,
+            amount=Decimal("500.00"),
+            transfer_date=date(2026, 5, 13),
+        )
+        db.add(pair)
+        db.flush()
+        tx.transfer_pair_id = pair.id
+        db.commit()
+
+    from api.seed import seed_defaults
+
+    with SessionLocal() as db:
+        seed_defaults(db)
+        db.commit()
+        paired = db.query(models.Transaction).filter_by(
+            description="CAPITAL ONE MOBILE PYMT"
+        ).one()
+        # The PAIRED row keeps its binding …
+        assert paired.account_id == account_id
+
+    # … and the UNPAIRED twin clears.
+    unpaired = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": "2026-05-14T00:00:00",
+            "description": "CAPITAL ONE AUTOPAY PYMT",
+            "amount": "-250.00",
+            "category": "Transfers",
+            "account_id": account_id,
+            "source": "Statement",
+        },
+    )
+    assert unpaired.status_code == 201, unpaired.text
+    with SessionLocal() as db:
+        seed_defaults(db)
+        db.commit()
+        cleared = db.query(models.Transaction).filter_by(
+            description="CAPITAL ONE AUTOPAY PYMT"
+        ).one()
+        assert cleared.account_id is None
+        # Idempotent: a second run is a no-op on the cleared row.
+        seed_defaults(db)
+        db.commit()
+        assert cleared.account_id is None
 
 
 # ---------------------------------------------------------------------------

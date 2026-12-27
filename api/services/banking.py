@@ -28,7 +28,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
-from api.models import Account, MortgageStatement, MortgageStatementPayment, Transaction
+from api.models import (
+    Account,
+    MortgageStatement,
+    MortgageStatementActivity,
+    MortgageStatementPayment,
+    Transaction,
+)
 
 ZERO = Decimal("0.00")
 
@@ -226,6 +232,26 @@ def _statement_payments(db: Session, statement_id: int) -> List[MortgageStatemen
     )
 
 
+def _statement_activity(db: Session, statement_id: int) -> List[MortgageStatementActivity]:
+    """§12.7zxn: one statement's Transaction Activity lines, date order.
+
+    The same per-statement child-query contract as
+    :func:`_statement_payments` (the models carry no ORM relationship by
+    convention) — the debt summary's loan dict carries them so the
+    DebtSummaryCard's expanded detail can render the activity ledger.
+    """
+    return list(
+        db.scalars(
+            select(MortgageStatementActivity)
+            .where(MortgageStatementActivity.statement_id == statement_id)
+            .order_by(
+                MortgageStatementActivity.activity_date.asc(),
+                MortgageStatementActivity.id.asc(),
+            )
+        ).all()
+    )
+
+
 def debt_summary(db: Session) -> Dict[str, Any]:
     """The latest committed statement per loan + combined totals (D13).
 
@@ -375,6 +401,11 @@ def debt_summary(db: Session) -> Dict[str, Any]:
                 # row validates with its ``[]`` default); without it the
                 # DebtSummaryCard had no history to render.
                 "payments": _statement_payments(db, statement.id),
+                # §12.7zxn/zxo: the statement's Transaction Activity
+                # lines ride the loan dict too — the DebtSummaryCard's
+                # expanded detail renders them (same child-query contract
+                # as ``payments``; the statement ORM row ships none).
+                "activity": _statement_activity(db, statement.id),
                 "remaining_balance": balance,
                 "monthly_payment": payment,
                 "interest_rate_percent": statement.interest_rate_percent,

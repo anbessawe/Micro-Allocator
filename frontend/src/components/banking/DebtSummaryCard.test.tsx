@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DebtSummaryCard } from "@/components/banking/DebtSummaryCard";
@@ -49,6 +49,7 @@ function singleStatementLoan(
   return {
     statement,
     payments: [],
+    activity: [],
     remaining_balance: "210000.00",
     monthly_payment: "1850.00",
     interest_rate_percent: "6.125",
@@ -254,7 +255,9 @@ describe("DebtSummaryCard", () => {
     );
   });
 
-  it("renders the statement's past-payment history in the loan card (§12.7zxl)", async () => {
+  it("expands the loan card to show the statement's past-payment history (§12.7zxn/zxo)", async () => {
+    // §12.7zxn/zxo: the breakdown table is NOT shown inline — clicking
+    // the loan row opens the detailed view (the user's 2026-12-27 ask).
     vi.mocked(api.get).mockResolvedValue(
       summary({
         loans: [
@@ -289,6 +292,17 @@ describe("DebtSummaryCard", () => {
     );
     render(<DebtSummaryCard />);
 
+    // Collapsed first: the breakdown is hidden until the user clicks.
+    await waitFor(
+      () => {
+        expect(screen.getByText("NFCU 8050512014")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    expect(screen.queryByText("Past payment breakdown")).not.toBeInTheDocument();
+
+    // Clicking the loan row expands the detail.
+    fireEvent.click(screen.getByTestId("loan-toggle-1"));
     await waitFor(
       () => {
         expect(screen.getByText("Past payment breakdown")).toBeInTheDocument();

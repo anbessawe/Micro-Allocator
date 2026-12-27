@@ -212,6 +212,7 @@ describe("paidToDateCopy", () => {
       payoff_month: "2045-03",
       percent_paid: "4.5",
       payments: [],
+      activity: [],
       ...overrides,
     };
   }
@@ -266,6 +267,7 @@ describe("payoffEstimateCopy", () => {
       payoff_month: "2045-03",
       percent_paid: null,
       payments: [],
+      activity: [],
       ...overrides,
     };
   }

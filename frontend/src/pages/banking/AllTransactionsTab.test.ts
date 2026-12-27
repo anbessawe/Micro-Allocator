@@ -13,16 +13,90 @@ const TRANSFERS = new Set(["Transfers"]);
  * prod's loan-bucket row used to vanish into Transfers and leave the
  * Loans chip at 0), and the ``Mortgage`` category on a plain account
  * files under Mortgages (prod's NewRez row used to fall to Payments).
+ *
+ * §12.7zxo: the transfer-category rule is PAIRED-only — an unpaired
+ * transfer row files by its category signals instead (Debt Payments →
+ * Loans, Refund → Refunds, the rest by sign), and the ``Refund``
+ * category has its own Refunds tab.
  */
 describe("deriveDestination", () => {
-  it("files a transfer-category row under Transfers", () => {
+  it("files a PAIRED transfer-category row under Transfers", () => {
     expect(
-      deriveDestination({ amount: "-483.33", category: "Transfers", bucket: "payment" }, TRANSFERS),
+      deriveDestination(
+        { amount: "-483.33", category: "Transfers", bucket: "payment" },
+        TRANSFERS,
+        undefined,
+        true,
+      ),
     ).toBe("Transfers");
     // Either sign: transfers accept both (the outflow AND the inflow leg).
     expect(
-      deriveDestination({ amount: "483.33", category: "Transfers", bucket: "deposit" }, TRANSFERS),
+      deriveDestination(
+        { amount: "483.33", category: "Transfers", bucket: "deposit" },
+        TRANSFERS,
+        undefined,
+        true,
+      ),
     ).toBe("Transfers");
+  });
+
+  it("§12.7zxo: an UNPAIRED transfer row files by its signals, not Transfers", () => {
+    // Prod's unpaired card-payment family (20 rows on the credit card):
+    // without a pair link they are not really transfers — they file by
+    // sign (the negative outflow legs → Payments).
+    expect(
+      deriveDestination(
+        { amount: "-2748.69", category: "Transfers", bucket: "payment" },
+        TRANSFERS,
+        "checking",
+        false,
+      ),
+    ).toBe("Payments");
+    expect(
+      deriveDestination(
+        { amount: "2000.00", category: "Transfers", bucket: "deposit" },
+        TRANSFERS,
+        "credit_card",
+        false,
+      ),
+    ).toBe("Incomes");
+    // But the CATEGORY signals still win: a Debt Payments category on an
+    // unpaired transfer row files under Loans.
+    expect(
+      deriveDestination(
+        { amount: "-1857.79", category: "Debt Payments", bucket: null },
+        TRANSFERS,
+        "checking",
+        false,
+      ),
+    ).toBe("Loans");
+  });
+
+  it("§12.7zxo: the Debt Payments category files under Loans", () => {
+    expect(
+      deriveDestination(
+        { amount: "-900.00", category: "Debt Payments", bucket: null },
+        TRANSFERS,
+        "checking",
+      ),
+    ).toBe("Loans");
+  });
+
+  it("§12.7zxo: the Refund category files under Refunds (either sign)", () => {
+    // The §12.7c sign-agnostic refund family gets its own tab.
+    expect(
+      deriveDestination(
+        { amount: "450.00", category: "Refund", bucket: "deposit" },
+        TRANSFERS,
+        "credit_card",
+      ),
+    ).toBe("Refunds");
+    expect(
+      deriveDestination(
+        { amount: "-25.91", category: "Refund", bucket: null },
+        TRANSFERS,
+      ),
+    ).toBe("Refunds");
   });
 
   it("files a bound mortgage account under Mortgages (even with a transfer-free category)", () => {
@@ -104,14 +178,24 @@ describe("deriveDestination", () => {
   });
 
   it("checks the transfer category before the account kind", () => {
-    // A transfer-category row bound to a mortgage account is still a
-    // transfer (the Transfer row pairs it; nobody sums the legs).
+    // A PAIRED transfer-category row bound to a mortgage account is still
+    // a transfer (the Transfer row pairs it; nobody sums the legs).
     expect(
       deriveDestination(
         { amount: "-300.00", category: "Transfers", bucket: null },
         TRANSFERS,
         "mortgage",
+        true,
       ),
     ).toBe("Transfers");
+    // §12.7zxo: UNPAIRED, the mortgage account kind wins instead.
+    expect(
+      deriveDestination(
+        { amount: "-300.00", category: "Transfers", bucket: null },
+        TRANSFERS,
+        "mortgage",
+        false,
+      ),
+    ).toBe("Mortgages");
   });
 });

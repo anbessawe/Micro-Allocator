@@ -3731,6 +3731,9 @@ class DebtLoanRow(BaseModel):
     #: the debt summary rides them so the DebtSummaryCard can render the
     #: shared history table (the statement ORM row alone ships ``[]``).
     payments: List[MortgagePaymentResponse] = []
+    #: §12.7zxn/zxo: the statement's Transaction Activity lines (date
+    #: order) — the DebtSummaryCard's expanded detail renders them.
+    activity: List[MortgageActivityResponse] = []
     #: Remaining balance (null when the statement has none).
     remaining_balance: Optional[Decimal] = None
     #: Monthly payment (null when the statement has none).

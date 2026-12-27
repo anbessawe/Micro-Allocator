@@ -154,6 +154,10 @@ function stubApiGet(overrides: Record<string, unknown> = {}) {
         account_id: 1,
         source_id: null,
         bucket: "deposit",
+        // §12.7zxo: the transfer-category rule is PAIRED-only — this
+        // fixture leg carries its pair link so it files under Transfers.
+        transfer_pair_id: 2,
+        direction: "inflow",
       },
     ],
     "/api/tracker/categories": [

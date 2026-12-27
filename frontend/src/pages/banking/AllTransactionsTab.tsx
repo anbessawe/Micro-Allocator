@@ -65,7 +65,14 @@ import type {
 /** One view tab of the grid. The value EQUALS the derived destination
  *  it filters on (capitalized) — the tab membership and the "Goes to"
  *  column come from the same string, so they can never disagree. */
-type ViewTab = "All" | "Incomes" | "Payments" | "Loans" | "Mortgages" | "Transfers";
+type ViewTab =
+  | "All"
+  | "Incomes"
+  | "Payments"
+  | "Loans"
+  | "Mortgages"
+  | "Refunds"
+  | "Transfers";
 
 const VIEW_TABS: { value: ViewTab; label: string }[] = [
   { value: "All", label: "All" },
@@ -73,6 +80,7 @@ const VIEW_TABS: { value: ViewTab; label: string }[] = [
   { value: "Payments", label: "Payments" },
   { value: "Loans", label: "Loans" },
   { value: "Mortgages", label: "Mortgages" },
+  { value: "Refunds", label: "Refunds" },
   { value: "Transfers", label: "Transfers" },
 ];
 
@@ -146,7 +154,15 @@ export function AllTransactionsTab() {
       return {
         ...tx,
         account_label: account !== undefined ? accountDisplayName(account) : "Unbound",
-        destination: deriveDestination(tx, transferNames, account?.kind),
+        // §12.7zxo: the transfer-category rule is PAIRED-only — an
+        // unpaired transfer row files by its description/category
+        // signals instead (the deterministic sorting the user asked for).
+        destination: deriveDestination(
+          tx,
+          transferNames,
+          account?.kind,
+          tx.transfer_pair_id != null,
+        ),
         is_transfer_category: transferNames.has(tx.category),
       };
     });
@@ -165,6 +181,7 @@ export function AllTransactionsTab() {
       Payments: 0,
       Loans: 0,
       Mortgages: 0,
+      Refunds: 0,
       Transfers: 0,
     };
     for (const row of rows) {
@@ -227,6 +244,18 @@ export function AllTransactionsTab() {
     ];
   }
 
+  /** §12.7zxo: the account options for the editable Account cell —
+   *  every account by display name (+ the clearing "— unbound —"). */
+  function accountOptions(): { value: string; label: string }[] {
+    return [
+      { value: "", label: "— unbound —" },
+      ...(accounts.data?.accounts ?? []).map((account) => ({
+        value: String(account.id),
+        label: accountDisplayName(account),
+      })),
+    ];
+  }
+
   /** One row, one field — the in-cell dropdown commit path. */
   async function updateTransactionField(
     row: Transaction,
@@ -259,6 +288,10 @@ export function AllTransactionsTab() {
       case "income_source":
         // §12.7zxm: the source_id binding — "" clears it.
         payload.source_id = value === "" ? null : Number(value);
+        break;
+      case "account":
+        // §12.7zxo: the account binding — "" clears it (unbound).
+        payload.account_id = value === "" ? null : Number(value);
         break;
       case "bucket":
         payload.bucket = value === "" ? null : (value as TransactionUpdate["bucket"]);
@@ -310,7 +343,20 @@ export function AllTransactionsTab() {
       cell: (row) => formatMoney(row.amount),
       width: "sm",
     },
-    { id: "account_label", header: "Account", accessor: (row) => row.account_label, width: "sm" },
+    {
+      // §12.7zxo: the binding-correction column — the Account cell is an
+      // in-place dropdown over every account ("— unbound —" clears the
+      // binding); the choice writes account_id through the full-row PUT.
+      // The accessor is the RAW id (the controlled Select's value must
+      // match an option value — the income_source pattern); the cell
+      // renders the display label.
+      id: "account_label",
+      header: "Account",
+      accessor: (row) => (row.account_id == null ? "" : String(row.account_id)),
+      cell: (row) => row.account_label,
+      width: "sm",
+      edit: { kind: "select" as const, options: accountOptions() },
+    },
     {
       id: "category",
       header: "Category",
@@ -455,29 +501,42 @@ export function AllTransactionsTab() {
  * column's single source of truth (exported for the unit tests):
  *
  * 1. the ``loan`` bucket → **Loans** (debt servicing, whatever the
- *    category says — §12.7zxm: the loan bucket now wins FIRST; prod's
+ *    category says — §12.7zxm: the loan bucket wins FIRST; prod's
  *    loan-bucket row carries a Transfers category and used to file
  *    under Transfers, which left the Loans chip at 0);
- * 2. a transfer category (``is_transfer``) → **Transfers** (the money
- *    moved between own accounts; the Banking Transfers card pairs it);
- * 3. a bound mortgage account OR the ``Mortgage`` category →
- *    **Mortgages** (§12.7zxm: the category signal replaces the old
- *    bucket rule — prod's NewRez row carries the Mortgage category on a
- *    plain checking account and used to file under Payments);
+ * 2. a transfer category (``is_transfer``) → **Transfers** ONLY when
+ *    the row is PAIRED (§12.7zxo, the user's 2026-12-27 ask: "all
+ *    transfers that are unpaired should be unbound and then there
+ *    should be a column for this" — the unpaired transfer rows are the
+ *    card-payment family the pairing never linked; they file by their
+ *    DESCRIPTION + CATEGORY instead, see step 3);
+ * 3. §12.7zxo — an UNPAIRED row (or any non-transfer row on a plain
+ *    checking/credit account) files by its category signals, the
+ *    deterministic sorting the user asked for: the ``Mortgage``
+ *    category OR a bound mortgage account → **Mortgages**; the
+ *    ``Debt Payments`` category → **Loans**; the ``Refund`` category →
+ *    **Refunds** (its own tab — money back into the account, the
+ *    seed's "Refund" income source family);
  * 4. ``amount > 0`` → **Incomes**, ``amount < 0`` → **Payments**.
  *
  * ``accountKind`` is the bound account's kind (undefined when unbound);
- * ``transferNames`` the ``is_transfer`` category names.
+ * ``transferNames`` the ``is_transfer`` category names; ``paired``
+ * whether the row's transfer leg is paired (``transfer_pair_id`` —
+ * false for every non-transfer row, so the transfer-category rule
+ * stays a PAIRED-only rule).
  */
 export function deriveDestination(
   tx: Pick<Transaction, "amount" | "category" | "bucket">,
   transferNames: ReadonlySet<string>,
   accountKind?: string,
+  paired = false,
 ): string {
   if (tx.bucket === "loan") return "Loans";
-  if (transferNames.has(tx.category)) return "Transfers";
+  if (transferNames.has(tx.category) && paired) return "Transfers";
   if (accountKind === "mortgage") return "Mortgages";
   if (tx.category === "Mortgage") return "Mortgages";
+  if (tx.category === "Debt Payments") return "Loans";
+  if (tx.category === "Refund") return "Refunds";
   const amount = Number(tx.amount);
   if (Number.isFinite(amount) && amount > 0) return "Incomes";
   return "Payments";

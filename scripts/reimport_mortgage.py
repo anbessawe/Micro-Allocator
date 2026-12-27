@@ -21,6 +21,9 @@ PASSWORD = "h6aX6EPcGMZyDnk"
 PDF_PATHS = [
     "/tmp/2025-10-11_STMSSBM.pdf",
     "/tmp/2026-12-18_MORTSTMT.pdf",
+    # §12.7zxn: the NewRez statement (47) — its YTD breakdown columns,
+    # maturity date and Transaction Activity ledger fill in on re-commit.
+    "/tmp/NewRezMortgage.pdf",
 ]
 
 session = None

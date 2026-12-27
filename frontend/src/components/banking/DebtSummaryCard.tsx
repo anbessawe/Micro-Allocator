@@ -1,7 +1,9 @@
-import { HandCoins, RefreshCw, TriangleAlert } from "lucide-react";
+import { ChevronDown, ChevronRight, HandCoins, RefreshCw, TriangleAlert } from "lucide-react";
+import { useState } from "react";
 
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { StatCard } from "@/components/common/StatCard";
+import { MortgageActivityTable } from "@/components/mortgage/MortgageActivityTable";
 import { MortgagePaymentHistoryTable } from "@/components/mortgage/MortgagePaymentHistoryTable";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -18,7 +20,7 @@ import { debtSummaryCopy, loanLabel, paidToDateCopy, payoffEstimateCopy } from "
 import { formatMoney, formatPercent } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
-import type { DebtLoanRow, DebtSummaryResponse } from "@/types";
+import type { DebtLoanRow, DebtSummaryResponse, MortgageActivityResponse } from "@/types";
 
 /**
  * The D13 combined debt summary (now mounted by the Loans section's report
@@ -132,10 +134,32 @@ function DebtLoanCard({ loan }: { loan: DebtLoanRow }) {
   // shared table renders nothing on an empty list (an older commit, or a
   // statement that prints no history section).
   const paymentHistory = loan.payments ?? [];
+  // §12.7zxn/zxo: the click-to-expand detail (the user's 2026-12-27 ask:
+  // the breakdown table is NOT shown inline — clicking the loan row opens
+  // the detailed view: the statement's past-payment breakdown + the
+  // Transaction Activity ledger).
+  const [expanded, setExpanded] = useState(false);
+  const hasDetail = paymentHistory.length > 0;
+  // The activity lines ride the loan dict (the backend's debt-summary
+  // payload); the statement's own ``activity`` is the preview fallback.
+  const activityRows: MortgageActivityResponse[] = loan.activity ?? [];
   return (
     <li className="rounded-lg border bg-muted/30 p-3">
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-sm font-semibold">{label}</p>
+      <button
+        type="button"
+        className="flex w-full items-center justify-between gap-2 text-left"
+        aria-expanded={expanded}
+        data-testid={`loan-toggle-${loan.statement.id}`}
+        onClick={() => setExpanded((open) => !open)}
+      >
+        <span className="flex items-center gap-1.5 text-sm font-semibold">
+          {expanded ? (
+            <ChevronDown className="size-3.5 shrink-0" />
+          ) : (
+            <ChevronRight className="size-3.5 shrink-0" />
+          )}
+          {label}
+        </span>
         {missing ? (
           <Badge variant="secondary">Incomplete</Badge>
         ) : (
@@ -143,7 +167,7 @@ function DebtLoanCard({ loan }: { loan: DebtLoanRow }) {
             Statement {loan.statement.statement_date ?? loan.statement.created_at.slice(0, 10)}
           </Badge>
         )}
-      </div>
+      </button>
       <dl className="mt-2 space-y-1 text-sm">
         <div className="flex items-baseline justify-between gap-3">
           <dt className="text-muted-foreground">Remaining balance</dt>
@@ -171,11 +195,16 @@ function DebtLoanCard({ loan }: { loan: DebtLoanRow }) {
         </div>
       </dl>
 
-      {/* §12.7zxl: the statement's past-payment breakdown — the same table
-        the mortgage data views render, so the two can never drift. */}
-      <div className="mt-3">
-        <MortgagePaymentHistoryTable rows={paymentHistory} />
-      </div>
+      {/* §12.7zxn/zxo: the EXPANDED detail — the statement's past-payment
+        breakdown (the same table the mortgage data views render, so the
+        two can never drift) + the Transaction Activity ledger. The card
+        stays collapsed until the user clicks the loan row. */}
+      {expanded && hasDetail && (
+        <div className="mt-3 space-y-3" data-testid={`loan-detail-${loan.statement.id}`}>
+          <MortgagePaymentHistoryTable rows={paymentHistory} />
+          <MortgageActivityTable rows={activityRows} />
+        </div>
+      )}
 
       {loan.statements_on_record >= 2 && (
         <div className="mt-3 border-t pt-2" data-testid={`paid-to-date-${loan.statement.id}`}>

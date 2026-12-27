@@ -694,6 +694,26 @@ def seed_defaults(db: Session) -> None:
         if category is not None:
             tx.bucket = category.bucket or "payment"
 
+    # §12.7zxo: the unpaired transfer rows are UNBOUND (the user's
+    # 2026-12-27 ask: "all transfers that are unpaired should be unbound").
+    # A transfer-category row with no pair link is a single-leg row — the
+    # binding carried no cross-account meaning (prod's 24 unpaired rows:
+    # the card-payment family never paired). Unbinding is idempotent — a
+    # re-paired row (transfer_pair_id set) or a row the user re-bound by
+    # hand keeps its binding; only a still-unpaired transfer row clears.
+    transfer_names = {
+        row.name
+        for row in db.query(FinancialCategory).all()
+        if row.is_transfer
+    }
+    for tx in db.query(Transaction).all():
+        if (
+            tx.category.strip() in transfer_names
+            and tx.transfer_pair_id is None
+            and tx.account_id is not None
+        ):
+            tx.account_id = None
+
     # D10: seed the transfer-family merchant rules (mobile pmt / paid to →
     # Transfers) + the §12.7zd withdrawal family (withdrwl / atm →
     # Withdrawals) + the Zelle-deposit income rule. Idempotent: a rule the
