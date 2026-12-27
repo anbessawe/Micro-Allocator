@@ -757,20 +757,21 @@ def test_mortgage_preview_captures_the_payment_history(
         payment_history=[
             PaymentHistoryRow(
                 payment_date="2026-11-01",
-                principal_and_interest="1800.00",
+                principal="1800.00",
+                interest="11000.00",
                 escrow="700.00",
                 total="2500.00",
-                ytd_interest="11000.00",
+                ytd_interest="1000.00",
                 ytd_principal="17935.77",
                 ytd_escrow="8112.90",
                 ytd_total="31016.90",
             ),
             PaymentHistoryRow(
                 payment_date="2026-12-01",
-                principal_and_interest="1800.00",
+                principal="1800.00",
+                interest="12000.00",
                 escrow="700.00",
                 total="2500.00",
-                ytd_interest="12000.00",
             ),
         ],
         maturity_date="2049-12-01",
@@ -792,9 +793,11 @@ def test_mortgage_preview_captures_the_payment_history(
     history = preview["fields"]["payment_history"]
     assert len(history) == 2
     assert history[0]["payment_date"] == "2026-11-01"
-    assert history[0]["principal_and_interest"] == "1800.00"
-    assert history[1]["ytd_interest"] == "12000.00"
-    # §12.7zxn: the YTD breakdown figures ride the preview payload.
+    assert history[0]["principal"] == "1800.00"
+    assert history[1]["interest"] == "12000.00"
+    # §12.7zvw: the YTD breakdown figures (incl. the YTD interest) ride the
+    # preview payload.
+    assert history[0]["ytd_interest"] == "1000.00"
     assert history[0]["ytd_principal"] == "17935.77"
     assert history[0]["ytd_escrow"] == "8112.90"
     assert history[0]["ytd_total"] == "31016.90"
@@ -834,10 +837,11 @@ def test_mortgage_commit_fingerprint_upserts(
         payment_history=[
             PaymentHistoryRow(
                 payment_date="2026-11-01",
-                principal_and_interest="1800.00",
+                principal="1800.00",
+                interest="11000.00",
                 escrow="700.00",
                 total="2500.00",
-                ytd_interest="11000.00",
+                ytd_interest="1000.00",
                 ytd_principal="17935.77",
                 ytd_escrow="8112.90",
                 ytd_total="31016.90",
@@ -882,6 +886,11 @@ def test_mortgage_commit_fingerprint_upserts(
         assert statements[0].maturity_date.isoformat() == "2049-12-01"
         payments = db.query(MortgageStatementPayment).all()
         assert len(payments) == 1  # the history was replaced, not appended
+        # §12.7zvw: the last-month legs ride their true column names and
+        # the YTD interest has a home.
+        assert str(payments[0].principal) == "1800.00"
+        assert str(payments[0].interest) == "11000.00"
+        assert str(payments[0].ytd_interest) == "1000.00"
         # §12.7zxn: the YTD breakdown columns are committed.
         assert str(payments[0].ytd_principal) == "17935.77"
         assert str(payments[0].ytd_escrow) == "8112.90"
@@ -896,7 +905,11 @@ def test_mortgage_commit_fingerprint_upserts(
     rows = listed.json()
     assert len(rows) == 1
     assert len(rows[0]["payments"]) == 1
-    assert rows[0]["payments"][0]["principal_and_interest"] == "1800.00"
+    assert rows[0]["payments"][0]["principal"] == "1800.00"
+    # §12.7zvw: the list response carries the interest legs under their
+    # true names.
+    assert rows[0]["payments"][0]["interest"] == "11000.00"
+    assert rows[0]["payments"][0]["ytd_interest"] == "1000.00"
     # §12.7zxn: the list response carries the YTD columns + the activity
     # lines + the maturity date.
     assert rows[0]["payments"][0]["ytd_principal"] == "17935.77"
@@ -2710,15 +2723,17 @@ def test_mortgage_prompt_names_the_paid_last_month_breakdown() -> None:
     breakdown as a "Paid Last Month" / "Paid Year to Date" table (per
     component: Principal / Interest / Escrow / Fees / Total) — the map's
     heading + feed text must name that shape and spell out the column →
-    field mapping, so the extraction fills principal_and_interest /
-    ytd_interest / escrow / total instead of shipping empty rows (the
-    reported bug: statement 46's rows had money in the wrong columns)."""
+    field mapping, so the extraction fills principal / interest / escrow /
+    total instead of shipping empty rows (the reported bug: statement 46's
+    rows had money in the wrong columns). §12.7zvw: the last-month legs
+    ride their true names (``principal`` / ``interest``)."""
     prompt = mortgage_prompt()
     assert "Past Payments Breakdown" in prompt
     assert "Paid Last Month" in prompt
     assert "Paid Year to Date" in prompt
     # The column → field mapping + the empty-list rule.
-    assert "principal_and_interest" in prompt
+    assert "principal" in prompt
+    assert "interest" in prompt
     assert "ytd_interest" in prompt
     assert "EMPTY list" in prompt
 
@@ -2729,11 +2744,13 @@ def test_mortgage_prompt_names_the_ytd_and_activity_sections() -> None:
     YTD is 17,935.77 and it's ignoring that") — plus a Transaction
     Activity ledger and an Account Information maturity date. The map must
     name all three so the extraction fills them instead of dropping the
-    YTD column and the activity lines."""
+    YTD column and the activity lines. §12.7zvw: the YTD column's
+    interest figure rides ``ytd_interest`` too."""
     prompt = mortgage_prompt()
-    # The YTD column → field mapping (ytd_principal / ytd_escrow /
-    # ytd_total — never their own row, never the due fields).
+    # The YTD column → field mapping (ytd_principal / ytd_interest /
+    # ytd_escrow / ytd_total — never their own row, never the due fields).
     assert "ytd_principal" in prompt
+    assert "ytd_interest" in prompt
     assert "ytd_escrow" in prompt
     assert "ytd_total" in prompt
     # The Transaction Activity section + its empty-list rule.

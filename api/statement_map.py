@@ -94,17 +94,17 @@ MORTGAGE_MAP = SectionMap(
             feeds=(
                 "payment_history[] — one row per past payment. The "
                 "\"Paid Last Month\" column's per-component figures "
-                "(Principal / Interest / Escrow / Fees / Total) become one "
-                "row: principal_and_interest = that column's Principal, "
-                "ytd_interest = that column's Interest, escrow = that "
-                "column's Escrow, total = that column's Total, "
-                "payment_date = the statement's last payment date (the "
-                "Transaction Activity's latest payment line, else the "
-                "statement date). The \"Paid Year to Date\" column is the "
-                "year-to-date totals: ytd_principal = its Principal, "
-                "ytd_escrow = its Escrow, ytd_total = its Total — the "
-                "YTD figures never fill principal_and_interest and are "
-                "never their own row."
+                "(Principal / Interest / Escrow / Total) become one row: "
+                "principal = that column's Principal, interest = that "
+                "column's Interest, escrow = that column's Escrow, total "
+                "= that column's Total, payment_date = the statement's "
+                "last payment date (the Transaction Activity's latest "
+                "payment line, else the statement date). The \"Paid Year "
+                "to Date\" column is the year-to-date totals: "
+                "ytd_principal = its Principal, ytd_interest = its "
+                "Interest, ytd_escrow = its Escrow, ytd_total = its "
+                "Total — the YTD figures never fill the row's own "
+                "last-month fields and are never their own row."
             ),
         ),
         Section(

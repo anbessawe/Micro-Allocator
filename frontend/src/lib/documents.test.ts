@@ -229,7 +229,8 @@ describe("mortgagePaymentRows", () => {
       payment_history: [
         {
           payment_date: "2026-10-01",
-          principal_and_interest: "1200.00",
+          principal: "1200.00",
+          interest: "300.00",
           escrow: "300.00",
           total: "1500.00",
           ytd_interest: "6100.00",
@@ -239,7 +240,8 @@ describe("mortgagePaymentRows", () => {
         },
         {
           payment_date: "2026-11-01",
-          principal_and_interest: "1201.00",
+          principal: "1201.00",
+          interest: "301.00",
           escrow: "300.00",
           total: "1501.00",
           ytd_interest: "6750.00",
@@ -247,10 +249,12 @@ describe("mortgagePaymentRows", () => {
       ],
     });
     expect(rows).toHaveLength(2);
-    // §12.7zxn: the YTD breakdown columns ride the display rows.
+    // §12.7zvw: the last-month legs ride their true names and the YTD
+    // interest has a home on the display rows.
     expect(rows[0]).toEqual({
       payment_date: "2026-10-01",
-      principal_and_interest: "1200.00",
+      principal: "1200.00",
+      interest: "300.00",
       escrow: "300.00",
       total: "1500.00",
       ytd_interest: "6100.00",
@@ -277,7 +281,8 @@ describe("mortgagePaymentRows", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toEqual({
       payment_date: "2026-10-01",
-      principal_and_interest: null,
+      principal: null,
+      interest: null,
       escrow: null,
       total: null,
       ytd_interest: null,
@@ -288,7 +293,8 @@ describe("mortgagePaymentRows", () => {
     // A null/empty date stays null; empty money strings normalize to null.
     expect(rows[1]).toEqual({
       payment_date: null,
-      principal_and_interest: null,
+      principal: null,
+      interest: null,
       escrow: null,
       total: null,
       ytd_interest: null,
@@ -769,7 +775,8 @@ describe("commitFieldsFor", () => {
     const history = [
       {
         payment_date: "2026-10-01",
-        principal_and_interest: "1200.00",
+        principal: "1200.00",
+        interest: "300.00",
         escrow: "300.00",
         total: "1500.00",
         ytd_interest: "6100.00",

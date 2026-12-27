@@ -152,9 +152,12 @@ _MORTGAGE_MONEY_FIELDS = (
 #: §slice A: the money fields on :class:`PaymentHistoryRow`, quantized to
 #: cents like every other money field (the ``payment_date`` is not money —
 #: it rides the statement-date parse instead). §12.7zxn added the three
-#: year-to-date columns of the "Paid Year to Date" breakdown.
+#: year-to-date columns of the "Paid Year to Date" breakdown; §12.7zvw
+#: renamed the two last-month legs onto their true names (``principal`` /
+#: ``interest``) and added the YTD interest home.
 _PAYMENT_HISTORY_MONEY_FIELDS = (
-    "principal_and_interest",
+    "principal",
+    "interest",
     "escrow",
     "total",
     "ytd_interest",
@@ -734,10 +737,19 @@ class PaymentHistoryRow(BaseModel):
             "shows no date for the row."
         ),
     )
-    principal_and_interest: Optional[Decimal] = Field(
+    principal: Optional[Decimal] = Field(
         default=None,
         description=(
-            "The row's principal-and-interest amount; null when the row "
+            "The row's last-month PRINCIPAL figure (the breakdown's "
+            "\"Paid Last Month\" Principal column); null when the row "
+            "shows none."
+        ),
+    )
+    interest: Optional[Decimal] = Field(
+        default=None,
+        description=(
+            "The row's last-month INTEREST figure (the breakdown's "
+            "\"Paid Last Month\" Interest column); null when the row "
             "shows none."
         ),
     )
@@ -752,9 +764,8 @@ class PaymentHistoryRow(BaseModel):
     ytd_interest: Optional[Decimal] = Field(
         default=None,
         description=(
-            "The year-to-date interest paid THROUGH this payment (the "
-            "statement's cumulative interest column); null when the row "
-            "shows none."
+            "The year-to-date INTEREST paid (the breakdown's \"Paid Year "
+            "to Date\" Interest figure); null when the row shows none."
         ),
     )
     #: §12.7zxn: the statement's "Paid Year to Date" column figures. The
@@ -2658,7 +2669,8 @@ def _commit_mortgage(
             MortgageStatementPayment(
                 statement_id=row.id,
                 payment_date=payment_date,
-                principal_and_interest=history_row.principal_and_interest,
+                principal=history_row.principal,
+                interest=history_row.interest,
                 escrow=history_row.escrow,
                 total=history_row.total,
                 ytd_interest=history_row.ytd_interest,

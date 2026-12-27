@@ -97,14 +97,16 @@ describe("MortgageSummaryCard", () => {
         payments: [
           {
             payment_date: "2026-11-01",
-            principal_and_interest: "607.09",
+            principal: "607.09",
+            interest: "386.80",
             escrow: "729.52",
             total: "1336.61",
             ytd_interest: "4200.00",
           },
           {
             payment_date: "2026-12-01",
-            principal_and_interest: "609.10",
+            principal: "609.10",
+            interest: "409.00",
             escrow: "729.52",
             total: "1338.62",
             ytd_interest: "4809.10",

@@ -1404,9 +1404,16 @@ export interface MortgageStatement {
 /** One past-payment row of a committed mortgage statement's history. */
 export interface MortgagePaymentResponse {
   payment_date: string | null;
-  principal_and_interest: string | null;
+  /** §12.7zvw: the last-month Principal leg (renamed from
+   *  ``principal_and_interest``, which always held it). */
+  principal: string | null;
+  /** §12.7zvw: the last-month Interest leg (renamed from
+   *  ``ytd_interest``, which the extraction always filled with it). */
+  interest: string | null;
   escrow: string | null;
   total: string | null;
+  /** §12.7zvw: the "Paid Year to Date" Interest figure (NEW — the YTD
+   *  column's interest leg). */
   ytd_interest: string | null;
   /**
    * §12.7zxn: the breakdown's "Paid Year to Date" column figures.

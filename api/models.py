@@ -659,15 +659,25 @@ class MortgageStatementPayment(Base):
     )
     #: The payment date (nullable — the statement may print none).
     payment_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
-    #: The principal-and-interest portion (MoneyColumn, nullable).
-    principal_and_interest: Mapped[Optional[object]] = mapped_column(
+    #: §12.7zvw: the last-month Principal leg (MoneyColumn, nullable —
+    #: renamed from ``principal_and_interest``, which always held the
+    #: breakdown's Principal figure, never a P&I sum).
+    principal: Mapped[Optional[object]] = mapped_column(
+        MoneyColumn, nullable=True
+    )
+    #: §12.7zvw: the last-month Interest leg (MoneyColumn, nullable —
+    #: renamed from ``ytd_interest``, which the extraction always filled
+    #: with the statement's "Paid Last Month" Interest column).
+    interest: Mapped[Optional[object]] = mapped_column(
         MoneyColumn, nullable=True
     )
     #: The escrow/taxes+insurance portion (MoneyColumn, nullable).
     escrow: Mapped[Optional[object]] = mapped_column(MoneyColumn, nullable=True)
     #: The payment total (MoneyColumn, nullable).
     total: Mapped[Optional[object]] = mapped_column(MoneyColumn, nullable=True)
-    #: The year-to-date interest paid through this payment (nullable).
+    #: §12.7zvw: the "Paid Year to Date" Interest figure (MoneyColumn,
+    #: nullable — NEW: the YTD column has four components, the interest
+    #: one had no home until this slice).
     ytd_interest: Mapped[Optional[object]] = mapped_column(
         MoneyColumn, nullable=True
     )

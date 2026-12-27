@@ -2266,7 +2266,8 @@ def test_debt_summary_loans_carry_the_statement_payment_history(
             models.MortgageStatementPayment(
                 statement_id=statement.id,
                 payment_date=date(2026, 11, 1),
-                principal_and_interest=Decimal("1000.00"),
+                principal=Decimal("1000.00"),
+                interest=Decimal("300.00"),
                 escrow=Decimal("899.24"),
                 total=Decimal("2686.95"),
                 ytd_interest=Decimal("787.71"),
@@ -2282,7 +2283,8 @@ def test_debt_summary_loans_carry_the_statement_payment_history(
     assert loan["payments"] == [
         {
             "payment_date": "2026-11-01",
-            "principal_and_interest": "1000.00",
+            "principal": "1000.00",
+            "interest": "300.00",
             "escrow": "899.24",
             "total": "2686.95",
             "ytd_interest": "787.71",
@@ -2336,10 +2338,10 @@ def test_debt_summary_paid_to_date_falls_back_to_history_children(
             models.MortgageStatementPayment(
                 statement_id=older.id,
                 payment_date=date(2025, 11, 1),
-                principal_and_interest=Decimal("1721.88"),
+                principal=Decimal("1721.88"),
+                interest=Decimal("1100.00"),
                 escrow=Decimal("78.12"),
                 total=Decimal("1800.00"),
-                ytd_interest=Decimal("1100.00"),
             )
         )
         # The newest statement's history: another real payment row — the
@@ -2348,7 +2350,8 @@ def test_debt_summary_paid_to_date_falls_back_to_history_children(
             models.MortgageStatementPayment(
                 statement_id=newest.id,
                 payment_date=date(2026, 11, 1),
-                principal_and_interest=Decimal("1800.00"),
+                principal=Decimal("1800.00"),
+                interest=Decimal("900.00"),
                 escrow=Decimal("50.00"),
                 total=Decimal("1850.00"),
             )
@@ -2363,7 +2366,8 @@ def test_debt_summary_paid_to_date_falls_back_to_history_children(
     # (1800.00 − 78.12) + (1850.00 − 50.00) = 3521.88.
     assert loan["paid_to_date_principal"] == "3521.88"
     # The interest legs stay the older statements' recorded monthly
-    # interest (the history's ytd_interest is a running total).
+    # interest (§12.7zvw: the history's interest leg is the row's own
+    # ``interest`` column, never summed per row).
     assert loan["paid_to_date_interest"] == "1100.00"
     assert loan["total_cost_to_date"] == "4621.88"
     # No anchor balance → no original reconstruction.

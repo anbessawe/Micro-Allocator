@@ -676,14 +676,16 @@ describe("DocumentImportItem — mortgage payment history", () => {
     payment_history: [
       {
         payment_date: "2026-10-01",
-        principal_and_interest: "1200.00",
+        principal: "1200.00",
+        interest: "250.00",
         escrow: "300.00",
         total: "1500.00",
         ytd_interest: "6100.00",
       },
       {
         payment_date: "2026-11-01",
-        principal_and_interest: "1201.00",
+        principal: "1201.00",
+        interest: "251.00",
         escrow: "300.00",
         total: "1501.00",
         ytd_interest: "6750.00",
@@ -703,8 +705,10 @@ describe("DocumentImportItem — mortgage payment history", () => {
     // Bare ISO dates render via formatDate (pinned to local midnight).
     expect(screen.getByText("Oct 01, 2026")).toBeInTheDocument();
     expect(screen.getByText("Nov 01, 2026")).toBeInTheDocument();
-    // Money formats via formatMoney at display time.
+    // Money formats via formatMoney at display time — including the
+    // last-month Interest leg and the YTD interest (§12.7zvw).
     expect(screen.getByText("$1,200.00")).toBeInTheDocument();
+    expect(screen.getByText("$251.00")).toBeInTheDocument();
     expect(screen.getByText("$1,500.00")).toBeInTheDocument();
     expect(screen.getByText("$6,750.00")).toBeInTheDocument();
     // The edit form still renders alongside.

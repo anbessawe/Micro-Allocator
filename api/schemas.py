@@ -2943,7 +2943,11 @@ class MortgagePaymentResponse(BaseModel):
     """One past-payment row of a committed mortgage statement (§slice A).
 
     Mirrors ``PaymentHistoryRow`` (the extraction shape): the payment date
-    plus the four money values. Money is typed ``Decimal`` like every other
+    plus the per-component money values. §12.7zvw: the two last-month legs
+    ride their true names (``principal`` / ``interest`` — the old
+    ``principal_and_interest``/``ytd_interest`` names held exactly these
+    two figures) and the YTD column's interest figure has its own home
+    (``ytd_interest``). Money is typed ``Decimal`` like every other
     response field here — the response JSON serializes to strings, matching
     ``MortgageStatementResponse``'s decimal-string money contract.
     """
@@ -2951,9 +2955,17 @@ class MortgagePaymentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     payment_date: Optional[date] = None
-    principal_and_interest: Optional[Decimal] = None
+    #: §12.7zvw: the last-month Principal leg (renamed from
+    #: ``principal_and_interest``, which always held it).
+    principal: Optional[Decimal] = None
+    #: §12.7zvw: the last-month Interest leg (renamed from
+    #: ``ytd_interest``, which the extraction always filled with it).
+    interest: Optional[Decimal] = None
     escrow: Optional[Decimal] = None
     total: Optional[Decimal] = None
+    #: §12.7zvw: the "Paid Year to Date" Interest figure (NEW — the YTD
+    #: column's interest leg; the other three YTD figures ride
+    #: ``ytd_principal``/``ytd_escrow``/``ytd_total``).
     ytd_interest: Optional[Decimal] = None
     #: §12.7zxn: the breakdown's "Paid Year to Date" column figures.
     ytd_principal: Optional[Decimal] = None

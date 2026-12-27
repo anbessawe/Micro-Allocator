@@ -265,7 +265,8 @@ describe("DebtSummaryCard", () => {
             payments: [
               {
                 payment_date: "2026-11-01",
-                principal_and_interest: "1000.00",
+                principal: "1000.00",
+                interest: "300.00",
                 escrow: "899.24",
                 total: "2686.95",
                 ytd_interest: "787.71",
@@ -307,8 +308,12 @@ describe("DebtSummaryCard", () => {
       () => {
         expect(screen.getByText("Past payment breakdown")).toBeInTheDocument();
         expect(screen.getByText("$1,000.00")).toBeInTheDocument();
+        // §12.7zvw: the last-month Interest leg renders under the
+        // "Paid last month" Interest column.
+        expect(screen.getByText("$300.00")).toBeInTheDocument();
         expect(screen.getByText("$899.24")).toBeInTheDocument();
         expect(screen.getByText("$2,686.95")).toBeInTheDocument();
+        // The YTD interest figure renders under the YTD Interest column.
         expect(screen.getByText("$787.71")).toBeInTheDocument();
       },
       { timeout: 4000 },

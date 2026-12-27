@@ -334,9 +334,9 @@ def debt_summary(db: Session) -> Dict[str, Any]:
             # the older statements' payment figures (the approximation the
             # user flagged). The history's principal leg IS
             # ``total − escrow`` — the statement's own per-payment figures
-            # (the map's "Paid Last Month" column: principal_and_interest
-            # already carries the P&I leg when the statement prints it,
-            # else total − escrow). EVERY statement of the loan's history
+            # (the map's "Paid Last Month" column: ``principal`` carries
+            # the row's Principal leg when the statement prints it, else
+            # total − escrow). EVERY statement of the loan's history
             # contributes its children (the newest statement itself is a
             # snapshot, but its HISTORY rows are past payments too).
             for row in loan_history:
@@ -353,8 +353,9 @@ def debt_summary(db: Session) -> Dict[str, Any]:
             paid_principal = money(paid_principal, field="paid_principal")
         # §12.7zqr: interest — the older statements' recorded monthly
         # interest legs (a per-payment ledger has no interest leg of its
-        # own; the history's interest rides ``ytd_interest`` — a running
-        # total, never summed per row).
+        # own; the history's interest leg rides the row's ``interest``
+        # column — §12.7zvw renamed it from ``ytd_interest``, which always
+        # held the last-month Interest figure).
         paid_interest = ZERO
         for row in older:
             if row.interest is not None:

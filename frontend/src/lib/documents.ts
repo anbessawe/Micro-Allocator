@@ -346,9 +346,16 @@ export function mortgageAccountInfoRows(
  */
 export interface MortgagePaymentRow {
   payment_date: string | null;
-  principal_and_interest: string | null;
+  /** §12.7zvw: the last-month Principal leg (renamed from
+   *  ``principal_and_interest``, which always held it). */
+  principal: string | null;
+  /** §12.7zvw: the last-month Interest leg (renamed from
+   *  ``ytd_interest``, which the extraction always filled with it). */
+  interest: string | null;
   escrow: string | null;
   total: string | null;
+  /** §12.7zvw: the "Paid Year to Date" Interest figure (NEW — the YTD
+   *  column's interest leg). */
   ytd_interest: string | null;
   /**
    * §12.7zxn: the breakdown's "Paid Year to Date" column figures.
@@ -392,7 +399,8 @@ export function mortgagePaymentRows(
     const record = item as Record<string, unknown>;
     rows.push({
       payment_date: nullableTextValue(record, "payment_date"),
-      principal_and_interest: moneyValue(record, "principal_and_interest"),
+      principal: moneyValue(record, "principal"),
+      interest: moneyValue(record, "interest"),
       escrow: moneyValue(record, "escrow"),
       total: moneyValue(record, "total"),
       ytd_interest: moneyValue(record, "ytd_interest"),
