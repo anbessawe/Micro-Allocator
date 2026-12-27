@@ -149,6 +149,15 @@ def source_for(
     payment, or no source matches) — the caller keeps the row
     ``Unassigned``.
 
+    §12.7zxm: the CATEGORY-based claim — a row already filed under the
+    ``Refund`` category claims the seeded "Refund" source REGARDLESS of
+    its sign (the refund sink is sign-agnostic income-side: the export
+    signs a refund either way), and the user's 2026-12-26 ask names the
+    rule ("transactions that are deposits and category refund"). The
+    sign guard still applies to every OTHER row; the description match
+    runs first, so a refund row whose description names another source
+    family keeps that binding.
+
     Pure — no session: the caller passes the already-loaded sources and
     the resolved amount. The match is the family label's TITLE-CASE
     against the source name's title-case (the suggestions panel's own
@@ -156,17 +165,23 @@ def source_for(
     its own family's rows. ``transfer_names`` is accepted for call-site
     symmetry (the family-label match ignores it).
     """
-    if amount <= ZERO:
-        return None
     from api.services.incomes import _source_family_label
 
-    label = _source_family_label(description)
-    if not label:
-        return None
-    target = label.title()
-    for source in sources:
-        if source.name.strip().title() == target:
-            return source.id
+    if amount > ZERO:
+        label = _source_family_label(description)
+        if label:
+            target = label.title()
+            for source in sources:
+                if source.name.strip().title() == target:
+                    return source.id
+    # §12.7zxm: the Refund-category claim — the category-based rule
+    # bypasses the sign guard (the refund sink is sign-agnostic
+    # income-side, so a NEGATIVE refund row still claims the source; the
+    # sign guard only screens the description match above).
+    if (category or "").strip().casefold() == "refund":
+        for source in sources:
+            if source.name.strip().casefold() == "refund":
+                return source.id
     return None
 
 

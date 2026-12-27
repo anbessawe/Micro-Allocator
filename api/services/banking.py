@@ -28,7 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
-from api.models import Account, MortgageStatement, Transaction
+from api.models import Account, MortgageStatement, MortgageStatementPayment, Transaction
 
 ZERO = Decimal("0.00")
 
@@ -206,6 +206,26 @@ def _debt_plan(
     return plan
 
 
+def _statement_payments(db: Session, statement_id: int) -> List[MortgageStatementPayment]:
+    """§12.7zxl: one statement's past-payment children, statement order.
+
+    The same query the mortgage-statements LIST endpoint runs (the models
+    carry no ORM relationship by convention) — the debt summary's statement
+    payloads used to ship ``payments: []`` (the ORM row's schema default),
+    so the DebtSummaryCard had no history to render.
+    """
+    return list(
+        db.scalars(
+            select(MortgageStatementPayment)
+            .where(MortgageStatementPayment.statement_id == statement_id)
+            .order_by(
+                MortgageStatementPayment.payment_date.asc(),
+                MortgageStatementPayment.id.asc(),
+            )
+        ).all()
+    )
+
+
 def debt_summary(db: Session) -> Dict[str, Any]:
     """The latest committed statement per loan + combined totals (D13).
 
@@ -349,6 +369,12 @@ def debt_summary(db: Session) -> Dict[str, Any]:
         loans.append(
             {
                 "statement": statement,
+                # §12.7zxl: the statement's past-payment children ride the
+                # payload (the list endpoint's contract) — the loan dict's
+                # own ``payments`` key (NOT the statement's, which the ORM
+                # row validates with its ``[]`` default); without it the
+                # DebtSummaryCard had no history to render.
+                "payments": _statement_payments(db, statement.id),
                 "remaining_balance": balance,
                 "monthly_payment": payment,
                 "interest_rate_percent": statement.interest_rate_percent,

@@ -2237,6 +2237,59 @@ def test_debt_summary_paid_to_date_from_statement_history(
     assert data["total_paid_to_date_interest"] == "1100.00"
 
 
+def test_debt_summary_loans_carry_the_statement_payment_history(
+    client: TestClient,
+) -> None:
+    """§12.7zxl: each debt-summary loan's ``payments`` carries its latest
+    statement's past-payment children (the DebtSummaryCard renders the
+    shared history table from them) — the statement ORM row alone ships
+    ``[]``, so the service must attach them."""
+    from api.database import SessionLocal
+
+    _login(client)
+    db = SessionLocal()
+    try:
+        statement = models.MortgageStatement(
+            lender="NFCU",
+            loan_number="8050512014",
+            statement_date=date(2026, 12, 1),
+            total_payment=Decimal("1850.00"),
+            interest=Decimal("1071.88"),
+            escrow=Decimal("78.12"),
+            remaining_balance=Decimal("210000.00"),
+            interest_rate_percent=Decimal("6.125"),
+            source_sha256="a" * 64,
+        )
+        db.add(statement)
+        db.flush()
+        db.add(
+            models.MortgageStatementPayment(
+                statement_id=statement.id,
+                payment_date=date(2026, 11, 1),
+                principal_and_interest=Decimal("1000.00"),
+                escrow=Decimal("899.24"),
+                total=Decimal("2686.95"),
+                ytd_interest=Decimal("787.71"),
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    data = client.get("/api/accounts/debt-summary").json()
+    loan = data["loans"][0]
+    assert loan["statement"]["payments"] == []  # the ORM row ships none
+    assert loan["payments"] == [
+        {
+            "payment_date": "2026-11-01",
+            "principal_and_interest": "1000.00",
+            "escrow": "899.24",
+            "total": "2686.95",
+            "ytd_interest": "787.71",
+        }
+    ]
+
+
 def test_debt_summary_paid_to_date_falls_back_to_payment_decomposition(
     client: TestClient,
 ) -> None:

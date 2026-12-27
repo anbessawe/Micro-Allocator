@@ -161,6 +161,20 @@ function stubApiGet(overrides: Record<string, unknown> = {}) {
       { id: 2, name: "Transfers", description: "", is_income: false, is_transfer: true },
       { id: 3, name: "Other Income", description: "", is_income: true },
     ],
+    // §12.7zxm: the Income-source column's fetch — the seeded Refund
+    // source rides it.
+    "/api/incomes/sources": {
+      sources: [
+        {
+          id: 9,
+          name: "Refund",
+          kind: "refund",
+          notes: "",
+          created_at: "2026-12-20T00:00:00",
+          updated_at: "2026-12-20T00:00:00",
+        },
+      ],
+    },
     ...overrides,
   };
   vi.mocked(api.get).mockImplementation(((path: string) =>
@@ -235,12 +249,15 @@ describe("BankingReportTab", () => {
     const cells = within(row).getAllByRole("cell");
     // Index 0 = the selection checkbox; 1 Date, 2 Description,
     // 3 Amount, 4 Account, 5 Category, 6 Subcategory, 7 Source,
-    // 8 Bucket, 9 "Goes to".
-    expect(cells[9]?.textContent).toBe("Payments");
+    // 8 Income source (§12.7zxm), 9 Bucket, 10 "Goes to".
+    expect(cells[10]?.textContent).toBe("Payments");
+    // §12.7zxm: the Income-source column shows "—" for an unbound row
+    // (and the seeded source's name for a bound one).
+    expect(cells[8]?.textContent).toBe("—");
     const secondRow = screen.getByText("PAYMENT FROM CHK 5110").closest("tr");
     expect(secondRow).not.toBeNull();
     const secondCells = within(secondRow as HTMLElement).getAllByRole("cell");
-    expect(secondCells[9]?.textContent).toBe("Transfers");
+    expect(secondCells[10]?.textContent).toBe("Transfers");
 
     // The view tabs partition the rows: the transfer row destinations as
     // Transfers (one), Incomes zero, Payments the grocery row.
@@ -267,6 +284,124 @@ describe("BankingReportTab", () => {
     );
     const body = vi.mocked(api.put).mock.calls[0]?.[1] as { bucket: string | null };
     expect(body.bucket).toBe("loan");
+  });
+
+  it("narrows the Payments slice with the Regular/Loans/Mortgages sub-chips (§12.7zxm)", async () => {
+    stubApiGet({
+      "/api/tracker/transactions": [
+        {
+          id: 1,
+          date: "2026-12-20T00:00:00",
+          description: "PUBLIX #1777",
+          amount: "-20.29",
+          category: "Groceries",
+          subcategory: "",
+          is_child_support: false,
+          source: "Statement",
+          notes: "",
+          account_id: 1,
+          source_id: null,
+          bucket: "payment",
+        },
+        {
+          id: 2,
+          date: "2026-12-19T00:00:00",
+          description: "LOAN PAYMENT",
+          amount: "-300.00",
+          category: "Debt Payments",
+          subcategory: "",
+          is_child_support: false,
+          source: "Statement",
+          notes: "",
+          account_id: 1,
+          source_id: null,
+          bucket: "loan",
+        },
+      ],
+    });
+    vi.mocked(api.put).mockResolvedValue({ id: 1 } as never);
+    render(<AllTransactionsTab />);
+
+    // The v2 derivation: the grocery row is the ONLY Payments row (the
+    // loan-bucketed row files under Loans). The sub-chips ride the same
+    // tally and JUMP to their slices.
+    await waitFor(
+      () => {
+        expect(screen.getByRole("button", { name: "Payments (1)" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Loans (1)" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Mortgages (0)" })).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Payments (1)" }));
+    // The sub-chip row appears (the tab row also carries "Loans (1)" /
+    // "Mortgages (0)" while Payments is active — scope to the chips).
+    const chips = screen.getByTestId("payments-subviews");
+    expect(within(chips).getByRole("button", { name: "Regular (1)" })).toBeInTheDocument();
+    // The Loans chip jumps to the Loans tab (the grocery row drops out).
+    fireEvent.click(within(chips).getByRole("button", { name: "Loans (1)" }));
+    await waitFor(() => {
+      expect(screen.getByText("LOAN PAYMENT")).toBeInTheDocument();
+      expect(screen.queryByText("PUBLIX #1777")).toBeNull();
+    });
+    // Leaving the Payments slice hides the chips.
+    fireEvent.click(screen.getByRole("button", { name: "All (2)" }));
+    expect(screen.queryByTestId("payments-subviews")).toBeNull();
+  });
+
+  it("edits a row's income source through the grid cell (§12.7zxm)", async () => {
+    stubApiGet({
+      "/api/tracker/transactions": [
+        {
+          id: 1,
+          date: "2026-12-20T00:00:00",
+          description: "PURCHASE ADJUSTMENT",
+          amount: "12.50",
+          category: "Refund",
+          subcategory: "",
+          is_child_support: false,
+          source: "Statement",
+          notes: "",
+          account_id: 1,
+          source_id: 9,
+          bucket: "deposit",
+        },
+      ],
+    });
+    vi.mocked(api.put).mockResolvedValue({ id: 1 } as never);
+    render(<AllTransactionsTab />);
+
+    await waitFor(
+      () => {
+        expect(screen.getByText("PURCHASE ADJUSTMENT")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    expect(api.get).toHaveBeenCalledWith("/api/incomes/sources");
+    // The Income-source column shows the bound source's name (the
+    // Category column also reads "Refund" — scope to the cell row).
+    const row = firstDataRow();
+    const cells = within(row).getAllByRole("cell");
+    // Index 0 = the selection checkbox; 1 Date, 2 Description,
+    // 3 Amount, 4 Account, 5 Category, 6 Subcategory, 7 Source,
+    // 8 Income source, 9 Bucket, 10 "Goes to".
+    expect(cells[8]?.textContent).toBe("Refund");
+
+    // Clear the binding through the cell's dropdown ("— none —"): the
+    // in-place editor opens on a double-click (§12.7zw-next).
+    const incomeCell = cells[8];
+    expect(incomeCell).not.toBeNull();
+    fireEvent.doubleClick(incomeCell as HTMLElement);
+    fireEvent.click(screen.getByLabelText("Edit Income source"));
+    fireEvent.click(screen.getAllByText("— none —").at(-1) as HTMLElement);
+    await waitFor(() => {
+      expect(api.put).toHaveBeenCalledTimes(1);
+    });
+    expect(vi.mocked(api.put).mock.calls[0]?.[0]).toBe(
+      "/api/tracker/transactions/1",
+    );
+    const body = vi.mocked(api.put).mock.calls[0]?.[1] as { source_id: number | null };
+    expect(body.source_id).toBeNull();
   });
 
   it("flags the reconciliation summary when a transfer is flagged", async () => {

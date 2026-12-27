@@ -308,3 +308,47 @@ def test_source_for_returns_none_on_an_empty_description() -> None:
         derive.source_for("   ", "Salary", Decimal("100.00"), frozenset(), [FakeSource(5, "X")])
         is None
     )
+
+
+def test_source_for_refund_category_claims_the_refund_source() -> None:
+    """§12.7zxm: the category-based claim — a row filed under the Refund
+    category claims the seeded "Refund" source, EITHER SIGN (the refund
+    sink is sign-agnostic income-side, so the negative export shape still
+    claims it). The description match runs first (positive rows only): a
+    refund row whose description names another source family keeps that
+    binding."""
+    sources = [FakeSource(6, "Refund"), FakeSource(7, "Assurecare")]
+    transfers = frozenset({"Transfers"})
+    # A POSITIVE refund row (the deposit shape the user described).
+    assert (
+        derive.source_for(
+            "PURCHASE ADJUSTMENT", "Refund", Decimal("12.50"), transfers, sources
+        )
+        == 6
+    )
+    # A NEGATIVE refund row — the sign guard bypassed for the category.
+    assert (
+        derive.source_for(
+            "AMZ*Woot LLC", "Refund", Decimal("-8.00"), transfers, sources
+        )
+        == 6
+    )
+    # The description match wins over the category claim.
+    assert (
+        derive.source_for(
+            "Deposit - ACH Paid From 81581 Assurecare Payroll",
+            "Refund",
+            Decimal("100.00"),
+            transfers,
+            sources,
+        )
+        == 7
+    )
+    # No refund source loaded → Unassigned (the caller keeps the row null).
+    assert (
+        derive.source_for(
+            "PURCHASE ADJUSTMENT", "Refund", Decimal("-12.50"), transfers,
+            [FakeSource(7, "Assurecare")],
+        )
+        is None
+    )

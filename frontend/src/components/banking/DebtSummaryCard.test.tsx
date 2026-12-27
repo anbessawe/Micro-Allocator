@@ -47,6 +47,7 @@ function singleStatementLoan(
 ): DebtLoanRow {
   return {
     statement,
+    payments: [],
     remaining_balance: "210000.00",
     monthly_payment: "1850.00",
     interest_rate_percent: "6.125",
@@ -250,5 +251,65 @@ describe("DebtSummaryCard", () => {
       },
       { timeout: 4000 },
     );
+  });
+
+  it("renders the statement's past-payment history in the loan card (§12.7zxl)", async () => {
+    vi.mocked(api.get).mockResolvedValue(
+      summary({
+        loans: [
+          singleStatementLoan(statement(), {
+            payments: [
+              {
+                payment_date: "2026-11-01",
+                principal_and_interest: "1000.00",
+                escrow: "899.24",
+                total: "2686.95",
+                ytd_interest: "787.71",
+              },
+            ],
+          }),
+          singleStatementLoan(
+            statement({
+              id: 2,
+              lender: "NewRez",
+              loan_number: "0580112914",
+              interest_rate_percent: "5.5",
+              remaining_balance: "150000.00",
+              total_payment: "1400.00",
+            }),
+            {
+              remaining_balance: "150000.00",
+              monthly_payment: "1400.00",
+              interest_rate_percent: "5.5",
+            },
+          ),
+        ],
+      }),
+    );
+    render(<DebtSummaryCard />);
+
+    await waitFor(
+      () => {
+        expect(screen.getByText("Payment history")).toBeInTheDocument();
+        expect(screen.getByText("$1,000.00")).toBeInTheDocument();
+        expect(screen.getByText("$899.24")).toBeInTheDocument();
+        expect(screen.getByText("$2,686.95")).toBeInTheDocument();
+        expect(screen.getByText("$787.71")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+  });
+
+  it("renders no history table for a loan without history rows", async () => {
+    vi.mocked(api.get).mockResolvedValue(summary());
+    render(<DebtSummaryCard />);
+
+    await waitFor(
+      () => {
+        expect(screen.getByText("NFCU 8050512014")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    expect(screen.queryByText("Payment history")).not.toBeInTheDocument();
   });
 });

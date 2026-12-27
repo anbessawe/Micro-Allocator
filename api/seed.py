@@ -7,7 +7,14 @@ from typing import Dict, Optional
 
 from sqlalchemy.orm import Session
 
-from api.models import Account, FinancialCategory, KVState, MerchantRule, Transaction
+from api.models import (
+    Account,
+    FinancialCategory,
+    IncomeSource,
+    KVState,
+    MerchantRule,
+    Transaction,
+)
 from api.services.process_csv import category_alias_key
 
 #: KVState key holding the bank-category alias map (shared with the
@@ -101,6 +108,17 @@ REFUND_CATEGORY = (
     "Refund",
     "Refunds, credits and reversals (money back into the card)",
 )
+
+#: §12.7zxm: the seeded "Refund" income source — the user's 2026-12-26
+#: ask ("transactions that are deposits and category refund" get the
+#: income source Refund). No family-label match claims a refund row (the
+#: descriptions are merchant strings like "PURCHASE ADJUSTMENT"), so the
+#: source is seeded here and the ``seed_defaults`` backfill binds every
+#: UNBOUND Refund-category row to it (idempotent — a bound row keeps the
+#: user's binding). The kind is ``refund`` (a first-class kind in the
+#: sources taxonomy, same as ``_source_kind_for`` proposes).
+REFUND_SOURCE_NAME = "Refund"
+REFUND_SOURCE_NOTES = "Refunds, credits and reversals (seeded)"
 
 #: Seeded bank-category alias: the card issuer's ``Payment/Credit`` label
 #: resolves to the transfer category (alias-keyed ``payment-credit``).
@@ -626,6 +644,32 @@ def seed_defaults(db: Session) -> None:
         db.add(KVState(key=ALIASES_KEY, value=serialized))
     else:
         alias_row.value = serialized
+
+    # §12.7zxm: seed the "Refund" income source (idempotent — a name the
+    # user already created, in any case, keeps its row; the case-insensitive
+    # check mirrors the service's unique-name rule) and bind every UNBOUND
+    # Refund-category transaction to it. The refund rows predate the source
+    # (derivation only runs at commit), so the backfill is the only way
+    # they get a source without a re-import. Idempotent: a bound row keeps
+    # the user's binding.
+    refund_source = None
+    for source in db.query(IncomeSource).all():
+        if source.name.strip().casefold() == REFUND_SOURCE_NAME.casefold():
+            refund_source = source
+            break
+    if refund_source is None:
+        refund_source = IncomeSource(
+            name=REFUND_SOURCE_NAME, kind="refund", notes=REFUND_SOURCE_NOTES
+        )
+        db.add(refund_source)
+        db.flush()
+    refund_txs = [
+        tx
+        for tx in db.query(Transaction).all()
+        if tx.category.strip().casefold() == "refund" and tx.source_id is None
+    ]
+    for tx in refund_txs:
+        tx.source_id = refund_source.id
 
     # §12.7zo + §12.7zq: backfill the legacy rows' bucket tag. The column
     # was added AFTER the first prod import, so every pre-existing

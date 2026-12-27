@@ -62,7 +62,12 @@ def test_income_endpoints_require_auth(client: TestClient) -> None:
 
 def test_sources_crud_round_trip(client: TestClient) -> None:
     _login(client)
-    assert client.get(SOURCES_URL).json() == {"sources": []}
+    # §12.7zxm: a fresh DB carries the seeded "Refund" source — the
+    # create flow starts from that one baseline.
+    seeded = client.get(SOURCES_URL).json()["sources"]
+    assert len(seeded) == 1
+    assert seeded[0]["name"] == "Refund"
+    assert seeded[0]["kind"] == "refund"
 
     source = _create_source(client, "ACME Corp")
     assert source["name"] == "ACME Corp"
@@ -126,7 +131,10 @@ def test_delete_source_unbinds_its_transactions(
     # (the family label strips the trailing PAYROLL role token).
     suggestions = client.get(SUGGESTIONS_URL).json()["suggestions"]
     assert [item["name"] for item in suggestions] == ["Acme Corp"]
-    assert client.get(SOURCES_URL).json() == {"sources": []}
+    # §12.7zxm: the seeded Refund source survives the delete — only the
+    # user's ACME row was removed.
+    remaining = client.get(SOURCES_URL).json()["sources"]
+    assert [row["name"] for row in remaining] == ["Refund"]
 
 
 def test_source_kinds_accept_the_full_vocabulary(client: TestClient) -> None:
@@ -148,7 +156,7 @@ def test_source_kinds_accept_the_full_vocabulary(client: TestClient) -> None:
     assert bogus.status_code == 422
 
     # The re-knock path accepts every kind too.
-    first = client.get(SOURCES_URL).json()["sources"][0]
+    first = client.get(SOURCES_URL).json()["sources"][-1]
     updated = client.put(
         f"{SOURCES_URL}/{first['id']}",
         json={"name": first["name"], "kind": "investments", "notes": ""},

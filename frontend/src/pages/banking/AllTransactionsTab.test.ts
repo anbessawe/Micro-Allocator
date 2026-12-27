@@ -7,6 +7,12 @@ const TRANSFERS = new Set(["Transfers"]);
 /**
  * §12.7zxk: the destination derivation — the "Goes to" column AND the
  * tab membership share it, so the two never disagree.
+ *
+ * §12.7zxm re-order: the ``loan`` bucket wins FIRST (a loan payment off
+ * any account files under Loans even when its category says Transfers —
+ * prod's loan-bucket row used to vanish into Transfers and leave the
+ * Loans chip at 0), and the ``Mortgage`` category on a plain account
+ * files under Mortgages (prod's NewRez row used to fall to Payments).
  */
 describe("deriveDestination", () => {
   it("files a transfer-category row under Transfers", () => {
@@ -22,16 +28,25 @@ describe("deriveDestination", () => {
   it("files a bound mortgage account under Mortgages (even with a transfer-free category)", () => {
     expect(
       deriveDestination(
-        { amount: "-2629.90", category: "Mortgage", bucket: "loan" },
+        { amount: "-2629.90", category: "Mortgage", bucket: "payment" },
         TRANSFERS,
         "mortgage",
       ),
     ).toBe("Mortgages");
-    // The mortgage kind wins over the loan bucket (same answer) and over
-    // the sign — a mortgage account's credit leg is still mortgage-world.
+    // The mortgage kind wins over the sign — a mortgage account's credit
+    // leg is still mortgage-world. (§12.7zxm: the loan bucket still wins
+    // FIRST, so a loan-bucketed row on the mortgage account files under
+    // Loans — the bucket is the explicit servicing tag.)
     expect(
       deriveDestination({ amount: "100.00", category: "Mortgage", bucket: null }, TRANSFERS, "mortgage"),
     ).toBe("Mortgages");
+    expect(
+      deriveDestination(
+        { amount: "-900.00", category: "Mortgage", bucket: "loan" },
+        TRANSFERS,
+        "mortgage",
+      ),
+    ).toBe("Loans");
   });
 
   it("files a loan-bucket row on a non-mortgage account under Loans", () => {
@@ -45,6 +60,34 @@ describe("deriveDestination", () => {
     expect(
       deriveDestination({ amount: "-900.00", category: "Debt Payments", bucket: "loan" }, TRANSFERS),
     ).toBe("Loans");
+  });
+
+  it("§12.7zxm: the loan bucket beats a transfer category (Loans no longer empty)", () => {
+    // Prod's loan-bucket row (id 14207) carries a Transfers category —
+    // the loan bucket must still claim it, else the Loans chip stays 0.
+    expect(
+      deriveDestination(
+        { amount: "-300.00", category: "Transfers", bucket: "loan" },
+        TRANSFERS,
+        "checking",
+      ),
+    ).toBe("Loans");
+  });
+
+  it("§12.7zxm: the Mortgage category on a plain account files under Mortgages", () => {
+    // Prod's NewRez row (id 14211) carries the Mortgage category on a
+    // plain checking account — no mortgage-kind account exists in prod.
+    expect(
+      deriveDestination(
+        { amount: "-1400.00", category: "Mortgage", bucket: "payment" },
+        TRANSFERS,
+        "checking",
+      ),
+    ).toBe("Mortgages");
+    // Unbound too: the category signal stands alone.
+    expect(
+      deriveDestination({ amount: "-1400.00", category: "Mortgage", bucket: null }, TRANSFERS),
+    ).toBe("Mortgages");
   });
 
   it("splits the rest by sign: positive Incomes, negative Payments", () => {

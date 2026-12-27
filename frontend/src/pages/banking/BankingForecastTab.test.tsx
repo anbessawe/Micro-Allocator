@@ -85,6 +85,7 @@ function stubApiGet(overrides: Record<string, unknown> = {}) {
       loans: [
         {
           statement: statement(),
+          payments: [],
           remaining_balance: "210000.00",
           monthly_payment: "1850.00",
           interest_rate_percent: "6.125",

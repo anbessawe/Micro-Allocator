@@ -1613,6 +1613,13 @@ export interface BankingForecastResponse {
 /** One loan's latest committed statement + its money rows (D13). */
 export interface DebtLoanRow {
   statement: MortgageStatement;
+  /**
+   * §12.7zxl: the latest statement's past-payment children (statement
+   * order) — the card renders the shared history table from them. The
+   * statement's own ``payments`` ships ``[]`` (the ORM row has no
+   * relationship), so the payload rides its own key.
+   */
+  payments: MortgagePaymentResponse[];
   /** Remaining balance (null when the statement has none). */
   remaining_balance: string | null;
   /** Monthly payment (null when the statement has none). */

@@ -2865,6 +2865,97 @@ def test_commit_stamps_the_derived_source_without_an_override(
     ] == employer_id
 
 
+def test_refund_category_row_claims_the_seeded_refund_source(
+    client: TestClient,
+) -> None:
+    """§12.7zxm: a Refund-category row's preview derives the seeded
+    "Refund" income source — EITHER SIGN (the sink is sign-agnostic), so
+    the negative refund export shape claims it too; the committed row
+    carries the binding."""
+    _login(client)
+    sources = client.get("/api/incomes/sources").json()
+    refund_source = next(
+        source for source in sources["sources"] if source["name"] == "Refund"
+    )
+    assert refund_source["kind"] == "refund"
+
+    preview = _preview(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-03-10,PURCHASE ADJUSTMENT,12.50,Refund\n"
+        "2026-03-12,AMZ*Woot LLC,-8.00,Refund\n",
+        account="checking",
+    )
+    # Both rows sink to the sign-agnostic Refund category; both claim the
+    # seeded source (the negative one bypasses the sign guard).
+    for row in preview["rows"]:
+        assert row["category"] == "Refund", row
+        assert row["source_id"] == refund_source["id"], row
+
+    commit = client.post(
+        "/api/imports/commit",
+        json={
+            "account": "checking",
+            "filename": "refund.csv",
+            "rows": [
+                {
+                    "line": row["line"],
+                    "date": row["date"],
+                    "description": row["description"],
+                    "amount": row["amount"],
+                    "category": row["category"],
+                }
+                for row in preview["rows"]
+                if not row["errors"]
+            ],
+        },
+    )
+    assert commit.status_code == 201, commit.text
+    by_description = _transactions_by_description(client)
+    assert by_description["PURCHASE ADJUSTMENT"]["source_id"] == refund_source["id"]
+    assert by_description["AMZ*Woot LLC"]["source_id"] == refund_source["id"]
+
+
+def test_seed_defaults_binds_legacy_refund_rows(client: TestClient) -> None:
+    """§12.7zxm: the backfill — a legacy Refund-category row committed
+    BEFORE the source column existed gets bound to the seeded "Refund"
+    source on the next ``seed_defaults`` run; a bound row keeps the
+    user's binding."""
+    from api.database import SessionLocal
+
+    _login(client)
+    refund = client.post(
+        "/api/tracker/transactions",
+        json={
+            "date": "2026-03-10T00:00:00",
+            "description": "PURCHASE ADJUSTMENT",
+            "amount": "12.50",
+            "category": "Refund",
+            "source": "Manual",
+        },
+    )
+    assert refund.status_code == 201, refund.text
+
+    with SessionLocal() as db:
+        tx = db.query(models.Transaction).filter_by(description="PURCHASE ADJUSTMENT").one()
+        # Simulate the legacy state: the row predates the source column.
+        tx.source_id = None
+        db.commit()
+
+    from api.seed import seed_defaults
+
+    with SessionLocal() as db:
+        seed_defaults(db)
+        db.commit()
+        refund_source = db.query(models.IncomeSource).filter_by(name="Refund").one()
+        tx = db.query(models.Transaction).filter_by(description="PURCHASE ADJUSTMENT").one()
+        assert tx.source_id == refund_source.id
+        # Idempotent: a second run never rewrites the binding.
+        seed_defaults(db)
+        db.commit()
+        assert tx.source_id == refund_source.id
+
+
 # ---------------------------------------------------------------------------
 # §12.7zp: the processing stage (POST /api/imports/process)
 # ---------------------------------------------------------------------------

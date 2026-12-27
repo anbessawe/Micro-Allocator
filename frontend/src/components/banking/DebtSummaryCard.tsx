@@ -2,6 +2,7 @@ import { HandCoins, RefreshCw, TriangleAlert } from "lucide-react";
 
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { StatCard } from "@/components/common/StatCard";
+import { MortgagePaymentHistoryTable } from "@/components/mortgage/MortgagePaymentHistoryTable";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -127,6 +128,10 @@ function DebtLoanCard({ loan }: { loan: DebtLoanRow }) {
   const payoffCopy = payoffEstimateCopy(loan);
   const percent =
     loan.percent_paid !== null ? Number(loan.percent_paid) : null;
+  // §12.7zxl: the loan's latest statement's past-payment history — the
+  // shared table renders nothing on an empty list (an older commit, or a
+  // statement that prints no history section).
+  const paymentHistory = loan.payments ?? [];
   return (
     <li className="rounded-lg border bg-muted/30 p-3">
       <div className="flex items-center justify-between gap-2">
@@ -165,6 +170,12 @@ function DebtLoanCard({ loan }: { loan: DebtLoanRow }) {
           </dd>
         </div>
       </dl>
+
+      {/* §12.7zxl: the statement's past-payment breakdown — the same table
+        the mortgage data views render, so the two can never drift. */}
+      <div className="mt-3">
+        <MortgagePaymentHistoryTable rows={paymentHistory} />
+      </div>
 
       {loan.statements_on_record >= 2 && (
         <div className="mt-3 border-t pt-2" data-testid={`paid-to-date-${loan.statement.id}`}>

@@ -3699,6 +3699,10 @@ class DebtLoanRow(BaseModel):
     """One loan's latest committed statement + its money rows (D13)."""
 
     statement: MortgageStatementResponse
+    #: §12.7zxl: the statement's past-payment children (statement order) —
+    #: the debt summary rides them so the DebtSummaryCard can render the
+    #: shared history table (the statement ORM row alone ships ``[]``).
+    payments: List[MortgagePaymentResponse] = []
     #: Remaining balance (null when the statement has none).
     remaining_balance: Optional[Decimal] = None
     #: Monthly payment (null when the statement has none).

@@ -15,6 +15,7 @@ import { useAsyncData } from "@/lib/hooks";
 import type {
   AccountsResponse,
   Category,
+  IncomeSourcesResponse,
   Transaction,
   TransactionUpdate,
 } from "@/types";
@@ -32,21 +33,33 @@ import type {
  *   filter the rows by their DERIVED destination — the same rule as the
  *   Destination column, so a row's tab membership and its destination
  *   never disagree.
+ * - §12.7zxm: the Payments chip gains Regular / Loans / Mortgages
+ *   sub-chips (the user's 2026-12-26 ask: the counts come from the SAME
+ *   destination tally, and clicking a sub-chip jumps to that slice).
  * - The Destination column answers "where does this row end up": the
- *   transfer category → Transfers (the Banking Transfers card); a bound
- *   mortgage account or the ``loan`` bucket → Mortgages (else Loans);
- *   otherwise ``amount > 0`` → Incomes, ``amount < 0`` → Payments.
- * - Editable like the report grids: Category/Subcategory/Source/Bucket
- *   are in-place dropdown cells, the bulk bar applies one value to every
- *   selected row, and the row-end Edit opens the shared full-row dialog.
- *   Every PUT is the full-row ``TransactionUpdate`` (the bucket rides it,
- *   so bulk edits never null an imported tag).
+ *   ``loan`` bucket → Loans; a transfer category → Transfers; a bound
+ *   mortgage account OR the ``Mortgage`` category → Mortgages; otherwise
+ *   ``amount > 0`` → Incomes, ``amount < 0`` → Payments. (§12.7zxm:
+ *   the loan bucket now wins FIRST — prod's loan-bucket row carries a
+ *   Transfers category and used to file under Transfers, which left the
+ *   Loans chip at 0; the Mortgage-category signal replaces the old
+ *   bucket-second rule.)
+ * - Two source axes (§12.7zxm, user-confirmed): the **Source** column
+ *   is the import label ("CSV Import"/"Statement Import"); the new
+ *   **Income source** column is the ``source_id`` binding (its name,
+ *   editable via a dropdown — ``— none —`` clears it).
+ * - Editable like the report grids: Category/Subcategory/Source/Income
+ *   source/Bucket are in-place dropdown cells, the bulk bar applies one
+ *   value to every selected row, and the row-end Edit opens the shared
+ *   full-row dialog. Every PUT is the full-row ``TransactionUpdate``
+ *   (the bucket rides it, so bulk edits never null an imported tag).
  *
  * Data: ``GET /api/tracker/transactions`` (the whole ledger, newest
  * first), ``/api/tracker/categories`` (is_transfer flags + the category
- * dropdown) and ``/api/accounts`` (the account column + the mortgage
- * derivation). The destination derivation is ``deriveDestination`` below
- * (exported for the unit tests); this component only wires it up.
+ * dropdown), ``/api/accounts`` (the account column + the mortgage
+ * derivation) and ``/api/incomes/sources`` (the Income source dropdown).
+ * The destination derivation is ``deriveDestination`` below (exported
+ * for the unit tests); this component only wires it up.
  */
 
 /** One view tab of the grid. The value EQUALS the derived destination
@@ -61,6 +74,19 @@ const VIEW_TABS: { value: ViewTab; label: string }[] = [
   { value: "Loans", label: "Loans" },
   { value: "Mortgages", label: "Mortgages" },
   { value: "Transfers", label: "Transfers" },
+];
+
+/** §12.7zxm: the Payments chip's sub-views (the user's 2026-12-26 ask).
+ *  Each chip JUMPS to that slice: Regular keeps the Payments view (the
+ *  plain negative rows — under the v2 derivation every Payments row is
+ *  Regular, the loan/mortgage rows file under their own tabs), and
+ *  Loans/Mortgages switch to the corresponding tab. The counts come from
+ *  the SAME destination tally the tabs use, so the chips can never
+ *  disagree with them. */
+const PAYMENTS_SUBVIEWS: { value: ViewTab; label: string }[] = [
+  { value: "Payments", label: "Regular" },
+  { value: "Loans", label: "Loans" },
+  { value: "Mortgages", label: "Mortgages" },
 ];
 
 const BUCKET_OPTIONS: { value: string; label: string }[] = [
@@ -92,6 +118,13 @@ export function AllTransactionsTab() {
   );
   const accounts = useAsyncData<AccountsResponse>(
     () => api.get<AccountsResponse>("/api/accounts"),
+    [],
+  );
+  // §12.7zxm: the income sources for the Income-source column's edit
+  // dropdown (a missing/failed list leaves it uneditable — the cell shows
+  // the bound name either way).
+  const incomeSources = useAsyncData<IncomeSourcesResponse>(
+    () => api.get<IncomeSourcesResponse>("/api/incomes/sources"),
     [],
   );
 
@@ -141,6 +174,26 @@ export function AllTransactionsTab() {
     }
     return tally;
   }, [rows]);
+
+  /** The income-source name for a bound row ("—" when unbound). */
+  function incomeSourceName(row: GridRow): string {
+    if (row.source_id == null) return "—";
+    const source = (incomeSources.data?.sources ?? []).find(
+      (candidate) => candidate.id === row.source_id,
+    );
+    return source !== undefined ? source.name : "—";
+  }
+
+  /** The income-source options for the dropdown (+ the clearing one). */
+  function incomeSourceOptions(): { value: string; label: string }[] {
+    return [
+      { value: "", label: "— none —" },
+      ...(incomeSources.data?.sources ?? []).map((source) => ({
+        value: String(source.id),
+        label: source.name,
+      })),
+    ];
+  }
 
   /** The category names present in the loaded data, for the bulk dropdown. */
   function categoryOptions(): { value: string; label: string }[] {
@@ -202,6 +255,10 @@ export function AllTransactionsTab() {
         break;
       case "source":
         payload.source = value;
+        break;
+      case "income_source":
+        // §12.7zxm: the source_id binding — "" clears it.
+        payload.source_id = value === "" ? null : Number(value);
         break;
       case "bucket":
         payload.bucket = value === "" ? null : (value as TransactionUpdate["bucket"]);
@@ -277,6 +334,14 @@ export function AllTransactionsTab() {
       edit: { kind: "select" as const, options: sourceOptions() },
     },
     {
+      id: "income_source",
+      header: "Income source",
+      accessor: (row) => (row.source_id == null ? "" : String(row.source_id)),
+      cell: (row) => incomeSourceName(row),
+      width: "sm",
+      edit: { kind: "select" as const, options: incomeSourceOptions() },
+    },
+    {
       id: "bucket",
       header: "Bucket",
       accessor: (row) => row.bucket ?? "",
@@ -324,6 +389,28 @@ export function AllTransactionsTab() {
         ))}
       </div>
 
+      {/* §12.7zxm: the Payments sub-view chips — Regular / Loans /
+        Mortgages (the user's 2026-12-26 ask). Each chip JUMPS to its
+        slice (Loans/Mortgages switch tabs; Regular stays on Payments —
+        under the v2 derivation every Payments row is Regular, the
+        loan/mortgage rows file under their own tabs); the counts ride the
+        SAME destination tally, so the chips never disagree with the tabs. */}
+      {view === "Payments" && (
+        <div className="flex flex-wrap items-center gap-2" data-testid="payments-subviews">
+          {PAYMENTS_SUBVIEWS.map((sub) => (
+            <Button
+              key={sub.value}
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setView(sub.value)}
+            >
+              {sub.label} ({counts[sub.value]})
+            </Button>
+          ))}
+        </div>
+      )}
+
       {transactions.loading && transactions.data === null && (
         <LoadingState label="Loading transactions…" />
       )}
@@ -367,12 +454,17 @@ export function AllTransactionsTab() {
  * The destination derivation — the tab membership AND the "Goes to"
  * column's single source of truth (exported for the unit tests):
  *
- * 1. a transfer category (``is_transfer``) → **Transfers** (the money
+ * 1. the ``loan`` bucket → **Loans** (debt servicing, whatever the
+ *    category says — §12.7zxm: the loan bucket now wins FIRST; prod's
+ *    loan-bucket row carries a Transfers category and used to file
+ *    under Transfers, which left the Loans chip at 0);
+ * 2. a transfer category (``is_transfer``) → **Transfers** (the money
  *    moved between own accounts; the Banking Transfers card pairs it);
- * 2. a bound mortgage account, or the explicit ``loan`` bucket →
- *    **Mortgages** (a bound mortgage account) / **Loans** (the bucket
- *    alone — a loan payment off any account);
- * 3. ``amount > 0`` → **Incomes**, ``amount < 0`` → **Payments**.
+ * 3. a bound mortgage account OR the ``Mortgage`` category →
+ *    **Mortgages** (§12.7zxm: the category signal replaces the old
+ *    bucket rule — prod's NewRez row carries the Mortgage category on a
+ *    plain checking account and used to file under Payments);
+ * 4. ``amount > 0`` → **Incomes**, ``amount < 0`` → **Payments**.
  *
  * ``accountKind`` is the bound account's kind (undefined when unbound);
  * ``transferNames`` the ``is_transfer`` category names.
@@ -382,9 +474,10 @@ export function deriveDestination(
   transferNames: ReadonlySet<string>,
   accountKind?: string,
 ): string {
+  if (tx.bucket === "loan") return "Loans";
   if (transferNames.has(tx.category)) return "Transfers";
   if (accountKind === "mortgage") return "Mortgages";
-  if (tx.bucket === "loan") return "Loans";
+  if (tx.category === "Mortgage") return "Mortgages";
   const amount = Number(tx.amount);
   if (Number.isFinite(amount) && amount > 0) return "Incomes";
   return "Payments";
