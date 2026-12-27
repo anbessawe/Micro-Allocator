@@ -2592,6 +2592,32 @@ def test_mortgage_prompt_names_the_consumer_loan_bill_amounts() -> None:
     assert "decimal string" in prompt
 
 
+def test_mortgage_prompt_names_the_paid_last_month_breakdown() -> None:
+    """§12.7zxl: the user's NFCU statement prints its past-payments
+    breakdown as a "Paid Last Month" / "Paid Year to Date" table (per
+    component: Principal / Interest / Escrow / Fees / Total) — the map's
+    heading + feed text must name that shape and spell out the column →
+    field mapping, so the extraction fills principal_and_interest /
+    ytd_interest / escrow / total instead of shipping empty rows (the
+    reported bug: statement 46's rows had money in the wrong columns)."""
+    prompt = mortgage_prompt()
+    assert "Past Payments Breakdown" in prompt
+    assert "Paid Last Month" in prompt
+    assert "Paid Year to Date" in prompt
+    # The column → field mapping + the empty-list rule.
+    assert "principal_and_interest" in prompt
+    assert "ytd_interest" in prompt
+    assert "EMPTY list" in prompt
+
+
+def test_mortgage_prompt_ships_the_section_map() -> None:
+    """The section map rides the prompt (render_sections) — the map's
+    entries ARE the extraction contract alongside the field descriptions."""
+    prompt = mortgage_prompt()
+    assert "Payment Summary" in prompt
+    assert "Account Summary" in prompt
+
+
 # ---------------------------------------------------------------------------
 # §12.7zxf — the shape reconciler: the deterministic normalization layer
 # ---------------------------------------------------------------------------

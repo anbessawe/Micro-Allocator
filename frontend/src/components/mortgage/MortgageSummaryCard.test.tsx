@@ -84,6 +84,52 @@ describe("MortgageSummaryCard", () => {
     expect(screen.getByText(/Audit row/)).toBeInTheDocument();
   });
 
+  it("§12.7zxk: renders the statement's captured payment history", async () => {
+    // Both prod mortgage statements carry a past-payment breakdown (§slice
+    // A captured it into mortgage_statement_payments + the list endpoint's
+    // ``payments``), but the mortgage data views never rendered it.
+    mockFetch([
+      {
+        ...STATEMENT,
+        payments: [
+          {
+            payment_date: "2026-11-01",
+            principal_and_interest: "607.09",
+            escrow: "729.52",
+            total: "1336.61",
+            ytd_interest: "4200.00",
+          },
+          {
+            payment_date: "2026-12-01",
+            principal_and_interest: "609.10",
+            escrow: "729.52",
+            total: "1338.62",
+            ytd_interest: "4809.10",
+          },
+        ],
+      },
+    ]);
+    render(<MortgageSummaryCard />);
+    await waitFor(() =>
+      expect(screen.getByText("Payment history")).toBeInTheDocument(),
+    );
+    // The money cells render via formatMoney (decimal strings, display only).
+    expect(screen.getByText("$1,336.61")).toBeInTheDocument();
+    expect(screen.getByText("$1,338.62")).toBeInTheDocument();
+    expect(screen.getByText("$4,809.10")).toBeInTheDocument();
+  });
+
+  it("§12.7zxk: shows no history table when the statement carries none", async () => {
+    // An older commit (or a statement that prints no history section) —
+    // the table hides itself, no "—" filler rows.
+    mockFetch([STATEMENT]);
+    render(<MortgageSummaryCard />);
+    await waitFor(() =>
+      expect(screen.getByText("NEWREZ LLC")).toBeInTheDocument(),
+    );
+    expect(screen.queryByText("Payment history")).toBeNull();
+  });
+
   it("§12.7zg: Delete removes the statement row through the new endpoint", async () => {
     mockFetch([STATEMENT]);
     vi.mocked(api.delete).mockResolvedValue({ deleted: true });

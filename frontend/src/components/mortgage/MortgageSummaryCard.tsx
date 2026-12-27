@@ -3,6 +3,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { EmptyState, ErrorState, LoadingState } from "@/components/common/States";
+import { MortgagePaymentHistoryTable } from "@/components/mortgage/MortgagePaymentHistoryTable";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -157,7 +158,16 @@ export function MortgageSummaryCard({
               ))}
             </dl>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 p-2">
+            {/* §12.7zxk: the committed statement's past-payment history — the
+          payment-history breakdown both mortgage statements captured (§slice
+          A) but nothing in the mortgage data views rendered. Empty when the
+          statement carries none (older commits, or a statement that prints
+          no history). */}
+      {latest !== null && (
+        <MortgagePaymentHistoryTable rows={latest.payments ?? []} />
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 p-2">
               <p className="text-xs text-muted-foreground">
                 Audit row · {formatDateTime(latest.created_at)} ·{" "}
                 <span className="font-mono">

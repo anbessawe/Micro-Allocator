@@ -14,7 +14,8 @@ import { useMemo, useState } from "react";
 import { EmptyState, LoadingState } from "@/components/common/States";
 import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import { ProcessedGrid } from "@/components/imports/ProcessedGrid";
-import { formatDate, formatMoney, formatSignedMoney } from "@/lib/format";
+import { MortgagePaymentHistoryTable } from "@/components/mortgage/MortgagePaymentHistoryTable";
+import { formatDate, formatSignedMoney } from "@/lib/format";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -48,7 +49,7 @@ import {
   maskTin,
   mortgagePaymentRows,
 } from "@/lib/documents";
-import type { BankRow, MortgagePaymentRow } from "@/lib/documents";
+import type { BankRow } from "@/lib/documents";
 import { PreviewRowEditDialog, type PreviewRowEditChoice } from "@/components/imports/PreviewRowEditDialog";
 import {
   accountDisplayName,
@@ -226,60 +227,11 @@ function CommitConfirmation({
 }
 
 /**
- * Read-only past-payments breakdown for a mortgage statement preview.
- * Renders ONLY when the statement carries a ``payment_history`` (a statement
- * without the history table shows no table — no "—" filler rows). Dates
- * follow the ``mortgageFieldRows`` ``statement_date`` contract: a bare
- * ISO date ("2026-11-01") is pinned to local midnight before ``formatDate``
- * so a negative-offset timezone cannot shift the displayed day; anything
- * else (full ISO datetimes, unparseable text) passes through ``formatDate``,
- * which falls back to the raw string. Money stays a decimal string until
- * ``formatMoney`` at display time.
+ * §12.7zxk: the read-only past-payments breakdown moved to the shared
+ * ``components/mortgage/MortgagePaymentHistoryTable`` — the committed
+ * statement's history renders there too (MortgageSummaryCard), so the
+ * preview's table and the data-view's table can never drift.
  */
-function MortgagePaymentHistoryTable({
-  rows,
-}: {
-  rows: MortgagePaymentRow[];
-}): React.ReactElement | null {
-  if (rows.length === 0) return null;
-  return (
-    <div className="space-y-1.5 rounded-lg border bg-muted/30 p-3">
-      <p className="text-sm font-medium">Payment history</p>
-      <table className="w-full text-sm">
-        <thead>
-          <tr className="border-b text-left text-xs text-muted-foreground">
-            <th className="py-1 pr-3 font-medium">Date</th>
-            <th className="py-1 pr-3 text-right font-medium">P&amp;I</th>
-            <th className="py-1 pr-3 text-right font-medium">Escrow</th>
-            <th className="py-1 pr-3 text-right font-medium">Total</th>
-            <th className="py-1 text-right font-medium">YTD interest</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, index) => (
-            <tr key={`${row.payment_date ?? "row"}-${index}`} className="border-b last:border-b-0">
-              <td className="py-1 pr-3">
-                {row.payment_date === null
-                  ? "—"
-                  : formatDate(
-                      /^\d{4}-\d{2}-\d{2}$/.test(row.payment_date)
-                        ? `${row.payment_date}T00:00:00`
-                        : row.payment_date,
-                    )}
-              </td>
-              <td className="py-1 pr-3 text-right">
-                {formatMoney(row.principal_and_interest)}
-              </td>
-              <td className="py-1 pr-3 text-right">{formatMoney(row.escrow)}</td>
-              <td className="py-1 pr-3 text-right">{formatMoney(row.total)}</td>
-              <td className="py-1 text-right">{formatMoney(row.ytd_interest)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
 
 /**
  * §11.5b: mask a TIN/EIN with a reveal toggle. Display-only — the stored

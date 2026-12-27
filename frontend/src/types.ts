@@ -1364,6 +1364,25 @@ export interface MortgageStatement {
   interest_rate_percent: string | null;
   source_sha256: string;
   created_at: string;
+  /**
+   * §12.7zxk: the statement's past-payment history — the
+   * ``mortgage_statement_payments`` children (the list endpoint queries
+   * them per statement; the backend's ``MortgagePaymentResponse``). The
+   * import preview's table always had them; the mortgage data views were
+   * reading this type without the field, so the captured history never
+   * rendered. Optional: the planner's ``model_copy`` replay of an ORM row
+   * falls back to empty.
+   */
+  payments?: MortgagePaymentResponse[];
+}
+
+/** One past-payment row of a committed mortgage statement's history. */
+export interface MortgagePaymentResponse {
+  payment_date: string | null;
+  principal_and_interest: string | null;
+  escrow: string | null;
+  total: string | null;
+  ytd_interest: string | null;
 }
 
 /* --------------------------- §11.9 mortgage planner ------------------------ */

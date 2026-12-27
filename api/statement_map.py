@@ -87,8 +87,23 @@ MORTGAGE_MAP = SectionMap(
             ),
         ),
         Section(
-            heading="Payment History / Transaction Ledger",
-            feeds="payment_history[] — one row per past payment",
+            heading=(
+                "Past Payments Breakdown (\"Paid Last Month\" / \"Paid Year "
+                "to Date\") / Payment History / Transaction Ledger"
+            ),
+            feeds=(
+                "payment_history[] — one row per past payment. The "
+                "\"Paid Last Month\" column's per-component figures "
+                "(Principal / Interest / Escrow / Fees / Total) become one "
+                "row: principal_and_interest = that column's Principal, "
+                "ytd_interest = that column's Interest, escrow = that "
+                "column's Escrow, total = that column's Total, "
+                "payment_date = the statement's last payment date (the "
+                "Transaction Activity's latest payment line, else the "
+                "statement date). The \"Paid Year to Date\" column is the "
+                "year-to-date totals — it never fills principal_and_interest "
+                "and is not its own row."
+            ),
         ),
         Section(
             heading="Borrower / Property / Escrow Analysis",
@@ -99,6 +114,10 @@ MORTGAGE_MAP = SectionMap(
         "A year-to-date or history-table figure NEVER fills the "
         "due-payment fields — total_payment, principal, interest and "
         "escrow come from the Payment Summary section only.",
+        "When the statement prints NO payment-history section (no past "
+        "payments breakdown, no transaction ledger), payment_history is "
+        "an EMPTY list — never synthesize a row from the Payment Summary "
+        "or the Account Information.",
     ),
 )
 
