@@ -68,6 +68,12 @@ from api.schemas import (
 )
 from api.services import derive
 from api.services import process_csv as process_csv_service
+
+#: §12.7zzz: the import pipeline's stage spine — the identity chain
+#: (step 5) lives in ``api/pipeline``; this module keeps the
+#: statement-specific stages (the text extraction, the AI call, the
+#: bank-group bridge) and delegates the shared ones.
+from api.pipeline import identity as pipeline_identity
 from api.statement_map import (
     BANK_MAP,
     MORTGAGE_MAP,
@@ -1857,6 +1863,10 @@ def _fields_payload(
             # §12.7zu: the derive stage's source match (the preview grid
             # shows the derived source before commit).
             "source_id": None,
+            # §12.7zzz: the STAGED table's per-cell flag map (the preview
+            # grid renders the fix prompts — "Unbound — pick or create an
+            # account", "No category — pick one", …).
+            "flags": {},
         }
         statuses: List[Dict[str, Any]] = [
             dict(empty_status) for _ in range(rows_count)
@@ -1912,6 +1922,11 @@ def _fields_payload(
                         "leg": bridged.leg,
                         "leg_partner_line": bridged.leg_partner_line,
                         "source_id": bridged.source_id,
+                        # §12.7zzz: the staged table's per-cell flag map
+                        # rides the bridge status (the preview grid renders
+                        # the fix prompts — the same map the CSV preview
+                        # carries on its rows).
+                        "flags": dict(bridged.flags),
                         # Private re-pair key (consumed below; NOT part of
                         # the status dict the payload ships — deleted
                         # before writeback so the grid stays unchanged).
@@ -2249,31 +2264,16 @@ def _match_account_labels(
 ) -> List[Optional[AccountResponse]]:
     """Match statement account labels to existing accounts rows (S1/D11).
 
-    Deterministic, fail-safe: each label is matched by normalized
+    §12.7zzz: delegates to the pipeline's identity stage
+    (:func:`api.pipeline.identity.match_labels`) — the batch form of the
+    label→account chain has ONE home shared with the CSV path's preview
+    match. Deterministic, fail-safe: each label is matched by normalized
     ``(institution, account_number)`` when the label carries a 4+ digit
     number, else by the whole label as the institution. The first match
     wins; unmatched labels map to ``None`` (the user creates/chooses the
     account in the review UI). Never raises.
     """
-    from api.services import accounts as accounts_service
-
-    results: List[Optional[AccountResponse]] = []
-    for label in labels:
-        match: Optional[Account] = None
-        digits = accounts_service.normalize_account_number(label)
-        if len(digits) >= 4:
-            for account in accounts_service.list_accounts(db):
-                if accounts_service.normalize_account_number(
-                    account.account_number
-                ) == digits:
-                    match = account
-                    break
-        if match is None:
-            match = accounts_service.find_account(db, label, "")
-        results.append(
-            AccountResponse.model_validate(match) if match is not None else None
-        )
-    return results
+    return pipeline_identity.match_labels(db, labels)
 
 
 #: §12.7zf: product-name phrases whose presence in the statement's
@@ -2798,24 +2798,15 @@ def _account_spec_from_label(label: str) -> Optional[AccountSpec]:
 def _account_create_from_spec(spec: AccountSpec, notes: str) -> AccountCreate:
     """Build the create-account payload from a parsed :class:`AccountSpec`.
 
-    The spec's institution/kind/number/label become the account's identity;
-    ``display_name`` carries through so the user's chosen name shows on
-    transfers; ``notes`` marks how the account came to exist.
-
-    §12.7zm: the asset default is kind-aware — a credit card is a loan
-    (money OWED, not cash on hand), so ``credit_card``/``mortgage`` specs
-    create NON-asset accounts. Their stored balance reads as owed in the
-    cash view instead of inflating recorded cash with a positive number.
+    §12.7zzz: delegates to the pipeline's identity stage
+    (:func:`api.pipeline.identity._account_create_from_spec`) — the
+    spec→payload mapping (the kind-aware asset default included) has ONE
+    home. ``display_name`` carries through so the user's chosen name shows
+    on transfers; ``notes`` marks how the account came to exist.
     """
-    return AccountCreate(
-        institution=spec.institution,
-        kind=spec.kind,  # type: ignore[arg-type]
-        account_number=spec.account_number,
-        label=spec.label,
-        display_name=spec.display_name,
-        is_asset=spec.kind not in ("credit_card", "mortgage"),
-        notes=notes,
-    )
+    from api.pipeline import identity as pipeline_identity
+
+    return pipeline_identity._account_create_from_spec(spec, notes)
 
 
 def _create_from_spec(
@@ -2857,6 +2848,12 @@ def _auto_create_account(
 ) -> Optional[int]:
     """Silently create the account a statement label names (D11), fail-safe.
 
+    §12.7zzz: delegates to the pipeline's identity stage
+    (:func:`api.pipeline.identity.resolve_account`) — the resolve-or-create
+    chain has ONE home shared with the CSV path's commit binding; the
+    ``accounts_service`` parameter stays for the call sites' stability
+    (the spine imports the accounts service lazily itself).
+
     Returns the new account's id, or ``None`` when the label carries no
     parsable spec (the rows stay unbound) or creation fails for any reason
     (one warning, never a failed commit). Existing-account resolution
@@ -2864,41 +2861,14 @@ def _auto_create_account(
     4+ digit number, then by the whole label as the institution — so a
     label the preview already matched never duplicates.
     """
-    spec = _account_spec_from_label(label)
-    if spec is None:
-        return None
-    existing: Optional[Account] = None
-    digits = accounts_service.normalize_account_number(spec.account_number)
-    if len(digits) >= 4:
-        for account in accounts_service.list_accounts(db):
-            if (
-                accounts_service.normalize_account_number(
-                    account.account_number
-                )
-                == digits
-            ):
-                existing = account
-                break
-    if existing is None:
-        # The account service normalizes BOTH sides, so the raw label and
-        # the parsed number need no extra normalization here.
-        existing = accounts_service.find_account(db, spec.institution, spec.account_number)
-    if existing is None:
-        existing = accounts_service.find_account(db, label, "")
-    if existing is not None:
-        return int(existing.id)
-    try:
-        account = accounts_service.create_account(
-            db, _account_create_from_spec(spec, "Auto-created from an imported statement label.")
-        )
-    except ValueError as exc:
-        warnings.append(
-            f"Auto-create failed for '{label}': {exc} — its rows stay "
-            f"unbound; create the account in Banking settings."
-        )
-        return None
-    warnings.append(f"Auto-created account '{spec.label}' from the statement label.")
-    return int(account.id)
+    account = pipeline_identity.resolve_account(
+        db, label, notes=pipeline_identity.STATEMENT_IMPORT_NOTES, warnings=warnings
+    )
+    # §12.7zzz: the success/failure wording lives on the spine
+    # (``resolve_account`` warns on a creation failure AND on a NEW
+    # account's creation; a reused match never warns) — the commit's
+    # confirmation panel reports it from the warnings list.
+    return account.id if account is not None else None
 
 
 class _BankCommitAccumulator:

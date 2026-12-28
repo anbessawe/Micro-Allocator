@@ -2727,6 +2727,63 @@ def test_commit_rejects_an_unknown_source_id(client: TestClient) -> None:
     assert "Unknown income source '999'" in response.json()["detail"]
 
 
+def test_preview_carries_the_staged_flags(client: TestClient) -> None:
+    """§12.7zzz: the preview rows carry the STAGED table's per-cell flag
+    map — each flag answers "what is missing, and what fixes it". The
+    flags derive from the same values that fill the cells: an unbound row
+    flags the account, an untagged row flags the bucket, an unpaired
+    transfer row flags the leg, an unassigned row flags the source — and a
+    filled cell never flags."""
+    _login(client)
+    account = client.post(
+        "/api/accounts",
+        json={
+            "institution": "Capital One",
+            "kind": "credit_card",
+            "account_number": "20261220",
+            "label": "Capital One Credit Card",
+        },
+    )
+    assert account.status_code == 201, account.text
+
+    preview = _preview(
+        client,
+        "Date,Description,Amount\n"
+        "2026-03-10,CAPITAL ONE MOBILE PYMT,2000.00\n"
+        "2026-03-12,PURCHASE ADJUSTMENT,25.91\n",
+        account="credit card",
+    )
+    payment, adjustment = preview["rows"]
+    # Both rows resolve their category (the seeded mobile-pmt rule / the
+    # refund sink) and bind to the matched card account — so the
+    # account/category/bucket flags never fire; the unpaired transfer row
+    # flags its leg, the adjustment row flags its unassigned source.
+    assert "account" not in payment["flags"]
+    assert "category" not in payment["flags"]
+    assert "bucket" not in payment["flags"]
+    assert "leg" in payment["flags"]  # unpaired transfer row
+    assert "source" in payment["flags"]  # unassigned
+    assert "account" not in adjustment["flags"]
+    assert "leg" not in adjustment["flags"]  # not a transfer row
+    assert "source" in adjustment["flags"]
+
+
+def test_preview_flags_a_row_nothing_classified(client: TestClient) -> None:
+    """§12.7zzz: an UNBOUND row with no category carries the fix prompts
+    — the staged table renders them so the user knows what to fix before
+    processing."""
+    _login(client)
+    preview = _preview(client, "Date,Description,Amount\n2026-03-10,MYSTERY ROW,10.00\n")
+    row = preview["rows"][0]
+    # The row resolves the income fallback category (the sign split) and
+    # binds nothing (the label matches no account) — the account flag
+    # fires; the bucket falls back to the category's own (the fallback
+    # category carries none here → the bucket flag fires too).
+    assert row["category"] is not None
+    assert "account" in row["flags"]
+    assert row["flags"]["account"].startswith("Unbound")
+
+
 def test_preview_derives_the_source_from_existing_sources(
     client: TestClient,
 ) -> None:

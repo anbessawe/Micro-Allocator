@@ -679,6 +679,12 @@ class ImportPreviewRow(BaseModel):
     #: committed row's source (the duplicate-echo gap) — the preview shows
     #: what the commit did, before the user processes anything.
     source_id: Optional[int] = None
+    #: §12.7zzz: the per-cell FLAG map for the STAGED table — each flag
+    #: answers "what is missing, and what fixes it" (``account`` /
+    #: ``category`` / ``bucket`` / ``leg`` / ``source`` → the human fix
+    #: wording). Derived from the same values that fill the cells, so a
+    #: flag can never contradict a value.
+    flags: Dict[str, str] = {}
     duplicate: bool
     errors: List[str]
 

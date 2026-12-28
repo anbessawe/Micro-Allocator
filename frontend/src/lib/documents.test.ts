@@ -396,6 +396,8 @@ describe("bankRows", () => {
         bucket: null,
         leg: null,
         legPartnerLine: null,
+        // §12.7zzz: no rows_status → the flag map defaults to empty.
+        flags: {},
         sourceId: null,
       },
       {
@@ -410,6 +412,8 @@ describe("bankRows", () => {
         bucket: null,
         leg: null,
         legPartnerLine: null,
+        // §12.7zzz: no rows_status → the flag map defaults to empty.
+        flags: {},
         sourceId: null,
       },
     ]);
@@ -447,6 +451,39 @@ describe("bankRows", () => {
     expect(rows[0].errors).toEqual([]);
     expect(rows[1].duplicate).toBe(false);
     expect(rows[1].errors).toEqual(["Amount could not be parsed"]);
+  });
+
+  it("surfaces the staged flag map from rows_status (§12.7zzz)", () => {
+    const rows = bankRows({
+      rows: [
+        { date: "2026-01-15", description: "ACME PAYROLL", amount: "2500.00" },
+        { date: "2026-01-16", description: "OK", amount: "1.00" },
+      ],
+      rows_status: [
+        {
+          duplicate: false,
+          errors: [],
+          flags: {
+            account: "Unbound — pick or create an account",
+            source: "Unassigned",
+          },
+        },
+        { duplicate: false, errors: [] },
+      ],
+    });
+    // The flag map rides the status 1:1; a missing/malformed flags value
+    // degrades to the empty map (the grid renders no flags).
+    expect(rows[0].flags).toEqual({
+      account: "Unbound — pick or create an account",
+      source: "Unassigned",
+    });
+    expect(rows[1].flags).toEqual({});
+
+    const malformed = bankRows({
+      rows: [{ date: "2026-01-15", description: "OK", amount: "1.00" }],
+      rows_status: [{ duplicate: false, errors: [], flags: 42 }],
+    });
+    expect(malformed[0].flags).toEqual({});
   });
 
   it("defaults to false/[] when the status payload is absent or malformed", () => {
@@ -510,6 +547,8 @@ describe("bankRows", () => {
         bucket: null,
         leg: null,
         legPartnerLine: null,
+        // §12.7zzz: no rows_status → the flag map defaults to empty.
+        flags: {},
         sourceId: null,
       },
     ]);

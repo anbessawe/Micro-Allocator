@@ -1015,6 +1015,23 @@ def test_commit_bank_rolls_back_when_the_audit_row_fails(
         assert db.query(models.DocumentImport).count() == 0
 
 
+#: §12.7zzz: the staged table's flag map the exact-shape rows_status pins
+#: carry — an UNBOUND row flags its account ("pick or create") and its
+#: unassigned source ("Unassigned"); the bucket flag never fires when the
+#: derive stage tagged a bucket (the unbound category fallback).
+UNBOUND_ROW_FLAGS = {
+    "account": "Unbound — pick or create an account",
+    "source": "Unassigned",
+}
+
+#: §12.7zzz: the same map for the UNPAIRED transfer row — the leg flag
+#: joins (the counterpart leg is missing).
+UNPAIRED_ROW_FLAGS = {
+    **UNBOUND_ROW_FLAGS,
+    "leg": "Unpaired — the counterpart leg is missing",
+}
+
+
 def _bank_preview_body(bank: BankStatementFields) -> dict:
     return {
         "filename": "status-statement.txt",
@@ -1061,6 +1078,9 @@ def test_bank_preview_surfaces_rows_status_aligned_with_rows(
         "leg": None,
         "source_id": None,
         "leg_partner_line": None,
+        # §12.7zzz: the staged table's flag map rides the status — the
+        # unbound row flags its account + unassigned source.
+        "flags": UNBOUND_ROW_FLAGS,
     }
 
     # Commit the row, then re-preview: the same row is now a duplicate.
@@ -1135,6 +1155,8 @@ def test_bank_preview_rows_status_flags_unparseable_rows(
         "leg": None,
         "source_id": None,
         "leg_partner_line": None,
+        # §12.7zzz: the staged table's flag map rides the status.
+        "flags": UNBOUND_ROW_FLAGS,
     }
     assert statuses[1]["errors"] == ["Amount could not be parsed"]
     assert statuses[1]["duplicate"] is False
@@ -1191,6 +1213,9 @@ def test_bank_preview_survives_a_null_amount_row(
         "leg": None,
         "source_id": None,
         "leg_partner_line": None,
+        # §12.7zzz: the staged table's flag map rides the status — the
+        # unbound row flags its account + unassigned source.
+        "flags": UNBOUND_ROW_FLAGS,
     }
     assert fields["rows_status"][1]["errors"]
     assert any(
@@ -1444,6 +1469,14 @@ def test_bank_preview_rows_status_is_per_account(
         "leg": None,
         "source_id": None,
         "leg_partner_line": None,
+        # §12.7zzz: the staged table's flag map rides the status — this
+        # row is BOUND (the committed checking account) so the account
+        # flag never fires; the unpaired transfer row flags its missing
+        # counterpart leg + the unassigned source.
+        "flags": {
+            "leg": "Unpaired — the counterpart leg is missing",
+            "source": "Unassigned",
+        },
     }
     assert statuses[1] == {
         "duplicate": False,
@@ -1458,6 +1491,10 @@ def test_bank_preview_rows_status_is_per_account(
         "leg": "transfer",
         "source_id": None,
         "leg_partner_line": None,
+        # §12.7zzz: the staged table's flag map — the unpaired savings row
+        # flags its account, its missing counterpart leg + unassigned
+        # source.
+        "flags": UNPAIRED_ROW_FLAGS,
     }
 
 
@@ -1525,6 +1562,9 @@ def test_bank_preview_repair_gates_on_the_effective_category(
         "leg": None,
         "source_id": None,
         "leg_partner_line": None,
+        # §12.7zzz: the staged table's flag map — the unbound row flags
+        # its account + unassigned source.
+        "flags": UNBOUND_ROW_FLAGS,
     }
     # The cross-account money move pairs: the checking inflow (line 2)
     # ↔ the savings outflow (line 4).
@@ -3672,6 +3712,8 @@ def test_preview_bank_blank_account_falls_back_to_number_line(
             "leg": None,
             "leg_partner_line": None,
             "source_id": None,
+            # §12.7zzz: the staged table's flag map rides the status.
+            "flags": UNBOUND_ROW_FLAGS,
         }
     ]
 

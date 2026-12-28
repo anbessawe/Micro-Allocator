@@ -34,7 +34,6 @@ from api.models import (
 )
 from api.schemas import (
     MAX_IMPORT_ROWS,
-    AccountCreate,
     AccountResponse,
     AiCategorySuggestion,
     AiCategorySuggestionRequest,
@@ -61,6 +60,14 @@ from api.services import derive
 from api.services import accounts as accounts_service
 from api.services import category_policy as policy_module
 from api.services.incomes import delete_allocations_for_transaction as _delete_allocations
+
+#: §12.7zzz: the import pipeline's stage spine — the identity chain (step
+#: 5) + the staged-row classifier (step 6) live in ``api/pipeline``; this
+#: module keeps the CSV-specific loaders (the category chain, the mapping
+#: resolution) and delegates the shared stages. Lazy-friendly: the spine
+#: imports NOTHING from this module at module level (its own cycle rule).
+from api.pipeline import classify as pipeline_classify
+from api.pipeline import identity as pipeline_identity
 
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
@@ -1123,6 +1130,32 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
         if not draft.errors and draft.row_hash is not None:
             draft.duplicate = seen[draft.row_hash] < existing.get(draft.row_hash, 0)
             seen[draft.row_hash] += 1
+        # §12.7zzz: the staged-row flag map — the classify stage's per-cell
+        # fix prompts (the account/category/bucket/leg/source flags). The
+        # pairing's partner lines are stamped above, so the leg flag's
+        # pairing gate reads the FINAL state (an unpaired transfer row
+        # flags; a paired leg does not).
+        paired = draft.leg_partner_line is not None
+        flags = pipeline_classify.staged_flags(
+            pipeline_classify.StagedRow(
+                line=draft.line,
+                description=draft.description,
+                date_text=draft.date,
+                amount=draft.amount,
+                category=draft.category,
+                category_source=draft.category_source,
+                bank_category=draft.bank_category,
+                account_id=(
+                    preview_account.id if preview_account is not None else None
+                ),
+                bucket=draft.bucket,
+                leg=draft.leg,
+                leg_partner_line=draft.leg_partner_line,
+                source_id=draft.source_id,
+            ),
+            transfer_names=transfers,
+            paired=paired,
+        )
         rows.append(
             ImportPreviewRow(
                 line=draft.line,
@@ -1136,6 +1169,7 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
                 leg=draft.leg,
                 leg_partner_line=draft.leg_partner_line,
                 source_id=draft.source_id,
+                flags=flags,
                 duplicate=draft.duplicate,
                 errors=draft.errors,
             )
@@ -1198,21 +1232,9 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
     )
 
 
-#: The label forms that mean "an account of this kind" — the generic
-#: export labels a user types when the file carries no account identity
-#: (``Credit Card``, ``Debit``, ``Mortgage`` …). Matched against an
-#: account's ``kind`` (first match wins; unnumbered accounts first so the
-#: generic label never binds to a specific numbered card).
-_KIND_LABELS: Dict[str, str] = {
-    "credit card": "credit_card",
-    "credit": "credit_card",
-    "debit": "checking",
-    "checking": "checking",
-    "savings": "savings",
-    "mortgage": "mortgage",
-    "investment": "investment",
-    "employer": "employer",
-}
+#: §12.7zzz: the type-style label vocabulary (``Credit Card`` / ``Debit``
+#: / ``Mortgage`` …) lives in the pipeline's identity stage
+#: (:data:`api.pipeline.identity.KIND_LABELS`) — the match chain's home.
 
 
 def _match_preview_account(
@@ -1220,117 +1242,25 @@ def _match_preview_account(
 ) -> Optional[AccountResponse]:
     """The existing account the CSV's label matches (S1 CSV analogue).
 
-    Deterministic and fail-safe:
-    1. A label carrying a 4+ digit run matches by normalized account number
-       (D11), the strongest signal.
-    2. Otherwise a label whose normalized form equals an account's
-       ``institution`` or ``label`` matches that account.
-    3. Otherwise a type-style label (``credit card`` / ``debit`` /
-       ``mortgage`` …) matches the first account of that kind — unnumbered
-       accounts first, then the list's own order.
-    4. Failing that, institution+label matching where the account's own
-       number is empty (a blank never collides with a numbered account).
-
-    ``None`` when nothing matches (the review UI offers select-existing or
-    create-new).
+    §12.7zzz: delegates to the pipeline's identity stage
+    (:func:`api.pipeline.identity.match_account`) — the match chain (the
+    numbered-label digits → the institution/label equality → the type-style
+    kind label → the institution+empty-number find) has ONE home; this
+    wrapper keeps the CSV call sites stable.
     """
-    from api.services import accounts as accounts_service
-
-    label = account_label.strip()
-    if not label:
-        return None
-    accounts = accounts_service.list_accounts(db)
-    digits = accounts_service.normalize_account_number(label)
-    if len(digits) >= 4:
-        for account in accounts:
-            if (
-                accounts_service.normalize_account_number(
-                    account.account_number
-                )
-                == digits
-            ):
-                return AccountResponse.model_validate(account)
-        # A numbered label that matches nothing falls through to the
-        # institution/label match below rather than stopping at None.
-    normalized_label = _collapse_label(label).lower()
-    for account in accounts:
-        if normalized_label in (
-            _collapse_label(account.institution).lower(),
-            _collapse_label(account.label).lower(),
-        ):
-            return AccountResponse.model_validate(account)
-    kind = _KIND_LABELS.get(normalized_label)
-    if kind is not None:
-        ranked = sorted(
-            (account for account in accounts if account.kind == kind),
-            key=lambda account: (
-                accounts_service.normalize_account_number(account.account_number)
-                != ""
-            ),
-        )
-        if ranked:
-            return AccountResponse.model_validate(ranked[0])
-    match = accounts_service.find_account(db, label, "")
-    return AccountResponse.model_validate(match) if match is not None else None
+    return pipeline_identity.match_account(db, account_label)
 
 
 def _resolve_commit_account(db: Session, label: str) -> Optional[Account]:
     """Resolve-or-create the account an import label names (§12.7zxy).
 
-    The MANDATORY binding the commit path applies: a row with no
-    ``account_id`` of its own binds to the request-level account — which
-    is no longer just the payload's ``account_id`` when given, but the
-    label resolved through the SAME chain the document commit uses
-    (:func:`api.services.process_doc._auto_create_account`'s contract,
-    fail-safe and deterministic):
-
-    1. :func:`_match_preview_account`'s existing match (the number/
-       institution/label/type-label signals) — a label the preview
-       already matched never duplicates;
-    2. ``spec_from_label`` → reuse-or-create (the D11 parser's
-       institution/kind/number; ``kind`` defaults to ``"other"`` — the
-       escape hatch for a label the parser cannot place);
-    3. ``None`` — the label carries no parsable spec at all (the rows
-       stay unbound for the Banking-settings backfill).
-
-    Returns the ORM :class:`Account` (or ``None`` when unresolvable);
-    creation failures degrade to ``None`` (a bad label never fails the
-    whole commit). Lazily imports the accounts service for the same
-    cycle reason :func:`_match_preview_account` does (accounts imports
-    process_csv at module level).
+    §12.7zzz: delegates to the pipeline's identity stage
+    (:func:`api.pipeline.identity.resolve_account`) — the resolve-or-create
+    chain (the existing match → ``spec_from_label`` reuse-or-create → the
+    ``None`` escape hatch) has ONE home shared with the document path's
+    auto-create.
     """
-    from api.services import accounts as accounts_service
-
-    matched = _match_preview_account(db, label)
-    if matched is not None:
-        return db.get(Account, matched.id)
-    spec = accounts_service.spec_from_label(label)
-    if spec is None:
-        return None
-    number = accounts_service.normalize_account_number(spec.account_number)
-    existing = accounts_service.find_account(db, spec.institution, number)
-    if existing is None:
-        existing = accounts_service.find_account(db, label, "")
-    if existing is not None:
-        return existing
-    try:
-        return accounts_service.create_account(
-            db,
-            AccountCreate(
-                institution=spec.institution,
-                kind=spec.kind,  # type: ignore[arg-type]
-                account_number=spec.account_number,
-                label=spec.label,
-                display_name=spec.display_name,
-                # The asset default is kind-aware (the same contract as
-                # the document path's auto-create): a credit card /
-                # mortgage is money OWED, not cash on hand.
-                is_asset=spec.kind not in ("credit_card", "mortgage"),
-                notes="Auto-created from an imported CSV/statement label.",
-            ),
-        )
-    except ValueError:
-        return None
+    return pipeline_identity.resolve_account(db, label)
 
 
 def _transaction_bucket(
@@ -1350,7 +1280,7 @@ def _transaction_bucket(
 
 def _collapse_label(value: str) -> str:
     """Collapse internal whitespace runs to single spaces and strip ends."""
-    return " ".join(value.strip().split())
+    return pipeline_identity.collapse_label(value)
 
 
 @dataclass

@@ -1036,6 +1036,13 @@ export interface ImportPreviewRow {
    *  (null = Unassigned). A duplicate row echoes the original commit's
    *  source. */
   source_id: number | null;
+  /** §12.7zzz: the per-cell FLAG map for the STAGED table — each flag
+   *  answers "what is missing, and what fixes it" (``account`` /
+   *  ``category`` / ``bucket`` / ``leg`` / ``source`` → the human fix
+   *  wording). Derived from the same values that fill the cells, so a
+   *  flag can never contradict a value. Optional so local fixtures stay
+   *  valid; the preview POST always carries it. */
+  flags?: Record<string, string>;
   duplicate: boolean;
   errors: string[];
 }

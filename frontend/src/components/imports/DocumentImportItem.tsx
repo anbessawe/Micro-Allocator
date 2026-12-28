@@ -484,6 +484,27 @@ function makeBankPreviewColumns(options: {
         if (status === "duplicate") {
           return <Badge variant="warning">Duplicate</Badge>;
         }
+        // §12.7zzz: a READY row's staged-table fix prompts ride alongside
+        // the Ready badge — each flag's value IS the human wording
+        // ("Unbound — pick or create an account", "No category — pick
+        // one", "Untagged — bind an account first", the unpaired leg's
+        // missing-counterpart note, "Unassigned"). The full map goes in
+        // the title tooltip; the cell lists the flags compactly.
+        const flagEntries = Object.entries(row.flags);
+        if (flagEntries.length > 0) {
+          const summary = flagEntries.map(([key]) => key).join(" · ");
+          return (
+            <span
+              className="inline-flex items-center gap-1"
+              title={flagEntries.map(([, text]) => text).join("\n")}
+            >
+              <Badge variant="outline">Ready</Badge>
+              <span className="truncate text-xs text-muted-foreground">
+                {summary}
+              </span>
+            </span>
+          );
+        }
         return <Badge variant="outline">Ready</Badge>;
       },
     },

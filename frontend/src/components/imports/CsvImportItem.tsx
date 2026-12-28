@@ -232,6 +232,25 @@ function makePreviewColumns(
       cell: (row) => {
         const overridden = overrides[row.line] !== undefined;
         const status = rowStatus(row, overridden);
+        // §12.7zzz: a READY row's staged-table fix prompts ride alongside
+        // the Ready badge — the pipeline's flag map (each value IS the
+        // human wording: "Unbound — pick or create an account", …).
+        const flagEntries = Object.entries(row.flags ?? {});
+        if (status === "ready" && flagEntries.length > 0) {
+          return (
+            <span
+              className="inline-flex items-center gap-1"
+              title={flagEntries.map(([, text]) => text).join("\n")}
+            >
+              <Badge variant={rowStatusBadgeVariant(status)}>
+                {rowStatusLabel(status)}
+              </Badge>
+              <span className="truncate text-xs text-muted-foreground">
+                {flagEntries.map(([key]) => key).join(" · ")}
+              </span>
+            </span>
+          );
+        }
         return <Badge variant={rowStatusBadgeVariant(status)}>{rowStatusLabel(status)}</Badge>;
       },
     },

@@ -130,6 +130,10 @@ export interface BankRow {
   leg: "outflow" | "inflow" | "transfer" | null;
   /** §12.7zs: the partner line of this row's transfer pair (null = unpaired). */
   legPartnerLine: number | null;
+  /** §12.7zzz: the bridge's per-cell flag map (the staged table's fix
+   *  prompts — ``account``/``category``/``bucket``/``leg``/``source`` →
+   *  the human fix wording); empty when nothing flags. */
+  flags: Record<string, string>;
   /** §12.7zu: the income source the derive stage would bind the row to
    *  (null = Unassigned). A duplicate row echoes the original commit's
    *  source. */
@@ -532,6 +536,22 @@ export function bankRows(fields: Record<string, unknown>): BankRow[] {
       typeof statusRecord["source_id"] === "number"
         ? statusRecord["source_id"]
         : null;
+    // §12.7zzz: the staged table's per-cell flag map rides the bridge
+    // status too (each flag's value IS the human fix wording). Missing /
+    // malformed status → the empty map (the grid renders no flags).
+    let flags: Record<string, string> = {};
+    if (statusRecord !== undefined) {
+      const rawFlags = statusRecord["flags"];
+      if (typeof rawFlags === "object" && rawFlags !== null) {
+        const parsed: Record<string, string> = {};
+        for (const [key, value] of Object.entries(
+          rawFlags as Record<string, unknown>,
+        )) {
+          if (typeof value === "string") parsed[key] = value;
+        }
+        flags = parsed;
+      }
+    }
     rows.push({
       date: date || "—",
       description: description || "—",
@@ -544,6 +564,7 @@ export function bankRows(fields: Record<string, unknown>): BankRow[] {
       bucket,
       leg,
       legPartnerLine,
+      flags,
       sourceId,
     });
   }
