@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { X } from "lucide-react";
 
 import { Field } from "@/components/forms/Field";
@@ -15,14 +15,31 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import { accountDisplayName } from "@/lib/accounts";
-import { isIsoDateString, safeErrorMessage, toIsoDateTime } from "@/lib/format";
+import { batchDisplayName } from "@/lib/imports";
+import { formatDateTime, isIsoDateString, safeErrorMessage, toIsoDateTime } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
+import {
+  deriveAccountNumberLabel,
+  deriveAccountTypeLabel,
+  deriveBoundLabel,
+  deriveDestination,
+  deriveDirectionLabel,
+  deriveInstitutionLabel,
+  deriveLegLabel,
+  deriveTransferTypeLabel,
+} from "@/lib/transactions";
 import type {
+  Account,
   AccountsResponse,
   Category,
+  FinancialInstitution,
+  FinancialInstitutionsResponse,
   IncomeSourcesResponse,
+  ImportBatch,
   Transaction,
   TransactionUpdate,
+  TransferRow,
+  TransfersResponse,
 } from "@/types";
 
 /**
@@ -39,23 +56,119 @@ import type {
  * stay prop-free); the binding never blocks a save — a failed fetch just
  * leaves the row's existing binding untouched.
  *
+ * §12.7zxy: the Row-details block — the user's 2026-12-27 ask ("the edit
+ * dialog should carry the full column set of the transaction table"):
+ * the read-only identity columns the grid derives (ID, Account type,
+ * Account #, Financial institution, Leg, Bound, Transfer type, Direction,
+ * Imported from, Audit, Goes to) render through the SAME shared
+ * derivations (``@/lib/transactions``) the grid uses, so the dialog can
+ * never disagree with the row it edits. The lookups the derivations need
+ * (institutions / batches / the transfers ledger) load INSIDE the dialog
+ * like the accounts list; each failed fetch degrades its columns to the
+ * derivations' fallback values, never an error state. The row type is the
+ * FULL ``Transaction`` — every caller already casts a complete grid row.
+ *
  * Escape or the backdrop closes the dialog; focus lands on the first
  * field on open.
  */
-export interface EditableTransactionRow {
-  id: number;
-  date: string;
-  description: string;
-  amount: string;
-  category: string;
-  subcategory: string;
-  is_child_support: boolean;
-  source: string;
-  notes: string;
-  source_id?: number | null;
-  account_id?: number | null;
-  /** §12.7zxk: the direction bucket tag (null = untagged). */
-  bucket?: "deposit" | "payment" | "loan" | null;
+export interface EditableTransactionRow extends Transaction {}
+
+/** §12.7zxy: the Row-details block's derived values — every label the
+ *  block renders comes from the SHARED derivation module (one rule, the
+ *  grid's and the dialog's columns can never disagree). */
+interface RowDetails {
+  id: string;
+  accountType: string;
+  accountNumber: string;
+  institution: string;
+  leg: string;
+  bound: string;
+  transferType: string;
+  direction: string;
+  importedFrom: string;
+  audit: string;
+  destination: string;
+}
+
+/** The optional lookup inputs the Row-details derivations resolve
+ *  through (undefined when the corresponding fetch failed/loaded). */
+interface DetailLookups {
+  accounts?: Account[];
+  institutions?: FinancialInstitution[];
+  batches?: ImportBatch[];
+  transfers?: TransferRow[];
+  categories: Category[];
+}
+
+/**
+ * Derive the Row-details labels for one row — the same pure functions the
+ * all-transactions grid's columns call, wired over the dialog's own
+ * lookups. Missing data degrades through each derivation's own fallback
+ * (a failed fetch leaves the block alive: "Unbound"/"—"/"Unpaired").
+ */
+function deriveRowDetails(
+  row: EditableTransactionRow,
+  lookups: DetailLookups,
+): RowDetails {
+  const accountById = new Map(
+    (lookups.accounts ?? []).map((account) => [account.id, account]),
+  );
+  const institutionById = new Map(
+    (lookups.institutions ?? []).map((institution) => [
+      institution.id,
+      institution.canonical_name,
+    ]),
+  );
+  const batchById = new Map(
+    (lookups.batches ?? []).map((batch) => [batch.id, batch]),
+  );
+  const transferById = new Map(
+    (lookups.transfers ?? []).map((transfer) => [transfer.id, transfer]),
+  );
+  const transferNames = new Set(
+    lookups.categories.filter((category) => category.is_transfer).map((category) => category.name),
+  );
+  const account =
+    row.account_id != null ? accountById.get(row.account_id) : undefined;
+  const batch =
+    row.import_batch_id != null ? batchById.get(row.import_batch_id) : undefined;
+  return {
+    id: String(row.id),
+    accountType: deriveAccountTypeLabel(account),
+    accountNumber: deriveAccountNumberLabel(account),
+    institution: deriveInstitutionLabel(
+      row.financial_institution_id,
+      institutionById,
+      account?.institution,
+    ),
+    leg: deriveLegLabel(row, transferNames),
+    bound: deriveBoundLabel(
+      row,
+      transferNames,
+      row.transfer_pair_id != null ? transferById.get(row.transfer_pair_id) : undefined,
+      accountById,
+    ),
+    transferType: deriveTransferTypeLabel(row, transferNames, account?.kind),
+    direction: deriveDirectionLabel(row),
+    importedFrom:
+      row.import_batch_id == null
+        ? ""
+        : batch !== undefined
+          ? batchDisplayName(batch)
+          : `batch ${row.import_batch_id}`,
+    audit: row.created_at == null ? "—" : formatAudit(row),
+    destination: deriveDestination(row, account?.kind, transferNames),
+  };
+}
+
+/** The Audit column's wording — "Imported <created_at>", plus " · edited
+ *  <updated_at>" once the row was edited (the grid's shared copy). */
+function formatAudit(row: EditableTransactionRow): string {
+  if (row.created_at == null) return "—";
+  const imported = `Imported ${formatDateTime(row.created_at)}`;
+  return row.updated_at != null
+    ? `${imported} · edited ${formatDateTime(row.updated_at)}`
+    : imported;
 }
 
 export function TransactionEditDialog({
@@ -89,6 +202,36 @@ export function TransactionEditDialog({
   const accounts = useAsyncData<AccountsResponse>(
     () => api.get<AccountsResponse>("/api/accounts"),
     [],
+  );
+
+  /** §12.7zxy: the lookups the Row-details derivations need — the
+   *  financial-institution tier (the Financial-institution column), the
+   *  import batches (the Imported-from column) and the transfers ledger
+   *  (the Bound column). Each fetch degrades on failure: the derivation's
+   *  own fallback values ("—"/"Unbound"/"Unpaired") render instead. */
+  const institutions = useAsyncData<FinancialInstitutionsResponse>(
+    () => api.get<FinancialInstitutionsResponse>("/api/accounts/institutions"),
+    [],
+  );
+  const batches = useAsyncData<ImportBatch[]>(
+    () => api.get<ImportBatch[]>("/api/imports/batches"),
+    [],
+  );
+  const transfers = useAsyncData<TransfersResponse>(
+    () => api.get<TransfersResponse>("/api/accounts/transfers"),
+    [],
+  );
+
+  const detail = useMemo(
+    () =>
+      deriveRowDetails(row, {
+        accounts: accounts.data?.accounts ?? undefined,
+        institutions: institutions.data?.institutions ?? undefined,
+        batches: batches.data ?? undefined,
+        transfers: transfers.data?.transfers ?? undefined,
+        categories,
+      }),
+    [row, accounts.data, institutions.data, batches.data, transfers.data, categories],
   );
 
   useEffect(() => {
@@ -405,7 +548,104 @@ export function TransactionEditDialog({
             </Button>
           </div>
         </form>
+
+        {/* §12.7zxy: the Row-details block — the read-only identity
+          columns the all-transactions grid derives (the user's
+          2026-12-27 ask: the dialog carries the table's full column
+          set). The labels come from the SHARED derivation module, so the
+          block never disagrees with the grid; loading lookups render
+          "…", a failed fetch degrades to the derivation's fallback
+          value ("—"/"Unbound"/"Unpaired") — never an error state. */}
+        <div className="mt-4 border-t pt-3">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            Row details
+          </h3>
+          <dl className="mt-2 grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
+            <DetailTerm label="ID" value={detail.id} />
+            <DetailTerm
+              label="Account type"
+              value={detail.accountType}
+              loading={accounts.loading && accounts.data === null}
+              fallback="Unbound"
+            />
+            <DetailTerm
+              label="Account #"
+              value={detail.accountNumber === "" ? "—" : detail.accountNumber}
+              loading={accounts.loading && accounts.data === null}
+            />
+            <DetailTerm
+              label="Financial institution"
+              value={detail.institution}
+              loading={institutions.loading && institutions.data === null}
+              fallback="—"
+            />
+            <DetailTerm
+              label="Leg"
+              value={detail.leg}
+              loading={batches.loading && batches.data === null}
+              fallback="—"
+            />
+            <DetailTerm
+              label="Bound"
+              value={detail.bound}
+              loading={transfers.loading && transfers.data === null}
+              fallback="Unpaired"
+            />
+            <DetailTerm
+              label="Transfer type"
+              value={detail.transferType}
+              loading={transfers.loading && transfers.data === null}
+              fallback="Payment"
+            />
+            <DetailTerm label="Direction" value={detail.direction} />
+            <DetailTerm
+              label="Imported from"
+              value={detail.importedFrom === "" ? "— manual —" : detail.importedFrom}
+              loading={batches.loading && batches.data === null}
+              fallback="— manual —"
+            />
+            <DetailTerm label="Audit" value={detail.audit} />
+            <DetailTerm
+              label="Goes to"
+              value={detail.destination}
+              loading={accounts.loading && accounts.data === null}
+              fallback="Payments"
+            />
+          </dl>
+        </div>
       </div>
+    </div>
+  );
+}
+
+/** One read-only Row-details entry: the term + its derived value (the
+ *  grid's wording); a still-loading lookup renders "…" so the block never
+ *  flashes a wrong label. */
+function DetailTerm({
+  label,
+  value,
+  loading = false,
+  fallback,
+}: {
+  label: string;
+  value: string;
+  loading?: boolean;
+  /** The value a failed fetch degrades to (the derivation's own
+   *  fallback — the block stays alive on a lookup error). */
+  fallback?: string;
+}) {
+  return (
+    <div className="flex items-baseline justify-between gap-3 sm:border-b sm:border-dotted">
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="text-right">
+        {loading ? (
+          <span className="text-muted-foreground">…</span>
+        ) : value === "" ? (
+          <span className="text-muted-foreground">{fallback ?? "—"}</span>
+        ) : (
+          value
+        )}
+      </dd>
     </div>
   );
 }

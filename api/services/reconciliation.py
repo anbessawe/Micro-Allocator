@@ -428,7 +428,10 @@ def auto_reconcile_transfers(db: Session) -> int:
 
     - candidates: account-bound transfer-category transactions with no
       ``transfer_pair_id`` (the neutral ``transfer`` stamp or a displaced
-      leg), ordered ``(date, id)``.
+      leg), ordered ``(date, id)``. §12.7zxy: a leg whose ``direction``
+      is STAMPED participates even when its category was moved off the
+      transfer names (the stamp is the pairing stage's own signal); an
+      unstamped non-transfer row never pairs.
     - each negative (outflow) leg takes the first unconsumed positive
       (inflow) leg on a DIFFERENT account; the Transfer's from/to sides,
       date, note and amount follow the outflow leg (``pair_legs``'
@@ -451,7 +454,12 @@ def auto_reconcile_transfers(db: Session) -> int:
     )
     by_amount: Dict[Decimal, List[Transaction]] = defaultdict(list)
     for transaction in legs:
-        if transaction.category not in transfer_names:
+        # §12.7zxy: the structural guard — a leg whose ``direction`` is
+        # STAMPED (``transfer``/``inflow``/``outflow``) participates even
+        # when its category was moved off the transfer names (the stamp
+        # is the pairing stage's own signal); an unstamped non-transfer
+        # row is a plain row and never pairs.
+        if transaction.category not in transfer_names and transaction.direction is None:
             continue
         amount = money(
             parse_decimal(transaction.amount, field="transactions.amount"),

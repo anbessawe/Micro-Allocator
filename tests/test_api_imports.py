@@ -859,7 +859,11 @@ def test_batch_unbound_count_reflects_the_bind_state(client: TestClient) -> None
     assert account.status_code == 201, account.text
     account_id = account.json()["id"]
 
-    first = _commit_csv(client, BATCH_CSV, "feb.csv")
+    # §12.7zxy: the commit's mandatory label binding resolves "checking"
+    # by kind to the fixture account — an UNPARSABLE label is the escape
+    # hatch that keeps the rows unbound, which is exactly what this
+    # card's feed pins (the bind-at-commit path gets its own test).
+    first = _commit_csv(client, BATCH_CSV, "feb.csv", account="weird export")
     batches = client.get("/api/imports/batches").json()
     by_id = {batch["id"]: batch for batch in batches}
     assert by_id[first["batch_id"]]["unbound_count"] == 2
@@ -879,6 +883,7 @@ def test_batch_unbound_count_reflects_the_bind_state(client: TestClient) -> None
         client,
         "Date,Description,Amount,Category\n2026-02-12,COFFEE,-6.00,Food & Dining\n",
         "march.csv",
+        account="weird export",
     )
     batches = client.get("/api/imports/batches").json()
     by_id = {batch["id"]: batch for batch in batches}
@@ -3466,3 +3471,85 @@ def test_process_with_enrich_false_skips_the_gate(
     assert calls == []
     assert body["suggestions"] == []
     assert body["suggest_error"] == ""
+
+
+# ---------------------------------------------------------------------------
+# §12.7zxy: the commit's mandatory label binding (auto-resolve)
+# ---------------------------------------------------------------------------
+
+
+def test_commit_resolves_the_label_and_binds_the_rows(client: TestClient) -> None:
+    """§12.7zxy: an import label the preview matched NO account and that
+    carries a parsable spec resolves-or-creates at COMMIT time — the rows
+    bind immediately to the new account, and the bucket derivation rides
+    the bound account's kind (checking: positive → deposit, negative →
+    payment)."""
+    _login(client)
+    result = _commit_csv(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-03-10,ACME PAYROLL,2500.00,Salary\n"
+        "2026-03-12,COFFEE SHOP,-4.50,Food & Dining\n",
+        "auto.csv",
+        account="EveryDay Checking - 7077096985",
+    )
+    assert result["imported"] == 2
+
+    listed = client.get("/api/accounts").json()["accounts"]
+    assert len(listed) == 1, listed
+    account = listed[0]
+    assert account["institution"] == "EveryDay"
+    assert account["kind"] == "checking"
+    assert account["account_number"] == "7077096985"
+    assert account["label"] == "EveryDay Checking - 7077096985"
+
+    by_description = _transactions_by_description(client)
+    assert by_description["ACME PAYROLL"]["account_id"] == account["id"]
+    assert by_description["COFFEE SHOP"]["account_id"] == account["id"]
+    # The bound account's kind drives the bucket tag (§12.7zq unchanged).
+    assert by_description["ACME PAYROLL"]["bucket"] == "deposit"
+    assert by_description["COFFEE SHOP"]["bucket"] == "payment"
+
+
+def test_commit_reuses_the_existing_account_the_label_matches(
+    client: TestClient,
+) -> None:
+    """§12.7zxy: a label whose number matches an EXISTING account binds to
+    it — the commit never duplicates an account the match chain resolves."""
+    _login(client)
+    created = _create_account(client, "checking", "Test Checking")
+    result = _commit_csv(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-03-10,ACME PAYROLL,2500.00,Salary\n",
+        "reuse.csv",
+        account="Test Checking",
+    )
+    assert result["imported"] == 1
+
+    listed = client.get("/api/accounts").json()["accounts"]
+    assert len(listed) == 1, listed
+    assert listed[0]["id"] == created["id"]
+
+    by_description = _transactions_by_description(client)
+    assert by_description["ACME PAYROLL"]["account_id"] == created["id"]
+
+
+def test_commit_unparsable_label_leaves_the_rows_unbound(
+    client: TestClient,
+) -> None:
+    """§12.7zxy: the escape hatch — a label the match chain AND the D11
+    parser cannot place leaves the rows unbound (the Banking-settings
+    backfill surface) and never fails the commit."""
+    _login(client)
+    result = _commit_csv(client, BATCH_CSV, "unbound.csv", account="weird export")
+    assert result["imported"] == 2
+
+    # No account was created for the unparsable label.
+    assert client.get("/api/accounts").json()["accounts"] == []
+
+    by_description = _transactions_by_description(client)
+    assert by_description["GROCERY MART"]["account_id"] is None
+    assert by_description["GAS STATION"]["account_id"] is None
+    # The bucket still derives from the category (the unbound fallback).
+    assert by_description["GROCERY MART"]["bucket"] == "payment"

@@ -214,6 +214,11 @@ def bind_transactions_to_source(
     for transaction in transactions:
         if transaction.category in transfers:
             continue
+        # §12.7zxy: the structural guard — a paired transfer leg is an
+        # inter-account move whatever its category says, so it never
+        # binds to an income source.
+        if transaction.transfer_pair_id is not None:
+            continue
         if parse_decimal(transaction.amount) <= ZERO:
             continue
         transaction.source_id = source_id
@@ -345,6 +350,9 @@ def propose_income_source_suggestions(db: Session) -> List[Dict[str, Any]]:
             select(Transaction).where(Transaction.source_id.is_(None))
         ).all()
         if transaction.category not in transfers
+        # §12.7zxy: the structural guard — a paired transfer leg is an
+        # inter-account move, never an income row to propose from.
+        and transaction.transfer_pair_id is None
         and parse_decimal(transaction.amount) > ZERO
     ]
     if not rows:
@@ -537,7 +545,11 @@ def income_waterfall(
                 Transaction.date >= window_start, Transaction.date <= window_end
             )
         ).all()
-        if tx.category not in transfers and parse_decimal(tx.amount) > ZERO
+        if tx.category not in transfers
+        # §12.7zxy: the structural guard — a paired transfer leg is an
+        # inter-account move, never a net-deposit row.
+        and tx.transfer_pair_id is None
+        and parse_decimal(tx.amount) > ZERO
     ]
 
     sources_by_id = {source.id: source for source in list_sources(db)}

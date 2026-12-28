@@ -34,6 +34,7 @@ from api.models import (
 )
 from api.schemas import (
     MAX_IMPORT_ROWS,
+    AccountCreate,
     AccountResponse,
     AiCategorySuggestion,
     AiCategorySuggestionRequest,
@@ -1273,6 +1274,65 @@ def _match_preview_account(
     return AccountResponse.model_validate(match) if match is not None else None
 
 
+def _resolve_commit_account(db: Session, label: str) -> Optional[Account]:
+    """Resolve-or-create the account an import label names (§12.7zxy).
+
+    The MANDATORY binding the commit path applies: a row with no
+    ``account_id`` of its own binds to the request-level account — which
+    is no longer just the payload's ``account_id`` when given, but the
+    label resolved through the SAME chain the document commit uses
+    (:func:`api.services.process_doc._auto_create_account`'s contract,
+    fail-safe and deterministic):
+
+    1. :func:`_match_preview_account`'s existing match (the number/
+       institution/label/type-label signals) — a label the preview
+       already matched never duplicates;
+    2. ``spec_from_label`` → reuse-or-create (the D11 parser's
+       institution/kind/number; ``kind`` defaults to ``"other"`` — the
+       escape hatch for a label the parser cannot place);
+    3. ``None`` — the label carries no parsable spec at all (the rows
+       stay unbound for the Banking-settings backfill).
+
+    Returns the ORM :class:`Account` (or ``None`` when unresolvable);
+    creation failures degrade to ``None`` (a bad label never fails the
+    whole commit). Lazily imports the accounts service for the same
+    cycle reason :func:`_match_preview_account` does (accounts imports
+    process_csv at module level).
+    """
+    from api.services import accounts as accounts_service
+
+    matched = _match_preview_account(db, label)
+    if matched is not None:
+        return db.get(Account, matched.id)
+    spec = accounts_service.spec_from_label(label)
+    if spec is None:
+        return None
+    number = accounts_service.normalize_account_number(spec.account_number)
+    existing = accounts_service.find_account(db, spec.institution, number)
+    if existing is None:
+        existing = accounts_service.find_account(db, label, "")
+    if existing is not None:
+        return existing
+    try:
+        return accounts_service.create_account(
+            db,
+            AccountCreate(
+                institution=spec.institution,
+                kind=spec.kind,  # type: ignore[arg-type]
+                account_number=spec.account_number,
+                label=spec.label,
+                display_name=spec.display_name,
+                # The asset default is kind-aware (the same contract as
+                # the document path's auto-create): a credit card /
+                # mortgage is money OWED, not cash on hand.
+                is_asset=spec.kind not in ("credit_card", "mortgage"),
+                notes="Auto-created from an imported CSV/statement label.",
+            ),
+        )
+    except ValueError:
+        return None
+
+
 def _transaction_bucket(
     account: Optional[Account],
     amount: Decimal,
@@ -1377,6 +1437,7 @@ def _plan_import(
     payload: ImportCommitRequest,
     *,
     account_override: Optional[Account] = None,
+    auto_create: bool = False,
 ) -> _ImportPlan:
     """Run the commit's whole derivation chain WITHOUT inserting (§12.7zp).
 
@@ -1388,6 +1449,12 @@ def _plan_import(
     path resolves each row's own re-linked account) else the payload's
     request-level ``account_id``; rows carrying their own ``account_id``
     override the request bind individually.
+
+    §12.7zxy ``auto_create``: the COMMIT's mandatory binding — when the
+    payload carries no ``account_id``, the request-level account resolves
+    through :func:`_resolve_commit_account` (reuse-or-create over the
+    import label) instead of staying unbound. The dry-run ``process_import``
+    keeps ``False`` (its preview must not mutate the account list).
     """
     categories = _category_map(db)
     transfer_names = _transfer_categories(db)
@@ -1404,6 +1471,11 @@ def _plan_import(
         bound_account = db.get(Account, payload.account_id)
         if bound_account is None:
             raise ValueError(f"Unknown account '{payload.account_id}'")
+    if bound_account is None and auto_create and payload.account.strip():
+        # §12.7zxy: the commit's mandatory label binding — reuse-or-create
+        # the account the import label names (the escape hatch: an
+        # unparsable label leaves the rows unbound, never fails the commit).
+        bound_account = _resolve_commit_account(db, payload.account)
     # §12.7zvv: the financial-institution entity the commit stamps on every
     # row — the bound account's institution, else the import's account-label
     # institution (resolved/created ONCE per commit through the alias
@@ -1465,7 +1537,18 @@ def _plan_import(
     insertable: List[_PlannedRow] = []
     for row, amount, row_hash in validated:
         # §12.7zp: the row-level re-link wins over the request-level bind.
-        row_account_id = row.account_id if row.account_id is not None else payload.account_id
+        # §12.7zxy: the auto-created label account IS the request-level
+        # fallback for rows without their own ``account_id``.
+        fallback_account_id = (
+            payload.account_id
+            if payload.account_id is not None
+            else bound_account.id
+            if bound_account is not None
+            else None
+        )
+        row_account_id = (
+            row.account_id if row.account_id is not None else fallback_account_id
+        )
         row_account = (
             row_accounts.get(row.account_id)
             if row.account_id is not None
@@ -1716,7 +1799,10 @@ def commit_import(
     # bucket tag, transfer pairing) lives in the shared plan the process
     # endpoint returns too — the commit inserts the plan's rows as-is, so
     # the processed review grid shows exactly what this commit does.
-    plan = _plan_import(db, payload)
+    # §12.7zxy: the commit binds MANDATORILY — a payload without an
+    # ``account_id`` resolves-or-creates the account its label names
+    # (the dry-run process path keeps the escape hatch).
+    plan = _plan_import(db, payload, auto_create=True)
     # Fail on the FIRST validation error (the pre-plan behavior: the commit
     # 400s the whole payload, not just the bad row).
     for line in sorted(plan.errors_by_line):

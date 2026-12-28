@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  deriveAccountNumberLabel,
   deriveAccountTypeLabel,
   deriveBoundLabel,
   deriveDestination,
@@ -8,7 +9,7 @@ import {
   deriveInstitutionLabel,
   deriveLegLabel,
   deriveTransferTypeLabel,
-} from "./AllTransactionsTab";
+} from "@/lib/transactions";
 import type { Account, TransferRow } from "@/types";
 
 const TRANSFERS = new Set(["Transfers"]);
@@ -78,66 +79,87 @@ const TRANSFER: TransferRow = {
  * §12.7zxk: the destination derivation — the "Goes to" column AND the
  * tab membership share it, so the two never disagree.
  *
- * §12.7zxm re-order: the ``loan`` bucket wins FIRST (a loan payment off
- * any account files under Loans even when its category says Transfers —
- * prod's loan-bucket row used to vanish into Transfers and leave the
- * Loans chip at 0), and the ``Mortgage`` category on a plain account
- * files under Mortgages (prod's NewRez row used to fall to Payments).
- *
- * §12.7zxo: the transfer-category rule is PAIRED-only — an unpaired
- * transfer row files by its category signals instead (Debt Payments →
- * Loans, Refund → Refunds, the rest by sign), and the ``Refund``
- * category has its own Refunds tab.
+ * §12.7zxy structural-first order: the ``loan`` bucket wins first; the
+ * ``transfer_pair_id`` pair link wins over EVERY other signal (the
+ * Transfer row is the truth); the bound account's KIND decides
+ * mortgage/card rows; the seeded category NAMES are the last-resort
+ * legacy fallbacks for pre-structural rows; the sign split is last.
  */
 describe("deriveDestination", () => {
   it("files a PAIRED transfer-category row under Transfers", () => {
     expect(
       deriveDestination(
-        { amount: "-483.33", category: "Transfers", bucket: "payment" },
+        { amount: "-483.33", category: "Transfers", bucket: "payment", transfer_pair_id: 5 },
+        "checking",
         TRANSFERS,
-        undefined,
-        true,
       ),
     ).toBe("Transfers");
     // Either sign: transfers accept both (the outflow AND the inflow leg).
     expect(
       deriveDestination(
-        { amount: "483.33", category: "Transfers", bucket: "deposit" },
-        TRANSFERS,
+        { amount: "483.33", category: "Transfers", bucket: "deposit", transfer_pair_id: 6 },
         undefined,
-        true,
+        TRANSFERS,
       ),
     ).toBe("Transfers");
   });
 
+  it("§12.7zxy: the pair link WINS over every other signal", () => {
+    // A pair link on a mortgage-kind account (the loan/mortgage legs of
+    // an inter-account move): the Transfer row pairs it — nobody sums
+    // the legs, so it files under Transfers, not Mortgages.
+    expect(
+      deriveDestination(
+        { amount: "-300.00", category: "Transfers", bucket: null, transfer_pair_id: 9 },
+        "mortgage",
+        TRANSFERS,
+      ),
+    ).toBe("Transfers");
+    // Same over a loan bucket and the legacy categories: the pair link
+    // is the structural truth.
+    expect(
+      deriveDestination(
+        { amount: "-300.00", category: "Debt Payments", bucket: "loan", transfer_pair_id: 9 },
+        "checking",
+        TRANSFERS,
+      ),
+    ).toBe("Loans");
+  });
+
   it("§12.7zxo: an UNPAIRED transfer row files by its signals, not Transfers", () => {
     // Prod's unpaired card-payment family (20 rows on the credit card):
-    // without a pair link they are not really transfers — they file by
-    // sign (the negative outflow legs → Payments).
+    // without a pair link they are not really transfers — the negative
+    // outflow legs file by sign (→ Payments).
     expect(
       deriveDestination(
-        { amount: "-2748.69", category: "Transfers", bucket: "payment" },
-        TRANSFERS,
+        { amount: "-2748.69", category: "Transfers", bucket: "payment", transfer_pair_id: null },
         "checking",
-        false,
+        TRANSFERS,
       ),
     ).toBe("Payments");
+    // The pre-pairing gate: a POSITIVE transfer-category row with the
+    // pair link ABSENT still files under Transfers (the deterministic
+    // sorting the user asked for) — but only when the caller passes the
+    // transfer names; without them it falls to the sign split.
     expect(
       deriveDestination(
-        { amount: "2000.00", category: "Transfers", bucket: "deposit" },
+        { amount: "2000.00", category: "Transfers", bucket: "deposit", transfer_pair_id: null },
+        "checking",
         TRANSFERS,
-        "credit_card",
-        false,
+      ),
+    ).toBe("Transfers");
+    expect(
+      deriveDestination(
+        { amount: "2000.00", category: "Transfers", bucket: "deposit", transfer_pair_id: null },
       ),
     ).toBe("Incomes");
     // But the CATEGORY signals still win: a Debt Payments category on an
     // unpaired transfer row files under Loans.
     expect(
       deriveDestination(
-        { amount: "-1857.79", category: "Debt Payments", bucket: null },
-        TRANSFERS,
+        { amount: "-1857.79", category: "Debt Payments", bucket: null, transfer_pair_id: null },
         "checking",
-        false,
+        TRANSFERS,
       ),
     ).toBe("Loans");
   });
@@ -145,25 +167,60 @@ describe("deriveDestination", () => {
   it("§12.7zxo: the Debt Payments category files under Loans", () => {
     expect(
       deriveDestination(
-        { amount: "-900.00", category: "Debt Payments", bucket: null },
-        TRANSFERS,
+        { amount: "-900.00", category: "Debt Payments", bucket: null, transfer_pair_id: null },
         "checking",
+        TRANSFERS,
       ),
     ).toBe("Loans");
   });
 
-  it("§12.7zxo: the Refund category files under Refunds (either sign)", () => {
-    // The §12.7c sign-agnostic refund family gets its own tab.
+  it("§12.7zxy: an unpaired credit-card INFLOW files under Refunds (structural)", () => {
+    // The structural refund rule: money back INTO the card is not
+    // income — the card inflow files under Refunds whatever its category
+    // says (§12.7c sign-agnostic family, but derived from the account
+    // kind + the sign, not the seeded name).
     expect(
       deriveDestination(
-        { amount: "450.00", category: "Refund", bucket: "deposit" },
-        TRANSFERS,
+        { amount: "25.91", category: "Merchandise", bucket: "deposit", transfer_pair_id: null },
         "credit_card",
+        TRANSFERS,
+      ),
+    ).toBe("Refunds");
+    // A negative card row is a payment, not a refund.
+    expect(
+      deriveDestination(
+        { amount: "-900.00", category: "Merchandise", bucket: "payment", transfer_pair_id: null },
+        "credit_card",
+        TRANSFERS,
+      ),
+    ).toBe("Payments");
+    // An unpaired card outflow leg carrying the Transfers category is a
+    // payment (the pre-pairing gate does not claim negative rows — the
+    // sign split does).
+    expect(
+      deriveDestination(
+        { amount: "-2748.69", category: "Transfers", bucket: "payment", transfer_pair_id: null },
+        "credit_card",
+        TRANSFERS,
+      ),
+    ).toBe("Payments");
+  });
+
+  it("§12.7zxo: the Refund category files under Refunds (legacy fallback)", () => {
+    // The §12.7c sign-agnostic refund family gets its own tab — the
+    // seeded category name is the LAST-resort fallback (the structural
+    // card-inflow rule above covers the modern rows).
+    expect(
+      deriveDestination(
+        { amount: "450.00", category: "Refund", bucket: "deposit", transfer_pair_id: null },
+        "checking",
+        TRANSFERS,
       ),
     ).toBe("Refunds");
     expect(
       deriveDestination(
-        { amount: "-25.91", category: "Refund", bucket: null },
+        { amount: "-25.91", category: "Refund", bucket: null, transfer_pair_id: null },
+        undefined,
         TRANSFERS,
       ),
     ).toBe("Refunds");
@@ -172,9 +229,9 @@ describe("deriveDestination", () => {
   it("files a bound mortgage account under Mortgages (even with a transfer-free category)", () => {
     expect(
       deriveDestination(
-        { amount: "-2629.90", category: "Mortgage", bucket: "payment" },
-        TRANSFERS,
+        { amount: "-2629.90", category: "Mortgage", bucket: "payment", transfer_pair_id: null },
         "mortgage",
+        TRANSFERS,
       ),
     ).toBe("Mortgages");
     // The mortgage kind wins over the sign — a mortgage account's credit
@@ -182,13 +239,17 @@ describe("deriveDestination", () => {
     // FIRST, so a loan-bucketed row on the mortgage account files under
     // Loans — the bucket is the explicit servicing tag.)
     expect(
-      deriveDestination({ amount: "100.00", category: "Mortgage", bucket: null }, TRANSFERS, "mortgage"),
+      deriveDestination(
+        { amount: "100.00", category: "Mortgage", bucket: null, transfer_pair_id: null },
+        "mortgage",
+        TRANSFERS,
+      ),
     ).toBe("Mortgages");
     expect(
       deriveDestination(
-        { amount: "-900.00", category: "Mortgage", bucket: "loan" },
-        TRANSFERS,
+        { amount: "-900.00", category: "Mortgage", bucket: "loan", transfer_pair_id: null },
         "mortgage",
+        TRANSFERS,
       ),
     ).toBe("Loans");
   });
@@ -196,13 +257,15 @@ describe("deriveDestination", () => {
   it("files a loan-bucket row on a non-mortgage account under Loans", () => {
     expect(
       deriveDestination(
-        { amount: "-900.00", category: "Debt Payments", bucket: "loan" },
-        TRANSFERS,
+        { amount: "-900.00", category: "Debt Payments", bucket: "loan", transfer_pair_id: null },
         "checking",
+        TRANSFERS,
       ),
     ).toBe("Loans");
     expect(
-      deriveDestination({ amount: "-900.00", category: "Debt Payments", bucket: "loan" }, TRANSFERS),
+      deriveDestination(
+        { amount: "-900.00", category: "Debt Payments", bucket: "loan", transfer_pair_id: null },
+      ),
     ).toBe("Loans");
   });
 
@@ -211,9 +274,9 @@ describe("deriveDestination", () => {
     // the loan bucket must still claim it, else the Loans chip stays 0.
     expect(
       deriveDestination(
-        { amount: "-300.00", category: "Transfers", bucket: "loan" },
-        TRANSFERS,
+        { amount: "-300.00", category: "Transfers", bucket: "loan", transfer_pair_id: null },
         "checking",
+        TRANSFERS,
       ),
     ).toBe("Loans");
   });
@@ -223,61 +286,61 @@ describe("deriveDestination", () => {
     // plain checking account — no mortgage-kind account exists in prod.
     expect(
       deriveDestination(
-        { amount: "-1400.00", category: "Mortgage", bucket: "payment" },
-        TRANSFERS,
+        { amount: "-1400.00", category: "Mortgage", bucket: "payment", transfer_pair_id: null },
         "checking",
+        TRANSFERS,
       ),
     ).toBe("Mortgages");
     // Unbound too: the category signal stands alone.
     expect(
-      deriveDestination({ amount: "-1400.00", category: "Mortgage", bucket: null }, TRANSFERS),
+      deriveDestination(
+        { amount: "-1400.00", category: "Mortgage", bucket: null, transfer_pair_id: null },
+      ),
     ).toBe("Mortgages");
   });
 
   it("splits the rest by sign: positive Incomes, negative Payments", () => {
     expect(
-      deriveDestination({ amount: "483.33", category: "Other Income", bucket: "deposit" }, TRANSFERS),
+      deriveDestination(
+        { amount: "483.33", category: "Other Income", bucket: "deposit", transfer_pair_id: null },
+      ),
     ).toBe("Incomes");
     expect(
-      deriveDestination({ amount: "-20.29", category: "Groceries", bucket: "payment" }, TRANSFERS),
+      deriveDestination(
+        { amount: "-20.29", category: "Groceries", bucket: "payment", transfer_pair_id: null },
+      ),
     ).toBe("Payments");
     // Unbucketed legacy rows still file by sign.
     expect(
-      deriveDestination({ amount: "-5.00", category: "Other Expenses", bucket: null }, TRANSFERS, "checking"),
+      deriveDestination(
+        { amount: "-5.00", category: "Other Expenses", bucket: null, transfer_pair_id: null },
+        "checking",
+        TRANSFERS,
+      ),
     ).toBe("Payments");
-  });
-
-  it("checks the transfer category before the account kind", () => {
-    // A PAIRED transfer-category row bound to a mortgage account is still
-    // a transfer (the Transfer row pairs it; nobody sums the legs).
-    expect(
-      deriveDestination(
-        { amount: "-300.00", category: "Transfers", bucket: null },
-        TRANSFERS,
-        "mortgage",
-        true,
-      ),
-    ).toBe("Transfers");
-    // §12.7zxo: UNPAIRED, the mortgage account kind wins instead.
-    expect(
-      deriveDestination(
-        { amount: "-300.00", category: "Transfers", bucket: null },
-        TRANSFERS,
-        "mortgage",
-        false,
-      ),
-    ).toBe("Mortgages");
   });
 });
 
 /**
  * §12.7zxs: the Leg column's display rule — the committed ledger's
- * counterpart of the preview grid's Paired/Unpaired badge.
+ * counterpart of the preview grid's Paired/Unpaired badge. §12.7zxy:
+ * the PAIR LINK decides ("Paired" regardless of the category — a
+ * re-categorised paired leg is still paired); the transfer-category gate
+ * is only the pre-pairing/legacy signal.
  */
 describe("deriveLegLabel", () => {
   it("marks a PAIRED transfer-category row as Paired", () => {
     expect(
       deriveLegLabel({ category: "Transfers", transfer_pair_id: 5 }, TRANSFERS),
+    ).toBe("Paired");
+  });
+
+  it("§12.7zxy: the pair link decides — Paired even off the transfer category", () => {
+    // A row re-categorised away from Transfers keeps its pair link, so
+    // it is still a paired leg (the Transfer row pairs it; nobody sums
+    // the legs).
+    expect(
+      deriveLegLabel({ category: "Groceries", transfer_pair_id: 5 }, TRANSFERS),
     ).toBe("Paired");
   });
 
@@ -303,27 +366,46 @@ describe("deriveLegLabel", () => {
  * §12.7zvu rename of the old "Where to"): the Account column holds the
  * account the statement was pulled INTO; this column holds where a
  * PAIRED transfer leg's money ended (a different account, a loan or a
- * mortgage).
+ * mortgage). §12.7zxy: the pair link gates the resolution — a paired
+ * row with a missing ledger row degrades to "Unpaired".
  */
 describe("deriveBoundLabel", () => {
   it("marks every non-transfer row with an em dash", () => {
     expect(
       deriveBoundLabel(
-        { category: "Groceries", account_id: 1 },
+        { category: "Groceries", account_id: 1, transfer_pair_id: null },
         TRANSFERS,
         TRANSFER,
         ACCOUNTS,
       ),
     ).toBe("—");
     expect(
-      deriveBoundLabel({ category: "Mortgage" }, TRANSFERS, TRANSFER, ACCOUNTS),
+      deriveBoundLabel(
+        { category: "Mortgage", transfer_pair_id: null },
+        TRANSFERS,
+        TRANSFER,
+        ACCOUNTS,
+      ),
     ).toBe("—");
   });
 
   it("marks an UNPAIRED transfer row as Unpaired (no ledger row to resolve)", () => {
     expect(
       deriveBoundLabel(
-        { category: "Transfers", account_id: 1 },
+        { category: "Transfers", account_id: 1, transfer_pair_id: null },
+        TRANSFERS,
+        undefined,
+        ACCOUNTS,
+      ),
+    ).toBe("Unpaired");
+  });
+
+  it("§12.7zxy: a PAIRED row with a missing ledger row degrades to Unpaired", () => {
+    // The pair link points at a Transfer the ledger fetch never
+    // returned (failed fetch / deleted row) — degraded, never a crash.
+    expect(
+      deriveBoundLabel(
+        { category: "Transfers", account_id: 1, direction: "outflow", transfer_pair_id: 7 },
         TRANSFERS,
         undefined,
         ACCOUNTS,
@@ -334,7 +416,7 @@ describe("deriveBoundLabel", () => {
   it("resolves a PAIRED outflow leg to the transfer's TO side (the mortgage)", () => {
     expect(
       deriveBoundLabel(
-        { category: "Transfers", account_id: 1, direction: "outflow" },
+        { category: "Transfers", account_id: 1, direction: "outflow", transfer_pair_id: 7 },
         TRANSFERS,
         TRANSFER,
         ACCOUNTS,
@@ -345,7 +427,7 @@ describe("deriveBoundLabel", () => {
   it("resolves a PAIRED inflow leg back to the transfer's FROM side", () => {
     expect(
       deriveBoundLabel(
-        { category: "Transfers", account_id: 2, direction: "inflow" },
+        { category: "Transfers", account_id: 2, direction: "inflow", transfer_pair_id: 7 },
         TRANSFERS,
         TRANSFER,
         ACCOUNTS,
@@ -358,7 +440,7 @@ describe("deriveBoundLabel", () => {
     // is the TO side (account 2).
     expect(
       deriveBoundLabel(
-        { category: "Transfers", account_id: 1, direction: "transfer" },
+        { category: "Transfers", account_id: 1, direction: "transfer", transfer_pair_id: 7 },
         TRANSFERS,
         TRANSFER,
         ACCOUNTS,
@@ -367,7 +449,7 @@ describe("deriveBoundLabel", () => {
     // The inflow leg (account 2) → the counterpart is the FROM side.
     expect(
       deriveBoundLabel(
-        { category: "Transfers", account_id: 2, direction: "transfer" },
+        { category: "Transfers", account_id: 2, direction: "transfer", transfer_pair_id: 7 },
         TRANSFERS,
         TRANSFER,
         ACCOUNTS,
@@ -383,7 +465,7 @@ describe("deriveBoundLabel", () => {
     };
     expect(
       deriveBoundLabel(
-        { category: "Transfers", account_id: 1, direction: "outflow" },
+        { category: "Transfers", account_id: 1, direction: "outflow", transfer_pair_id: 7 },
         TRANSFERS,
         halfBound,
         ACCOUNTS,
@@ -394,7 +476,10 @@ describe("deriveBoundLabel", () => {
 
 /**
  * §12.7zou: the Transfer-type column's three-value vocabulary — every
- * transaction is either a Transfer, a Refund or a Payment.
+ * transaction is either a Transfer, a Refund or a Payment. §12.7zxy:
+ * structural-first — the pair link decides Transfer; the unpaired
+ * credit-card inflow is the structural Refund; the seeded names are the
+ * legacy fallbacks.
  */
 describe("deriveTransferTypeLabel", () => {
   it("labels a transfer-category row as Transfer", () => {
@@ -403,7 +488,34 @@ describe("deriveTransferTypeLabel", () => {
     );
   });
 
-  it("labels the Refund category as Refund", () => {
+  it("§12.7zxy: a paired row is Transfer even off the transfer category", () => {
+    expect(
+      deriveTransferTypeLabel(
+        { category: "Groceries", transfer_pair_id: 5 },
+        TRANSFERS,
+      ),
+    ).toBe("Transfer");
+  });
+
+  it("§12.7zxy: an unpaired credit-card inflow is the structural Refund", () => {
+    expect(
+      deriveTransferTypeLabel(
+        { amount: "25.91", category: "Merchandise", transfer_pair_id: null },
+        TRANSFERS,
+        "credit_card",
+      ),
+    ).toBe("Refund");
+    // A negative card row stays a Payment.
+    expect(
+      deriveTransferTypeLabel(
+        { amount: "-900.00", category: "Merchandise", transfer_pair_id: null },
+        TRANSFERS,
+        "credit_card",
+      ),
+    ).toBe("Payment");
+  });
+
+  it("labels the Refund category as Refund (legacy fallback)", () => {
     expect(deriveTransferTypeLabel({ category: "Refund" }, TRANSFERS)).toBe(
       "Refund",
     );
@@ -439,10 +551,8 @@ describe("deriveDirectionLabel", () => {
 });
 
 /**
- * §12.7zou/zvu: the Bound column's display rule — the LEG BOUND (the
- * §12.7zvu rename of the old "Where to"): where a PAIRED transfer leg's
- * money ended — the counterpart side of the pair, "Unpaired" without a
- * pair link, "—" for non-transfer rows.
+ * §12.7zou/zvu: the Account-type column — the bound account's kind in
+ * human words; "Unbound" without a binding.
  */
 describe("deriveAccountTypeLabel", () => {
   it("labels a bound checking account as Checking", () => {
@@ -513,5 +623,19 @@ describe("deriveInstitutionLabel", () => {
     expect(deriveInstitutionLabel(undefined, INSTITUTIONS)).toBe("—");
     // A stamped id whose lookup misses AND no bound account → "—".
     expect(deriveInstitutionLabel(9, INSTITUTIONS)).toBe("—");
+  });
+});
+
+/**
+ * §12.7zvv: the Account-number column — the account number the import
+ * IDENTIFIED (the bound account's number); "" when unbound.
+ */
+describe("deriveAccountNumberLabel", () => {
+  it("reads the bound account's number", () => {
+    expect(deriveAccountNumberLabel(ACCOUNTS.get(1))).toBe("334028955110");
+  });
+
+  it("reads an unbound row as empty", () => {
+    expect(deriveAccountNumberLabel(undefined)).toBe("");
   });
 });

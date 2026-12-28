@@ -3100,3 +3100,84 @@ def test_category_monthly_empty_window_still_returns_a_shared_axis(
     assert body["categories"] == []
     assert len(body["months"]) == 1
     assert body["months"][0] == _month_key(date.today())
+
+
+# ---------------------------------------------------------------------------
+# §12.7zxy: the structural mortgage-servicing total (``_mortgage_paid``)
+# ---------------------------------------------------------------------------
+
+
+def _create_mortgage_account(client: TestClient) -> int:
+    """One mortgage-kind account row; returns its id."""
+    response = client.post(
+        "/api/accounts",
+        json={
+            "institution": "NewRez",
+            "kind": "mortgage",
+            "label": "NFCU Mortgage",
+            "is_asset": False,
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def test_mortgage_paid_counts_mortgage_account_rows_structurally(
+    client: TestClient,
+) -> None:
+    """§12.7zxy: the backend report consumers derive ``mortgage_paid`` the
+    SAME way the grid derives the Mortgages destination — the bound
+    account's MORTGAGE kind is the structural signal, independent of the
+    row's category. A negative mortgage-account row under a plain
+    payment category still counts; a positive mortgage-account credit leg
+    never counts; the legacy ``Mortgage`` category keeps counting for the
+    pre-structural rows."""
+    _login(client)
+    mortgage_account = _create_mortgage_account(client)
+    # The structural row: mortgage account, plain category, negative.
+    _create_row(client, amount="-1850.00", category="Debt Payments",
+                account_id=mortgage_account)
+    # The legacy row: no account binding, the Mortgage category.
+    _create_row(client, amount="-1500.00", category="Mortgage")
+    # The credit leg: mortgage account, POSITIVE — not a payment.
+    _create_row(client, amount="200.00", category="Refund",
+                account_id=mortgage_account)
+
+    payments = client.get("/api/payments/report?days=90")
+    assert payments.status_code == 200, payments.text
+    assert payments.json()["mortgage_paid"] == "3350.00"
+    # The structural row still files under its own category's bucket —
+    # the mortgage total is additive over the sign split.
+    assert payments.json()["payments_by_category"] == {
+        "Debt Payments": "1850.00",
+        "Mortgage": "1500.00",
+    }
+
+    overall = client.get("/api/overall/report?days=90")
+    assert overall.status_code == 200, overall.text
+    assert overall.json()["mortgage_paid"] == "3350.00"
+
+
+def test_mortgage_paid_excludes_the_loan_bucket_rows(
+    client: TestClient,
+) -> None:
+    """§12.7zxy: the bucket is the explicit servicing tag and wins FIRST —
+    a ``loan``-bucket row files under Loans in the grid, so it leaves the
+    mortgage total too (the same rule the grid's deriveDestination applies).
+    """
+    _login(client)
+    mortgage_account = _create_mortgage_account(client)
+    # The loan-bucket row: mortgage account AND loan bucket — excluded.
+    _create_row(client, amount="-1850.00", category="Mortgage",
+                account_id=mortgage_account, bucket="loan")
+    # The untagged mortgage-account row: counts.
+    _create_row(client, amount="-1500.00", category="Debt Payments",
+                account_id=mortgage_account)
+
+    payments = client.get("/api/payments/report?days=90")
+    assert payments.status_code == 200, payments.text
+    assert payments.json()["mortgage_paid"] == "1500.00"
+
+    overall = client.get("/api/overall/report?days=90")
+    assert overall.status_code == 200, overall.text
+    assert overall.json()["mortgage_paid"] == "1500.00"

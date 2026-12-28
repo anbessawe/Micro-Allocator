@@ -212,7 +212,8 @@ def test_csv_commit_binds_account_id(client: TestClient) -> None:
 def test_bind_endpoint_binds_unbound_rows(client: TestClient) -> None:
     account = _login_and_seed(client)
     preview = client.post(
-        "/api/imports/preview", json={"csv_text": SAMPLE_CSV, "account": "checking"}
+        "/api/imports/preview",
+        json={"csv_text": SAMPLE_CSV, "account": "weird export"},
     )
     rows = [
         {
@@ -227,7 +228,7 @@ def test_bind_endpoint_binds_unbound_rows(client: TestClient) -> None:
     ]
     commit = client.post(
         "/api/imports/commit",
-        json={"account": "checking", "filename": "jan.csv", "rows": rows},
+        json={"account": "weird export", "filename": "jan.csv", "rows": rows},
     )
     assert commit.status_code == 201
 
@@ -326,7 +327,8 @@ def test_account_activity_series(client: TestClient) -> None:
 def test_account_activity_reports_unbound(client: TestClient) -> None:
     account = _login_and_seed(client)
     preview = client.post(
-        "/api/imports/preview", json={"csv_text": SAMPLE_CSV, "account": "checking"}
+        "/api/imports/preview",
+        json={"csv_text": SAMPLE_CSV, "account": "weird export"},
     )
     rows = [
         {
@@ -341,7 +343,7 @@ def test_account_activity_reports_unbound(client: TestClient) -> None:
     ]
     client.post(
         "/api/imports/commit",
-        json={"account": "checking", "filename": "jan.csv", "rows": rows},
+        json={"account": "weird export", "filename": "jan.csv", "rows": rows},
     )
     activity = client.get(f"/api/accounts/activity/{account['id']}")
     body = activity.json()

@@ -10,7 +10,7 @@ import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
-import { accountDisplayName, accountKindLabel } from "@/lib/accounts";
+import { accountDisplayName } from "@/lib/accounts";
 import { batchDisplayName } from "@/lib/imports";
 import {
   formatDate,
@@ -20,8 +20,17 @@ import {
   toIsoDateTime,
 } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
+import {
+  deriveAccountNumberLabel,
+  deriveAccountTypeLabel,
+  deriveBoundLabel,
+  deriveDestination,
+  deriveDirectionLabel,
+  deriveInstitutionLabel,
+  deriveLegLabel,
+  deriveTransferTypeLabel,
+} from "@/lib/transactions";
 import type {
-  Account,
   AccountsResponse,
   Category,
   FinancialInstitutionsResponse,
@@ -29,7 +38,6 @@ import type {
   IncomeSourcesResponse,
   Transaction,
   TransactionUpdate,
-  TransferRow,
   TransfersResponse,
 } from "@/types";
 
@@ -50,13 +58,16 @@ import type {
  *   sub-chips (the user's 2026-12-26 ask: the counts come from the SAME
  *   destination tally, and clicking a sub-chip jumps to that slice).
  * - The Destination column answers "where does this row end up": the
- *   ``loan`` bucket → Loans; a transfer category → Transfers; a bound
- *   mortgage account OR the ``Mortgage`` category → Mortgages; otherwise
+ * - The Destination column answers "where does this row end up" — the
+ *   §12.7zxy structural-first rule (``@/lib/transactions``): the
+ *   ``loan`` bucket → Loans; a ``transfer_pair_id`` → Transfers (the
+ *   pair link wins); a bound mortgage account → Mortgages; an unpaired
+ *   credit-card inflow → Refunds; then the legacy category names
+ *   (``Mortgage``/``Debt Payments``/``Refund``) → their tabs; otherwise
  *   ``amount > 0`` → Incomes, ``amount < 0`` → Payments. (§12.7zxm:
- *   the loan bucket now wins FIRST — prod's loan-bucket row carries a
+ *   the loan bucket wins FIRST — prod's loan-bucket row carries a
  *   Transfers category and used to file under Transfers, which left the
- *   Loans chip at 0; the Mortgage-category signal replaces the old
- *   bucket-second rule.)
+ *   Loans chip at 0.)
  * - Two source axes (§12.7zxm, user-confirmed): the **Source** column
  *   is the import label ("CSV Import"/"Statement Import"); the new
  *   **Income source** column is the ``source_id`` binding (its name,
@@ -71,8 +82,10 @@ import type {
  * first), ``/api/tracker/categories`` (is_transfer flags + the category
  * dropdown), ``/api/accounts`` (the account column + the mortgage
  * derivation) and ``/api/incomes/sources`` (the Income source dropdown).
- * The destination derivation is ``deriveDestination`` below (exported
- * for the unit tests); this component only wires it up.
+ * The derived columns' derivations live in ``@/lib/transactions``
+ * (§12.7zxy — the shared module the Edit dialog's Row-details block
+ * reads too, so the two can never disagree); this component only wires
+ * them up.
  *
  * §12.7zou — the TWO account meanings, the user's 2026-12-27 ask: the
  * **Account** column holds the account the statement was PULLED INTO
@@ -277,15 +290,10 @@ export function AllTransactionsTab() {
       return {
         ...tx,
         account_label: account !== undefined ? accountDisplayName(account) : "Unbound",
-        // §12.7zxo: the transfer-category rule is PAIRED-only — an
-        // unpaired transfer row files by its description/category
-        // signals instead (the deterministic sorting the user asked for).
-        destination: deriveDestination(
-          tx,
-          transferNames,
-          account?.kind,
-          tx.transfer_pair_id != null,
-        ),
+        // §12.7zxy: the structural-first derivation — the pair link /
+        // bucket / account kind decide first; the seeded category names
+        // are the legacy fallback (the shared module's one rule).
+        destination: deriveDestination(tx, account?.kind, transferNames),
         is_transfer_category: transferNames.has(tx.category),
         batch_label:
           tx.import_batch_id == null
@@ -300,7 +308,7 @@ export function AllTransactionsTab() {
           tx.transfer_pair_id != null ? transferById.get(tx.transfer_pair_id) : undefined,
           accountById,
         ),
-        transfer_type_label: deriveTransferTypeLabel(tx, transferNames),
+        transfer_type_label: deriveTransferTypeLabel(tx, transferNames, account?.kind),
         direction_label: deriveDirectionLabel(tx),
         account_type_label: deriveAccountTypeLabel(account),
         // §12.7zvv: the Financial-institution column — the row's stamped
@@ -313,8 +321,7 @@ export function AllTransactionsTab() {
         ),
         // §12.7zvv: the Account-number column — the number the import
         // identified (the bound account's account_number).
-        account_number_label:
-          account !== undefined ? account.account_number : "",
+        account_number_label: deriveAccountNumberLabel(account),
       };
     });
   }, [
@@ -813,210 +820,3 @@ export function AllTransactionsTab() {
   );
 }
 
-/**
- * The destination derivation — the tab membership AND the "Goes to"
- * column's single source of truth (exported for the unit tests):
- *
- * 1. the ``loan`` bucket → **Loans** (debt servicing, whatever the
- *    category says — §12.7zxm: the loan bucket wins FIRST; prod's
- *    loan-bucket row carries a Transfers category and used to file
- *    under Transfers, which left the Loans chip at 0);
- * 2. a transfer category (``is_transfer``) → **Transfers** ONLY when
- *    the row is PAIRED (§12.7zxo, the user's 2026-12-27 ask: "all
- *    transfers that are unpaired should be unbound and then there
- *    should be a column for this" — the unpaired transfer rows are the
- *    card-payment family the pairing never linked; they file by their
- *    DESCRIPTION + CATEGORY instead, see step 3);
- * 3. §12.7zxo — an UNPAIRED row (or any non-transfer row on a plain
- *    checking/credit account) files by its category signals, the
- *    deterministic sorting the user asked for: the ``Mortgage``
- *    category OR a bound mortgage account → **Mortgages**; the
- *    ``Debt Payments`` category → **Loans**; the ``Refund`` category →
- *    **Refunds** (its own tab — money back into the account, the
- *    seed's "Refund" income source family);
- * 4. ``amount > 0`` → **Incomes**, ``amount < 0`` → **Payments**.
- *
- * ``accountKind`` is the bound account's kind (undefined when unbound);
- * ``transferNames`` the ``is_transfer`` category names; ``paired``
- * whether the row's transfer leg is paired (``transfer_pair_id`` —
- * false for every non-transfer row, so the transfer-category rule
- * stays a PAIRED-only rule).
- */
-export function deriveDestination(
-  tx: Pick<Transaction, "amount" | "category" | "bucket">,
-  transferNames: ReadonlySet<string>,
-  accountKind?: string,
-  paired = false,
-): string {
-  if (tx.bucket === "loan") return "Loans";
-  if (transferNames.has(tx.category) && paired) return "Transfers";
-  if (accountKind === "mortgage") return "Mortgages";
-  if (tx.category === "Mortgage") return "Mortgages";
-  if (tx.category === "Debt Payments") return "Loans";
-  if (tx.category === "Refund") return "Refunds";
-  const amount = Number(tx.amount);
-  if (Number.isFinite(amount) && amount > 0) return "Incomes";
-  return "Payments";
-}
-
-/**
- * §12.7zxs: the Leg column's display rule — the committed ledger's
- * counterpart of the preview grid's Paired/Unpaired badge (the user's
- * 2026-12-27 ask: the grid shows ALL available columns):
- *
- * - **Paired** — a transfer-category row whose ``transfer_pair_id`` is
- *   set (a completed pair half; the leg itself belongs to a Transfer);
- * - **Unpaired** — a transfer-category row WITHOUT a pair link (the
- *   card-payment family the pairing never linked — the §12.7zxo signal);
- * - **"—"** — every other row (not a transfer row at all).
- *
- * ``transferNames`` is the ``is_transfer`` category-name set (same input
- * as ``deriveDestination``). Exported for the unit tests.
- */
-export function deriveLegLabel(
-  tx: Pick<Transaction, "category" | "transfer_pair_id">,
-  transferNames: ReadonlySet<string>,
-): string {
-  if (!transferNames.has(tx.category)) return "—";
-  return tx.transfer_pair_id != null ? "Paired" : "Unpaired";
-}
-
-/**
- * §12.7zou/zvu: the Bound column's display rule — the LEG BOUND: where
- * the transfer leg's money ended. The §12.7zvu rename ("Where to" →
- * "Bound" — the same rule): the **Account** column holds the account the
- * statement was pulled INTO (always a bank account), and this column
- * holds where an OUTFLOW was recorded — the paired transfer's other
- * side. The rule:
- *
- * - **"—"** — a row that is not a transfer row at all;
- * - **"Unpaired"** — a transfer-category row WITHOUT a pair link (the
- *   card-payment family the pairing never linked — the §12.7zxo signal;
- *   the destination is unknown until a Transfer forms);
- * - the counterpart account's display name — a PAIRED transfer row: the
- *   leg's ``direction`` stamp picks the side (``outflow`` → the
- *   transfer's ``to_account`` — where the money went; ``inflow`` →
- *   ``from_account`` — where it came from; a neutral/unknown direction
- *   falls back to whichever side is NOT the row's own bound account, so
- *   a same-account pair degrades sensibly). A side that is unbound or
- *   missing from the accounts list reads "— unbound —".
- *
- * ``transferNames`` is the ``is_transfer`` category-name set (same
- * input as ``deriveDestination``); ``transfer`` the ledger row the pair
- * link points at (undefined when the transfers ledger failed);
- * ``accountById`` the accounts lookup for the display names. Exported
- * for the unit tests.
- */
-export function deriveBoundLabel(
-  tx: Pick<Transaction, "category" | "transfer_pair_id" | "account_id" | "direction">,
-  transferNames: ReadonlySet<string>,
-  transfer: TransferRow | undefined,
-  accountById: ReadonlyMap<number, Account>,
-): string {
-  if (!transferNames.has(tx.category)) return "—";
-  if (transfer === undefined) return "Unpaired";
-  const counterpartId =
-    tx.direction === "outflow"
-      ? transfer.to_account_id
-      : tx.direction === "inflow"
-        ? transfer.from_account_id
-        : transfer.from_account_id === tx.account_id
-          ? transfer.to_account_id
-          : transfer.from_account_id;
-  if (counterpartId == null) return "— unbound —";
-  const counterpart = accountById.get(counterpartId);
-  return counterpart !== undefined
-    ? accountDisplayName(counterpart)
-    : "— unbound —";
-}
-
-/**
- * §12.7zou: the Transfer-type column's display rule — the deterministic
- * three-value vocabulary the user asked for: every transaction is either
- * a Transfer, a Refund or a Payment.
- *
- * - **"Transfer"** — the row's category is an ``is_transfer`` name (the
- *   same set the destination/Leg/Bound derivations read);
- * - **"Refund"** — the ``Refund`` category (the §12.7c sign-agnostic
- *   refund family — its own Refunds tab);
- * - **"Payment"** — every other row.
- *
- * Exported for the unit tests.
- */
-export function deriveTransferTypeLabel(
-  tx: Pick<Transaction, "category">,
-  transferNames: ReadonlySet<string>,
-): string {
-  if (transferNames.has(tx.category)) return "Transfer";
-  if (tx.category === "Refund") return "Refund";
-  return "Payment";
-}
-
-/**
- * §12.7zou: the Direction column's display rule — the row's money
- * direction: a POSITIVE amount is an **Inflow** (money into the bound
- * account), a NEGATIVE one an **Outflow**. The same sign split the
- * Incomes/Payments reports use, so a row's direction never disagrees
- * with the tab it files under. A zero/unparseable amount reads "—".
- *
- * Exported for the unit tests.
- */
-export function deriveDirectionLabel(
-  tx: Pick<Transaction, "amount">,
-): string {
-  const amount = Number(tx.amount);
-  if (!Number.isFinite(amount)) return "—";
-  if (amount > 0) return "Inflow";
-  if (amount < 0) return "Outflow";
-  return "—";
-}
-
-/**
- * §12.7zvu: the Account-type column's display rule — the user's
- * 2026-12-27 ask ("the transaction table doesn't have account type, we
- * should track that too"): the bound account's KIND in human words, from
- * the SAME account the Bound column reads — "Checking" / "Savings" /
- * "Credit card" / "Mortgage" / "Investment" / "Employer / payroll" /
- * "Other" (the ``accountKindLabel`` vocabulary — an unknown kind falls
- * back to its capitalized raw value, same contract as the accounts
- * grids), or **"Unbound"** when ``account_id`` is null or the account is
- * missing from the list. A deterministic derivation over the accounts
- * list the grid already fetches — it can never disagree with Bound.
- *
- * ``account`` is the row's bound account (undefined when unbound).
- * Exported for the unit tests.
- */
-export function deriveAccountTypeLabel(account: Account | undefined): string {
-  if (account === undefined) return "Unbound";
-  return accountKindLabel(account.kind);
-}
-
-/**
- * §12.7zvv: the Financial-institution column's display rule — the user's
- * 2026-12-27 ask: every transaction carries the FINANCIAL INSTITUTION it
- * belongs to (the entity tier above the accounts — Capital One, NFCU,
- * BOA). The row's stamped ``financial_institution_id`` resolves through
- * the institutions list (the FK is the source of truth — the alias
- * families mean "NFCU" and "Navy Federal Credit Union" read as ONE
- * entity); an id missing from the list falls back to the bound account's
- * denormalized ``institution`` cache (never a crash), and a row with no
- * stamped id reads **"—"** (manual rows until bound).
- *
- * ``institutionId`` is the row's stamped FK (null when unstamped);
- * ``institutionById`` the id → canonical-name lookup; ``accountInstitution``
- * the bound account's cached institution name (undefined when unbound).
- * Exported for the unit tests.
- */
-export function deriveInstitutionLabel(
-  institutionId: number | null | undefined,
-  institutionById: ReadonlyMap<number, string>,
-  accountInstitution?: string,
-): string {
-  if (institutionId != null) {
-    const name = institutionById.get(institutionId);
-    if (name !== undefined && name !== "") return name;
-  }
-  return accountInstitution !== undefined && accountInstitution !== ""
-    ? accountInstitution
-    : "—";
-}

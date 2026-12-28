@@ -9,7 +9,10 @@ import { api } from "@/lib/api";
 import type {
   AccountsResponse,
   Category,
+  FinancialInstitutionsResponse,
+  ImportBatch,
   IncomeSourcesResponse,
+  TransfersResponse,
 } from "@/types";
 
 vi.mock("@/lib/api", () => ({
@@ -107,6 +110,52 @@ const ACCOUNTS: AccountsResponse = {
   ],
 };
 
+/** §12.7zxy: the Row-details fixtures — the institution tier, the import
+ *  batch and the transfers ledger the Bound column resolves through. */
+const INSTITUTIONS: FinancialInstitutionsResponse = {
+  institutions: [
+    { id: 21, canonical_name: "Bank of America", aliases: ["BOA"], created_at: "2026-01-01T00:00:00" },
+    { id: 22, canonical_name: "Capital One", aliases: [], created_at: "2026-01-01T00:00:00" },
+  ],
+};
+
+const BATCHES: ImportBatch[] = [
+  {
+    id: 31,
+    created_at: "2026-12-15T10:00:00",
+    source_kind: "csv",
+    filename: "december.csv",
+    account: "checking",
+    source_label: "CSV Import",
+    transaction_count: 2,
+    reverted_at: null,
+    unbound_count: 0,
+    document_import_id: null,
+  },
+];
+
+const TRANSFERS: TransfersResponse = {
+  transfers: [
+    {
+      id: 41,
+      transfer_date: "2026-12-15T00:00:00",
+      amount: "300.00",
+      from_account_id: 7,
+      to_account_id: 8,
+      from_label: "My Checking",
+      to_label: "CapOne Card",
+      note: "Card payment",
+      partially_bound: false,
+    },
+  ],
+  total_transfers: "300.00",
+  transfer_count: 1,
+};
+
+/** The full-row fixture — the dialog's row type is the whole
+ *  ``Transaction`` (§12.7zxy), so the test carries every derived column's
+ *  inputs: the account binding, the institution stamp, the batch, the
+ *  audit timestamps. */
 const ROW: EditableTransactionRow = {
   id: 42,
   date: "2026-12-15T12:00:00",
@@ -119,6 +168,25 @@ const ROW: EditableTransactionRow = {
   notes: "",
   source_id: null,
   account_id: 7,
+  financial_institution_id: 21,
+  import_batch_id: 31,
+  transfer_pair_id: null,
+  direction: null,
+  bucket: null,
+  created_at: "2026-12-15T12:00:00",
+  updated_at: null,
+};
+
+/** §12.7zxy: the PAIRED-row fixture — the Bound column resolves the
+ *  transfer's counterpart side (outflow → the TO side, account 8). */
+const PAIRED_ROW: EditableTransactionRow = {
+  ...ROW,
+  id: 43,
+  amount: "-300.00",
+  category: "Transfers",
+  account_id: 7,
+  transfer_pair_id: 41,
+  direction: "outflow",
 };
 
 function stubGet(overrides: Record<string, unknown> = {}) {
@@ -126,6 +194,9 @@ function stubGet(overrides: Record<string, unknown> = {}) {
     "/api/tracker/categories": CATEGORIES,
     "/api/incomes/sources": SOURCES,
     "/api/accounts": ACCOUNTS,
+    "/api/accounts/institutions": INSTITUTIONS,
+    "/api/imports/batches": BATCHES,
+    "/api/accounts/transfers": TRANSFERS,
     ...overrides,
   };
   vi.mocked(api.get).mockImplementation(((path: string) =>
@@ -452,6 +523,146 @@ describe("TransactionEditDialog", () => {
         expect.objectContaining({ account_id: null }),
       );
     });
+  });
+
+  it("§12.7zxy: renders the Row-details block from the shared derivations", async () => {
+    render(
+      <TransactionEditDialog
+        row={ROW}
+        categories={CATEGORIES}
+        categoriesLoading={false}
+        categoriesError={null}
+        onRetryCategories={vi.fn()}
+        onCancel={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Row details")).toBeInTheDocument();
+    });
+    const dl = screen.getByText("Row details").parentElement as HTMLElement;
+    const value = (label: string): string => {
+      const term = Array.from(dl.querySelectorAll("div")).find((entry) =>
+        entry.querySelector("dt")?.textContent?.includes(label),
+      );
+      return term?.querySelector("dd")?.textContent ?? "";
+    };
+
+    expect(value("ID")).toBe("42");
+    // The account type is the bound account's KIND in human words — the
+    // same derivation the grid's column runs.
+    expect(value("Account type")).toBe("Checking");
+    expect(value("Account #")).toBe("334028955110");
+    // The stamped institution FK resolves through the institution list.
+    expect(value("Financial institution")).toBe("Bank of America");
+    // A non-transfer row: Leg/Bound are em dashes, the transfer type is
+    // Payment, the direction the sign split.
+    expect(value("Leg")).toBe("—");
+    expect(value("Bound")).toBe("—");
+    expect(value("Transfer type")).toBe("Payment");
+    expect(value("Direction")).toBe("Outflow");
+    // The batch id joins the batches list to its filename.
+    expect(value("Imported from")).toBe("december.csv");
+    expect(value("Audit")).toContain("Imported");
+    // The destination is the grid's tab the row belongs to.
+    expect(value("Goes to")).toBe("Payments");
+  });
+
+  it("§12.7zxy: a paired row shows the transfer labels (Paired / counterpart)", async () => {
+    render(
+      <TransactionEditDialog
+        row={PAIRED_ROW}
+        categories={CATEGORIES}
+        categoriesLoading={false}
+        categoriesError={null}
+        onRetryCategories={vi.fn()}
+        onCancel={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Row details")).toBeInTheDocument();
+    });
+    const dl = screen.getByText("Row details").parentElement as HTMLElement;
+    const value = (label: string): string => {
+      const term = Array.from(dl.querySelectorAll("div")).find((entry) =>
+        entry.querySelector("dt")?.textContent?.includes(label),
+      );
+      return term?.querySelector("dd")?.textContent ?? "";
+    };
+
+    expect(value("Leg")).toBe("Paired");
+    // The outflow leg resolves to the transfer's TO side (account 8).
+    expect(value("Bound")).toBe("CapOne Card");
+    expect(value("Transfer type")).toBe("Transfer");
+    // The pair link wins over the sign: the row files under Transfers.
+    expect(value("Goes to")).toBe("Transfers");
+  });
+
+  it("§12.7zxy: a failed lookup degrades its detail to the fallback value", async () => {
+    // The transfers fetch fails — the Bound column degrades to the
+    // derivation's own fallback ("Unpaired"), never an error state.
+    stubGet({ "/api/accounts/transfers": new Error("Network error") });
+    render(
+      <TransactionEditDialog
+        row={PAIRED_ROW}
+        categories={CATEGORIES}
+        categoriesLoading={false}
+        categoriesError={null}
+        onRetryCategories={vi.fn()}
+        onCancel={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Row details")).toBeInTheDocument();
+    });
+    const dl = screen.getByText("Row details").parentElement as HTMLElement;
+    const value = (label: string): string => {
+      const term = Array.from(dl.querySelectorAll("div")).find((entry) =>
+        entry.querySelector("dt")?.textContent?.includes(label),
+      );
+      return term?.querySelector("dd")?.textContent ?? "";
+    };
+    expect(value("Bound")).toBe("Unpaired");
+    // The rest of the block stays alive (the accounts fetch succeeded).
+    expect(value("Account type")).toBe("Checking");
+  });
+
+  it("§12.7zxy: a still-loading lookup renders an ellipsis", async () => {
+    // A never-resolving fetch keeps the loading state: the detail renders
+    // "…" instead of a wrong label.
+    stubGet({ "/api/imports/batches": new Promise(() => undefined) });
+    render(
+      <TransactionEditDialog
+        row={ROW}
+        categories={CATEGORIES}
+        categoriesLoading={false}
+        categoriesError={null}
+        onRetryCategories={vi.fn()}
+        onCancel={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Row details")).toBeInTheDocument();
+    });
+    const dl = screen.getByText("Row details").parentElement as HTMLElement;
+    const value = (label: string): string => {
+      const term = Array.from(dl.querySelectorAll("div")).find((entry) =>
+        entry.querySelector("dt")?.textContent?.includes(label),
+      );
+      return term?.querySelector("dd")?.textContent ?? "";
+    };
+    expect(value("Imported from")).toBe("…");
+    // The leg column ALSO reads the batches fetch — same degradation.
+    expect(value("Leg")).toBe("…");
+    // A lookup that already resolved renders its value (no ellipsis).
+    expect(value("Account type")).toBe("Checking");
   });
 
   it("keeps the row's binding when the accounts fetch fails", async () => {

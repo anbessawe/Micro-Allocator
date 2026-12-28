@@ -418,6 +418,40 @@ def _transfer_category_names(db: Session) -> frozenset:
     return frozenset(str(name) for name in rows)
 
 
+def _mortgage_paid(db: Session, transactions: Iterable[Transaction]) -> Decimal:
+    """The mortgage-servicing total — §12.7zxy's structural mirror of the
+    grid's Mortgages derivation (the user's 2026-12-27 ask: the backend
+    report consumers derive columns like the grid does).
+
+    The rule, mirroring ``deriveDestination``: a NEGATIVE row counts when
+    its bound account is MORTGAGE-kind (the structural signal) OR its
+    category is the legacy ``Mortgage`` name (the pre-structural rows),
+    MINUS the loan-bucket rows — a loan-bucketed row files under Loans in
+    the grid (the bucket is the explicit servicing tag and wins FIRST),
+    so it leaves the mortgage total too. Positive rows (a mortgage
+    account's credit leg) are not payments and never count.
+
+    Pure read over the caller's row list + one accounts query; the result
+    is quantized like every other money total.
+    """
+    account_kinds = {
+        account.id: account.kind for account in db.scalars(select(Account)).all()
+    }
+    total = ZERO
+    for transaction in transactions:
+        amount = parse_decimal(transaction.amount, field="transactions.amount")
+        if amount >= ZERO:
+            continue
+        if transaction.bucket == "loan":
+            continue
+        if (
+            transaction.category == "Mortgage"
+            or account_kinds.get(transaction.account_id) == "mortgage"
+        ):
+            total += -amount
+    return money(total)
+
+
 def _percent(part: Decimal, total: Decimal) -> Decimal:
     if total <= ZERO:
         return ZERO
@@ -438,6 +472,11 @@ def _split(
     ``transfer_names`` (S2) lists the ``is_transfer`` category names to
     exclude: a transfer row is an inter-account move (D2), never income or
     a payment, so it leaves neither bucket regardless of its sign.
+
+    §12.7zxy: the STRUCTURAL transfer guard rides the same exclusion — a
+    row carrying a ``transfer_pair_id`` (the pair link) is a transfer leg
+    whatever its category says (a re-categorised paired leg is still a
+    pair half), so it leaves neither bucket either.
     """
     transfers = transfer_names if transfer_names is not None else frozenset()
     total_income = ZERO
@@ -446,6 +485,8 @@ def _split(
     payments_by_category: Dict[str, Decimal] = defaultdict(lambda: ZERO)
     for transaction in transactions:
         if transaction.category in transfers:
+            continue
+        if transaction.transfer_pair_id is not None:
             continue
         amount = parse_decimal(transaction.amount, field="transactions.amount")
         if amount > ZERO:
@@ -715,7 +756,10 @@ def overall_report(
         "child_support_paid": money(
             child_support["total_child_support_paid"]
         ),
-        "mortgage_paid": money(payments_by_category.get("Mortgage", ZERO)),
+        # §12.7zxy: the structural mirror of the grid's Mortgages rule —
+        # mortgage-account rows plus the legacy Mortgage category, minus
+        # the loan-bucket rows (they file under Loans).
+        "mortgage_paid": _mortgage_paid(db, transactions),
         "income_by_category": income_by_category,
         "income_percentages": income_percentages,
         "payments_by_category": payments_by_category,
@@ -2325,7 +2369,11 @@ def payment_report(
         "child_support_paid": money(
             child_support["total_child_support_paid"]
         ),
-        "mortgage_paid": money(payments_by_category.get("Mortgage", ZERO)),
+        # §12.7zxy: the structural mirror of the grid's Mortgages rule —
+        # mortgage-account rows plus the legacy Mortgage category, minus
+        # the loan-bucket rows (they file under Loans). Computed over the
+        # SAME transfer-excluded row list the payments totals use.
+        "mortgage_paid": _mortgage_paid(db, transactions),
         "monthly": monthly_points,
         "transactions": transactions,
         "uncategorized_count": len(uncategorized),
@@ -3138,13 +3186,17 @@ def _decimal_totals(
 
     ``transfer_names`` (S2) lists the ``is_transfer`` category names to
     exclude: transfer legs are inter-account moves (D2), never income or
-    payments, so they leave both totals regardless of sign.
+    payments, so they leave both totals regardless of sign. §12.7zxy: the
+    STRUCTURAL guard rides the same exclusion — a row carrying a
+    ``transfer_pair_id`` is a transfer leg whatever its category says.
     """
     transfers = transfer_names if transfer_names is not None else frozenset()
     income = ZERO
     payments = ZERO
     for row in rows:
         if getattr(row, "category", None) in transfers:
+            continue
+        if getattr(row, "transfer_pair_id", None) is not None:
             continue
         amount = parse_decimal(row.amount, field="transactions.amount")
         if amount > ZERO:
