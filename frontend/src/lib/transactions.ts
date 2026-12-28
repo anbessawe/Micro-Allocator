@@ -32,6 +32,12 @@ import type { Account, Transaction, TransferRow } from "@/types";
  * 6. the sign split: ``amount > 0`` → **Incomes**, ``amount < 0`` →
  *    **Payments**.
  *
+ * The VIEW TABS / chips filter on this destination (the worlds). §12.7zzy
+ * moved the "Goes to" COLUMN onto :func:`deriveAccountNameLabel` — the
+ * bound account's NAME ("for example capital one"): the column answers
+ * WHICH account a row landed in, the tabs answer which world it lives
+ * in — two labels, one row, no disagreement.
+ *
  * The same module owns the transfer-world labels (Leg/Bound/Transfer
  * type/Direction) and the account-identity labels (Account type /
  * Financial institution / Account #) — see each function.
@@ -172,16 +178,25 @@ export function deriveBoundLabel(
 }
 
 /**
- * The Transfer-type column's display rule — the deterministic three-value
- * vocabulary the user asked for: every transaction is either a Transfer,
- * a Refund or a Payment. Structural-first (§12.7zxy):
+ * The Transfer-type column's display rule — §12.7zzy's account-kind
+ * mapping (the user's 2026-12-27 ask): once a row is bound to an
+ * account, the type says which WORLD that account lives in — a credit
+ * card is the loans world, a mortgage the mortgages world; the refund
+ * signals stay structural. Precedence (one rule, every consumer reads
+ * it here):
  *
  * - **"Transfer"** — the row's ``transfer_pair_id`` is set (the pair
- *    link decides, whatever the category says); otherwise a transfer
- *    category (``is_transfer``) row — the pre-pairing signal;
- * - **"Refund"** — an unpaired credit-card INFLOW (the structural refund
- *    rule: money back into the card, not a transfer and not a payment)
- *    or the legacy ``Refund`` category;
+ *    link decides, whatever the category or the account says);
+ * - **"Refund"** — an unpaired credit-card INFLOW (the structural
+ *    refund rule: money back into the card, not a loan payment and not
+ *    a transfer) or the legacy ``Refund`` category;
+ * - **"Loans"** — the row is bound to a ``credit_card`` account (the
+ *    card IS the loans world; §12.7zzy: the user's binding decides the
+ *    type once it exists — a negative card outflow is a payment to the
+ *    loans world, not an expense);
+ * - **"Mortgages"** — bound to a ``mortgage`` account;
+ * - **"Transfer"** — an unbound transfer-category row (the
+ *    pre-pairing signal — the account's kind had no say);
  * - **"Payment"** — every other row.
  *
  * ``accountKind`` is the bound account's kind (undefined when unbound).
@@ -193,9 +208,11 @@ export function deriveTransferTypeLabel(
   accountKind?: string,
 ): string {
   if (tx.transfer_pair_id != null) return "Transfer";
-  if (transferNames.has(tx.category)) return "Transfer";
   if (accountKind === "credit_card" && Number(tx.amount) > 0) return "Refund";
   if (tx.category === "Refund") return "Refund";
+  if (accountKind === "credit_card") return "Loans";
+  if (accountKind === "mortgage") return "Mortgages";
+  if (transferNames.has(tx.category)) return "Transfer";
   return "Payment";
 }
 
@@ -264,6 +281,30 @@ export function deriveInstitutionLabel(
   return accountInstitution !== undefined && accountInstitution !== ""
     ? accountInstitution
     : "—";
+}
+
+/**
+ * The "Goes to" COLUMN's display rule — §12.7zzy's split (the user's
+ * 2026-12-27 answer): "the goes to shows us the account name for
+ * example capital one". The COLUMN renders the row's BOUND-ACCOUNT
+ * NAME — the account the row belongs to (the ``accountDisplayName``
+ * the Account column already shows), i.e. WHERE the row lands: an
+ * unbound row reads **"Unbound"** (the grid's fallback vocabulary, the
+ * same word the Account column uses); an account missing from the
+ * lookup reads "— unbound —".
+ *
+ * This is SEPARATE from the destination the view tabs filter on (the
+ * tabs keep the Incomes/Payments/Loans/Mortgages/Refunds/Transfers
+ * vocabulary — the worlds, not the accounts): the user binds a row to
+ * an account and the column tells them which account they bound.
+ *
+ * Pure — exported for the unit tests.
+ */
+export function deriveAccountNameLabel(
+  account: Account | undefined,
+): string {
+  if (account === undefined) return "Unbound";
+  return accountDisplayName(account);
 }
 
 /**

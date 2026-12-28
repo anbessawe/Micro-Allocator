@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from api.models import (
     Account,
     FinancialCategory,
+    FinancialInstitution,
     IncomeSource,
     KVState,
     MerchantRule,
@@ -694,25 +695,66 @@ def seed_defaults(db: Session) -> None:
         if category is not None:
             tx.bucket = category.bucket or "payment"
 
-    # §12.7zxo: the unpaired transfer rows are UNBOUND (the user's
-    # 2026-12-27 ask: "all transfers that are unpaired should be unbound").
-    # A transfer-category row with no pair link is a single-leg row — the
-    # binding carried no cross-account meaning (prod's 24 unpaired rows:
-    # the card-payment family never paired). Unbinding is idempotent — a
-    # re-paired row (transfer_pair_id set) or a row the user re-bound by
-    # hand keeps its binding; only a still-unpaired transfer row clears.
+    # §12.7zxo → §12.7zzy: the unpaired transfer rows KEEP their account.
+    # §12.7zxo had cleared every still-unpaired transfer row's binding
+    # ("all transfers that are unpaired should be unbound" — the binding
+    # carried no cross-account meaning), but the 2026-12-27 user ask
+    # reversed it: "I was expecting to always have an account no matter
+    # what" — a deposit into the credit card is true on its own (the card
+    # received money), so the import's resolved account stays. The binding
+    # is now RETAINED and the row's transfer status reads off the STRUCTURE
+    # (``transfer_pair_id`` null → the Unpaired Leg/Bound labels); the user
+    # re-binds through the Banking-settings card only when they want a
+    # different account. Prod's 20 unpaired Capital One rows predate the
+    # reversal — the re-bind backfill below restores them (idempotent: a
+    # row already bound keeps its binding; the institution FK is the
+    # unambiguous source — the card-payment family's rows all carry the
+    # Capital One institution id).
     transfer_names = {
         row.name
         for row in db.query(FinancialCategory).all()
         if row.is_transfer
     }
+    accounts = db.query(Account).all()
     for tx in db.query(Transaction).all():
         if (
-            tx.category.strip() in transfer_names
-            and tx.transfer_pair_id is None
-            and tx.account_id is not None
+            tx.category.strip() not in transfer_names
+            or tx.transfer_pair_id is not None
+            or tx.account_id is not None
         ):
-            tx.account_id = None
+            continue
+        # The re-bind: the row's stamped institution resolves to the ONE
+        # account of that institution (the card-payment family's rows all
+        # carry the Capital One institution id; when the institution is
+        # missing or matches several accounts, the row stays unbound — the
+        # Banking-settings card is the escape hatch, never a guess).
+        institution = (
+            db.get(FinancialInstitution, tx.financial_institution_id)
+            if tx.financial_institution_id is not None
+            else None
+        )
+        if institution is None:
+            continue
+        candidates = [
+            account
+            for account in accounts
+            if account.institution.strip().casefold()
+            == institution.canonical_name.strip().casefold()
+        ]
+        if len(candidates) == 1:
+            tx.account_id = candidates[0].id
+            # The bucket re-tags against the NEW binding's kind + sign
+            # (the same ``sign_bucket`` derivation the commit uses): the
+            # unbind-era backfill already tagged these rows from their
+            # CATEGORY (Transfers → payment), and that tag described the
+            # unpaired state — the card-payment family's +2000 inflows
+            # belong to the card's world (deposit), so the re-bind
+            # re-tags them whenever the kind+sign derivation has an
+            # answer. Only the account's own SIGN_BUCKET table can
+            # re-tag; a kind outside it leaves the row's bucket alone.
+            rebucketed = sign_bucket(candidates[0].kind, tx.amount)
+            if rebucketed is not None:
+                tx.bucket = rebucketed
 
     # D10: seed the transfer-family merchant rules (mobile pmt / paid to →
     # Transfers) + the §12.7zd withdrawal family (withdrwl / atm →

@@ -19,10 +19,10 @@ import { batchDisplayName } from "@/lib/imports";
 import { formatDateTime, isIsoDateString, safeErrorMessage, toIsoDateTime } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import {
+  deriveAccountNameLabel,
   deriveAccountNumberLabel,
   deriveAccountTypeLabel,
   deriveBoundLabel,
-  deriveDestination,
   deriveDirectionLabel,
   deriveInstitutionLabel,
   deriveLegLabel,
@@ -87,6 +87,8 @@ interface RowDetails {
   direction: string;
   importedFrom: string;
   audit: string;
+  /** §12.7zzy: the "Goes to" detail — the bound-ACCOUNT NAME (the same
+   *  rule as the grid's column: ``deriveAccountNameLabel``). */
   destination: string;
 }
 
@@ -157,7 +159,10 @@ function deriveRowDetails(
           ? batchDisplayName(batch)
           : `batch ${row.import_batch_id}`,
     audit: row.created_at == null ? "—" : formatAudit(row),
-    destination: deriveDestination(row, account?.kind, transferNames),
+    // §12.7zzy: the "Goes to" detail is the bound-ACCOUNT NAME — the
+    // same rule as the grid's Goes-to column ("the goes to shows us the
+    // account name for example capital one").
+    destination: deriveAccountNameLabel(account),
   };
 }
 

@@ -9,9 +9,6 @@ database.
 
 from __future__ import annotations
 
-from datetime import date
-from decimal import Decimal
-
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event
@@ -2964,13 +2961,44 @@ def test_seed_defaults_binds_legacy_refund_rows(client: TestClient) -> None:
         assert tx.source_id == refund_source.id
 
 
-def test_seed_defaults_unbinds_unpaired_transfer_rows(client: TestClient) -> None:
-    """§12.7zxo: the unpaired transfer rows are UNBOUND (the user's
-    2026-12-27 ask). A transfer-category row with no pair link clears its
-    account binding on the next ``seed_defaults`` run; a PAIRED row keeps
-    it (the Transfer row gives the binding meaning)."""
+def _seed_transaction_row(client: TestClient, **fields: object) -> dict:
+    """Insert one ledger row through the tracker API (the row's payload),
+    then stamp ``financial_institution_id`` in-session when the payload
+    carried one — ``TransactionCreate`` has no institution field (the
+    COMMIT path stamps it off the resolved account; a manual row's stamp
+    rides the binding re-stamp in ``update_transaction``). The return is
+    the API's row."""
+    response = client.post("/api/tracker/transactions", json=fields)
+    assert response.status_code == 201, response.text
+    body = response.json()
+    institution_id = fields.get("financial_institution_id")
+    if institution_id is not None:
+        from api.database import SessionLocal
+
+        with SessionLocal() as db:
+            tx = db.query(models.Transaction).filter_by(id=body["id"]).one()
+            tx.financial_institution_id = institution_id
+            db.commit()
+    return body
+
+
+def _seed_transaction_state(description: str) -> tuple[object, object]:
+    """The row's ``(account_id, bucket)`` after a seed run (fresh session —
+    the seed commits, the values must read back off the database)."""
     from api.database import SessionLocal
 
+    with SessionLocal() as db:
+        tx = db.query(models.Transaction).filter_by(description=description).one()
+        return tx.account_id, tx.bucket
+
+
+def test_seed_defaults_keeps_unpaired_transfer_rows_bound(client: TestClient) -> None:
+    """§12.7zzy: the unpaired transfer rows KEEP their account (the user's
+    2026-12-27 reversal — "I was expecting to always have an account no
+    matter what"). A transfer-category row with no pair link retains its
+    binding through ``seed_defaults``; the transfer status reads off the
+    STRUCTURE (``transfer_pair_id`` null → the grid's Unpaired labels),
+    not off a cleared binding."""
     _login(client)
     account = client.post(
         "/api/accounts",
@@ -2983,71 +3011,142 @@ def test_seed_defaults_unbinds_unpaired_transfer_rows(client: TestClient) -> Non
     assert account.status_code == 201, account.text
     account_id = account.json()["id"]
 
-    created = client.post(
-        "/api/tracker/transactions",
+    _seed_transaction_row(
+        client,
+        date="2026-05-13T00:00:00",
+        description="CAPITAL ONE MOBILE PYMT",
+        amount="-500.00",
+        category="Transfers",
+        account_id=account_id,
+        source="Statement",
+    )
+
+    from api.database import SessionLocal
+    from api.seed import seed_defaults
+
+    # The still-UNPAIRED row keeps its binding through TWO seed runs —
+    # a second run is a no-op (the binding is retained, never re-cleared).
+    for _ in range(2):
+        with SessionLocal() as db:
+            seed_defaults(db)
+            db.commit()
+        account_id_kept, _ = _seed_transaction_state("CAPITAL ONE MOBILE PYMT")
+        assert account_id_kept == account_id
+
+
+def test_seed_defaults_rebinds_the_unpaired_rows_by_institution(
+    client: TestClient,
+) -> None:
+    """§12.7zzy: the re-bind backfill — prod's 20 unpaired Capital One
+    rows predate the reversal, so a still-unpaired transfer row whose
+    institution FK names an institution with EXACTLY ONE account re-binds
+    to it (the card-payment family: Capital One institution → the single
+    Capital One account). An ambiguous institution (several accounts) or
+    a missing one leaves the row unbound — the Banking-settings card is
+    the escape hatch, never a guess."""
+    _login(client)
+    institution = client.post(
+        "/api/accounts/institutions",
+        json={"canonical_name": "Capital One", "aliases": []},
+    )
+    assert institution.status_code == 201, institution.text
+    account = client.post(
+        "/api/accounts",
         json={
-            "date": "2026-05-13T00:00:00",
-            "description": "CAPITAL ONE MOBILE PYMT",
-            "amount": "-500.00",
-            "category": "Transfers",
-            "account_id": account_id,
-            "source": "Statement",
+            "institution": "Capital One",
+            "kind": "credit_card",
+            "account_number": "20261220",
+            "label": "Cap One Card",
         },
     )
-    assert created.status_code == 201, created.text
+    assert account.status_code == 201, account.text
 
-    with SessionLocal() as db:
-        tx = db.query(models.Transaction).filter_by(
-            description="CAPITAL ONE MOBILE PYMT"
-        ).one()
-        assert tx.account_id == account_id
-        # Pair the row — the paired leg keeps its binding.
-        pair = models.Transfer(
-            from_account_id=account_id,
-            to_account_id=None,
-            amount=Decimal("500.00"),
-            transfer_date=date(2026, 5, 13),
-        )
-        db.add(pair)
-        db.flush()
-        tx.transfer_pair_id = pair.id
-        db.commit()
+    # The unpaired transfer row: institution-stamped, NO binding.
+    row = _seed_transaction_row(
+        client,
+        date="2026-05-13T00:00:00",
+        description="CAPITAL ONE MOBILE PYMT",
+        amount="2000.00",
+        category="Transfers",
+        financial_institution_id=institution.json()["id"],
+        source="Statement",
+    )
+    assert row["account_id"] is None
 
+    from api.database import SessionLocal
     from api.seed import seed_defaults
 
     with SessionLocal() as db:
         seed_defaults(db)
         db.commit()
-        paired = db.query(models.Transaction).filter_by(
-            description="CAPITAL ONE MOBILE PYMT"
-        ).one()
-        # The PAIRED row keeps its binding …
-        assert paired.account_id == account_id
 
-    # … and the UNPAIRED twin clears.
-    unpaired = client.post(
-        "/api/tracker/transactions",
-        json={
-            "date": "2026-05-14T00:00:00",
-            "description": "CAPITAL ONE AUTOPAY PYMT",
-            "amount": "-250.00",
-            "category": "Transfers",
-            "account_id": account_id,
-            "source": "Statement",
-        },
-    )
-    assert unpaired.status_code == 201, unpaired.text
+    account_id_rebound, bucket = _seed_transaction_state("CAPITAL ONE MOBILE PYMT")
+    assert account_id_rebound == account.json()["id"]
+    # The re-bind also tags the bucket from the NEW binding's kind +
+    # sign (a card inflow is a deposit — the same derivation the commit
+    # uses, so the report grids agree).
+    assert bucket == "deposit"
+
+    # Idempotent: a second run keeps the binding.
     with SessionLocal() as db:
         seed_defaults(db)
         db.commit()
-        cleared = db.query(models.Transaction).filter_by(
-            description="CAPITAL ONE AUTOPAY PYMT"
-        ).one()
-        assert cleared.account_id is None
-        # Idempotent: a second run is a no-op on the cleared row.
+    account_id_again, _ = _seed_transaction_state("CAPITAL ONE MOBILE PYMT")
+    assert account_id_again == account.json()["id"]
+
+
+def test_seed_defaults_leaves_an_ambiguous_institution_unbound(
+    client: TestClient,
+) -> None:
+    """§12.7zzy: the re-bind never guesses — an institution with SEVERAL
+    accounts leaves the still-unpaired row unbound (the Banking-settings
+    bind-batch card decides)."""
+    _login(client)
+    institution = client.post(
+        "/api/accounts/institutions",
+        json={"canonical_name": "Capital One", "aliases": []},
+    )
+    assert institution.status_code == 201, institution.text
+    first = client.post(
+        "/api/accounts",
+        json={
+            "institution": "Capital One",
+            "kind": "credit_card",
+            "account_number": "20261220",
+            "label": "Cap One Card",
+        },
+    )
+    second = client.post(
+        "/api/accounts",
+        json={
+            "institution": "Capital One",
+            "kind": "checking",
+            "account_number": "334028955110",
+            "label": "Cap One Checking",
+        },
+    )
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
+
+    _seed_transaction_row(
+        client,
+        date="2026-05-13T00:00:00",
+        description="CAPITAL ONE MOBILE PYMT",
+        amount="2000.00",
+        category="Transfers",
+        financial_institution_id=institution.json()["id"],
+        source="Statement",
+    )
+
+    from api.database import SessionLocal
+    from api.seed import seed_defaults
+
+    with SessionLocal() as db:
         seed_defaults(db)
         db.commit()
-        assert cleared.account_id is None
+
+    account_id_left, _ = _seed_transaction_state("CAPITAL ONE MOBILE PYMT")
+    assert account_id_left is None
 
 
 # ---------------------------------------------------------------------------

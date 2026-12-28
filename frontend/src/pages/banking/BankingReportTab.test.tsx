@@ -334,7 +334,12 @@ describe("BankingReportTab", () => {
     // 17 Transfer type (§12.7zou), 18 Direction (§12.7zou),
     // 19 Imported from (§12.7zvv's rename of "Batch"), 20 Notes,
     // 21 Audit (§12.7zvv's rename of "Recorded"), 22 "Goes to", 23 Edit.
-    expect(cells[22]?.textContent).toBe("Payments");
+    // §12.7zzy: the "Goes to" column is the BOUND-ACCOUNT NAME (the
+    // user's ask: "the goes to shows us the account name for example
+    // capital one") — the row binds the BOA Checking fixture account, so
+    // the column reads its display name; the VIEW TABS below keep the
+    // world-based tallies (Payments (1)).
+    expect(cells[22]?.textContent).toBe("BOA Checking");
     // §12.7zxm: the Income-source column shows "—" for an unbound row
     // (and the seeded source's name for a bound one).
     expect(cells[13]?.textContent).toBe("—");
@@ -366,7 +371,9 @@ describe("BankingReportTab", () => {
     const secondRow = screen.getByText("PAYMENT FROM CHK 5110").closest("tr");
     expect(secondRow).not.toBeNull();
     const secondCells = within(secondRow as HTMLElement).getAllByRole("cell");
-    expect(secondCells[22]?.textContent).toBe("Transfers");
+    // §12.7zzy: the paired transfer row's "Goes to" is ALSO the
+    // bound-account name (the same row's binding), not the tab.
+    expect(secondCells[22]?.textContent).toBe("BOA Checking");
     // The transfer-category row's Leg column reads Paired (its
     // transfer_pair_id is set).
     expect(secondCells[15]?.textContent).toBe("Paired");

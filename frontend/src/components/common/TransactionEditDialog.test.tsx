@@ -565,8 +565,9 @@ describe("TransactionEditDialog", () => {
     // The batch id joins the batches list to its filename.
     expect(value("Imported from")).toBe("december.csv");
     expect(value("Audit")).toContain("Imported");
-    // The destination is the grid's tab the row belongs to.
-    expect(value("Goes to")).toBe("Payments");
+    // §12.7zzy: the "Goes to" detail is the BOUND-ACCOUNT NAME (the same
+    // rule as the grid's column) — the row's bound account's display name.
+    expect(value("Goes to")).toBe("My Checking");
   });
 
   it("§12.7zxy: a paired row shows the transfer labels (Paired / counterpart)", async () => {
@@ -597,8 +598,9 @@ describe("TransactionEditDialog", () => {
     // The outflow leg resolves to the transfer's TO side (account 8).
     expect(value("Bound")).toBe("CapOne Card");
     expect(value("Transfer type")).toBe("Transfer");
-    // The pair link wins over the sign: the row files under Transfers.
-    expect(value("Goes to")).toBe("Transfers");
+    // §12.7zzy: the "Goes to" detail is the bound-ACCOUNT NAME, not the
+    // tab — the paired row's account (7, "My Checking") is where it lands.
+    expect(value("Goes to")).toBe("My Checking");
   });
 
   it("§12.7zxy: a failed lookup degrades its detail to the fallback value", async () => {

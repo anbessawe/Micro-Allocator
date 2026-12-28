@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  deriveAccountNameLabel,
   deriveAccountNumberLabel,
   deriveAccountTypeLabel,
   deriveBoundLabel,
@@ -475,11 +476,13 @@ describe("deriveBoundLabel", () => {
 });
 
 /**
- * §12.7zou: the Transfer-type column's three-value vocabulary — every
- * transaction is either a Transfer, a Refund or a Payment. §12.7zxy:
- * structural-first — the pair link decides Transfer; the unpaired
- * credit-card inflow is the structural Refund; the seeded names are the
- * legacy fallbacks.
+ * §12.7zou: the Transfer-type column's vocabulary. §12.7zzy's
+ * account-kind mapping: the pair link decides "Transfer"; the unpaired
+ * card inflow / the ``Refund`` category stay "Refund"; a CREDIT-CARD
+ * binding → "Loans" and a MORTGAGE binding → "Mortgages" (the card is
+ * the loans world, the mortgage the mortgages world — the user's
+ * binding decides the type); an unbound transfer-category row →
+ * "Transfer"; every other row → "Payment".
  */
 describe("deriveTransferTypeLabel", () => {
   it("labels a transfer-category row as Transfer", () => {
@@ -495,6 +498,14 @@ describe("deriveTransferTypeLabel", () => {
         TRANSFERS,
       ),
     ).toBe("Transfer");
+    // A paired row on a bound account keeps the pair link's verdict.
+    expect(
+      deriveTransferTypeLabel(
+        { category: "Transfers", transfer_pair_id: 5 },
+        TRANSFERS,
+        "credit_card",
+      ),
+    ).toBe("Transfer");
   });
 
   it("§12.7zxy: an unpaired credit-card inflow is the structural Refund", () => {
@@ -505,14 +516,37 @@ describe("deriveTransferTypeLabel", () => {
         "credit_card",
       ),
     ).toBe("Refund");
-    // A negative card row stays a Payment.
+  });
+
+  it("§12.7zzy: a card-bound NEGATIVE row is Loans, not Payment", () => {
+    // The card is the loans world: a payment to the card is debt
+    // servicing, not an expense row.
     expect(
       deriveTransferTypeLabel(
         { amount: "-900.00", category: "Merchandise", transfer_pair_id: null },
         TRANSFERS,
         "credit_card",
       ),
-    ).toBe("Payment");
+    ).toBe("Loans");
+  });
+
+  it("§12.7zzy: a mortgage-bound row is Mortgages", () => {
+    expect(
+      deriveTransferTypeLabel(
+        { amount: "-2629.90", category: "Mortgage", transfer_pair_id: null },
+        TRANSFERS,
+        "mortgage",
+      ),
+    ).toBe("Mortgages");
+    // A mortgage-bound refund still reads Refund (the refund signals
+    // win over the account's world).
+    expect(
+      deriveTransferTypeLabel(
+        { amount: "450.00", category: "Refund", transfer_pair_id: null },
+        TRANSFERS,
+        "mortgage",
+      ),
+    ).toBe("Refund");
   });
 
   it("labels the Refund category as Refund (legacy fallback)", () => {
@@ -637,5 +671,35 @@ describe("deriveAccountNumberLabel", () => {
 
   it("reads an unbound row as empty", () => {
     expect(deriveAccountNumberLabel(undefined)).toBe("");
+  });
+});
+
+/**
+ * §12.7zzy: the "Goes to" column — the bound-ACCOUNT NAME (the user's
+ * ask: "the goes to shows us the account name for example capital one");
+ * "Unbound" when the row carries no account. The view tabs keep filtering
+ * on the destination (the worlds) — this is the account label only.
+ */
+describe("deriveAccountNameLabel", () => {
+  it("reads the bound account's display name", () => {
+    // The display name wins over the label when the user set one.
+    const named: Account = {
+      ...(ACCOUNTS.get(1) as Account),
+      display_name: "My Checking",
+    };
+    expect(deriveAccountNameLabel(named)).toBe("My Checking");
+    // No display name → the label.
+    expect(deriveAccountNameLabel(ACCOUNTS.get(1))).toBe("BOA Checking");
+    // No label → institution + number.
+    const bare: Account = {
+      ...(ACCOUNTS.get(1) as Account),
+      label: "",
+      display_name: "",
+    };
+    expect(deriveAccountNameLabel(bare)).toBe("Bank of America 334028955110");
+  });
+
+  it("reads an unbound row as Unbound", () => {
+    expect(deriveAccountNameLabel(undefined)).toBe("Unbound");
   });
 });

@@ -21,6 +21,7 @@ import {
 } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import {
+  deriveAccountNameLabel,
   deriveAccountNumberLabel,
   deriveAccountTypeLabel,
   deriveBoundLabel,
@@ -51,23 +52,17 @@ import type {
  * a card's 520 px + 10/25/50.
  *
  * - View tabs (All / Incomes / Payments / Loans / Mortgages / Transfers)
- *   filter the rows by their DERIVED destination — the same rule as the
- *   Destination column, so a row's tab membership and its destination
- *   never disagree.
+ *   filter the rows by their DERIVED destination (the ``destination``
+ *   field — §12.7zxy's structural-first rule), so a row's tab membership
+ *   and the chips' tallies never disagree.
  * - §12.7zxm: the Payments chip gains Regular / Loans / Mortgages
  *   sub-chips (the user's 2026-12-26 ask: the counts come from the SAME
  *   destination tally, and clicking a sub-chip jumps to that slice).
- * - The Destination column answers "where does this row end up": the
- * - The Destination column answers "where does this row end up" — the
- *   §12.7zxy structural-first rule (``@/lib/transactions``): the
- *   ``loan`` bucket → Loans; a ``transfer_pair_id`` → Transfers (the
- *   pair link wins); a bound mortgage account → Mortgages; an unpaired
- *   credit-card inflow → Refunds; then the legacy category names
- *   (``Mortgage``/``Debt Payments``/``Refund``) → their tabs; otherwise
- *   ``amount > 0`` → Incomes, ``amount < 0`` → Payments. (§12.7zxm:
- *   the loan bucket wins FIRST — prod's loan-bucket row carries a
- *   Transfers category and used to file under Transfers, which left the
- *   Loans chip at 0.)
+ * - §12.7zzy: the **Goes to** COLUMN renders the row's BOUND-ACCOUNT
+ *   NAME (``deriveAccountNameLabel`` — the user's ask: "the goes to
+ *   shows us the account name for example capital one"): the column
+ *   answers WHICH account the row landed in; the tabs keep the world
+ *   vocabulary (Incomes/Payments/…).
  * - Two source axes (§12.7zxm, user-confirmed): the **Source** column
  *   is the import label ("CSV Import"/"Statement Import"); the new
  *   **Income source** column is the ``source_id`` binding (its name,
@@ -162,9 +157,17 @@ const BUCKET_OPTIONS: { value: string; label: string }[] = [
 interface GridRow extends Transaction {
   /** The display name of the bound account ("Unbound" when null). */
   account_label: string;
-  /** The derived destination ("Incomes"/"Payments"/"Loans"/"Mortgages"/
-   *  "Transfers") — the tab the row belongs to. */
+  /** §12.7zxy: the destination — the VIEW-TAB membership the row
+   *  filters on (``deriveDestination``); §12.7zzy: the "Goes to" column
+   *  moved to ``account_name_label`` (the bound account's name), the
+   *  destination stays the tabs'/chips' vocabulary. */
   destination: string;
+  /** §12.7zzy: the "Goes to" COLUMN's display label — the row's
+   *  BOUND-ACCOUNT NAME (``deriveAccountNameLabel``: the account the
+   *  user binds the row to — "Unbound" when it carries none). The tabs
+   *  keep filtering on ``destination`` — the column shows WHICH account
+   *  the row landed in, the tabs show the WORLD. */
+  account_name_label: string;
   /** Whether the row's category is a transfer category (is_transfer). */
   is_transfer_category: boolean;
   /** §12.7zxs: the import batch's filename ("" when unbound/no batch) —
@@ -183,9 +186,11 @@ interface GridRow extends Transaction {
    *  for a transfer row without a pair link, "—" for every non-transfer
    *  row. */
   bound_label: string;
-  /** §12.7zou: the Transfer-type column's display label — "Transfer"
-   *  (an ``is_transfer`` category row), "Refund" (the ``Refund``
-   *  category) or "Payment" (every other row). */
+  /** §12.7zxy: the Transfer-type column's display label — §12.7zzy's
+   *  account-kind mapping: "Transfer" (a paired leg), "Refund" (an
+   *  unpaired card inflow / the ``Refund`` category), "Loans" (bound
+   *  to a credit card), "Mortgages" (bound to a mortgage), "Transfer"
+   *  (an unbound transfer-category row) or "Payment" (every other row). */
   transfer_type_label: string;
   /** §12.7zou: the Direction column's display label — "Inflow" (a
    *  positive amount) or "Outflow" (a negative one); the same sign
@@ -294,6 +299,11 @@ export function AllTransactionsTab() {
         // bucket / account kind decide first; the seeded category names
         // are the legacy fallback (the shared module's one rule).
         destination: deriveDestination(tx, account?.kind, transferNames),
+        // §12.7zzy: the "Goes to" COLUMN is the bound-ACCOUNT name (the
+        // user's ask: "the goes to shows us the account name for example
+        // capital one") — the destination above stays the tabs'/chips'
+        // vocabulary (the worlds), never two sources of one truth.
+        account_name_label: deriveAccountNameLabel(account),
         is_transfer_category: transferNames.has(tx.category),
         batch_label:
           tx.import_batch_id == null
@@ -720,9 +730,16 @@ export function AllTransactionsTab() {
       width: "sm",
     },
     {
+      // §12.7zzy: the "Goes to" column — the BOUND-ACCOUNT NAME (the
+      // user's ask: "the goes to shows us the account name for example
+      // capital one"): the account the row landed in, the same rule as
+      // the Account column (``deriveAccountNameLabel``); "Unbound" when
+      // the row carries no account. The VIEW TABS still filter on the
+      // derived destination (the worlds) — the column answers "which
+      // account", the tabs answer "which world".
       id: "destination",
       header: "Goes to",
-      accessor: (row) => row.destination,
+      accessor: (row) => row.account_name_label,
       width: "sm",
     },
     {
