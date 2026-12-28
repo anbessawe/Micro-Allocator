@@ -195,9 +195,23 @@ describe("deriveDestination", () => {
         TRANSFERS,
       ),
     ).toBe("Payments");
-    // An unpaired card outflow leg carrying the Transfers category is a
-    // payment (the pre-pairing gate does not claim negative rows — the
-    // sign split does).
+  });
+
+  it("§12.7zzz: the card-payment family files under Loans, not Refunds", () => {
+    // Prod's row 14633 (CAPITAL ONE MOBILE PYMT +$2,000, Transfers
+    // category, bound to the credit card, unpaired): the transfer-family
+    // positives on the card are debt servicing — the card's loans world.
+    // The old card-inflow rule read them as refunds and starved the
+    // Loans tab (Refunds 24 = 20 payments + 4 true refunds).
+    expect(
+      deriveDestination(
+        { amount: "2000.00", category: "Transfers", bucket: "deposit", transfer_pair_id: null },
+        "credit_card",
+        TRANSFERS,
+      ),
+    ).toBe("Loans");
+    // The unpaired card OUTFLOW leg is still a payment (the negative
+    // rows fall through the family split to the sign split).
     expect(
       deriveDestination(
         { amount: "-2748.69", category: "Transfers", bucket: "payment", transfer_pair_id: null },
@@ -205,6 +219,15 @@ describe("deriveDestination", () => {
         TRANSFERS,
       ),
     ).toBe("Payments");
+    // The 4 true refunds (PURCHASE ADJUSTMENT / AMZ*Woot — the Refund
+    // category) keep their tab.
+    expect(
+      deriveDestination(
+        { amount: "588.24", category: "Refund", bucket: "deposit", transfer_pair_id: null },
+        "credit_card",
+        TRANSFERS,
+      ),
+    ).toBe("Refunds");
   });
 
   it("§12.7zxo: the Refund category files under Refunds (legacy fallback)", () => {
@@ -516,6 +539,18 @@ describe("deriveTransferTypeLabel", () => {
         "credit_card",
       ),
     ).toBe("Refund");
+  });
+
+  it("§12.7zzz: the card-payment family (transfer positives) reads Loans", () => {
+    // Row 14633's shape: CAPITAL ONE MOBILE PYMT +$2,000, Transfers
+    // category, bound to the card — debt servicing, the card's world.
+    expect(
+      deriveTransferTypeLabel(
+        { amount: "2000.00", category: "Transfers", transfer_pair_id: null },
+        TRANSFERS,
+        "credit_card",
+      ),
+    ).toBe("Loans");
   });
 
   it("§12.7zzy: a card-bound NEGATIVE row is Loans, not Payment", () => {

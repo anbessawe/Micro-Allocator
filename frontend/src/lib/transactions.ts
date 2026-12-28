@@ -83,7 +83,16 @@ export function deriveDestination(
   if (tx.bucket === "loan") return "Loans";
   if (tx.transfer_pair_id != null) return "Transfers";
   if (accountKind === "mortgage") return "Mortgages";
-  if (accountKind === "credit_card" && Number(tx.amount) > 0) return "Refunds";
+  // §12.7zzz: the card world splits by FAMILY — a card-bound positive
+  // row is a REFUND only when it is NOT the card-payment family (a
+  // non-transfer positive like a purchase adjustment); the transfer
+  // family (CAPITAL ONE MOBILE PYMT / AUTOPAY — the user servicing the
+  // card's debt) files under LOANS, the card's world. The negative card
+  // rows fall through to the pre-pairing gate / the sign split
+  // (Payments) — spending, matching the payment bucket.
+  if (accountKind === "credit_card" && Number(tx.amount) > 0) {
+    return transferNames.has(tx.category) ? "Loans" : "Refunds";
+  }
   // The pre-pairing/legacy transfer gate (§12.7zxo): a transfer-category
   // row whose money comes IN (the positive side the sign split would
   // file as Incomes) still files under Transfers when the caller passes
@@ -187,13 +196,13 @@ export function deriveBoundLabel(
  *
  * - **"Transfer"** — the row's ``transfer_pair_id`` is set (the pair
  *    link decides, whatever the category or the account says);
- * - **"Refund"** — an unpaired credit-card INFLOW (the structural
- *    refund rule: money back into the card, not a loan payment and not
- *    a transfer) or the legacy ``Refund`` category;
- * - **"Loans"** — the row is bound to a ``credit_card`` account (the
- *    card IS the loans world; §12.7zzy: the user's binding decides the
- *    type once it exists — a negative card outflow is a payment to the
- *    loans world, not an expense);
+ * - **"Refund"** — the REFUND FAMILY: the legacy ``Refund`` category or
+ *    a non-transfer POSITIVE on a credit card (a purchase adjustment /
+ *    a merchant credit — money back, not the card-payment family);
+ * - **"Loans"** — a card-bound row in every other case (§12.7zzz: the
+ *    card IS the loans world — the card-payment family's positives
+ *    (MOBILE PYMT / AUTOPAY) are debt servicing, and a negative card
+ *    outflow is a payment to the loans world, not an expense);
  * - **"Mortgages"** — bound to a ``mortgage`` account;
  * - **"Transfer"** — an unbound transfer-category row (the
  *    pre-pairing signal — the account's kind had no say);
@@ -208,9 +217,15 @@ export function deriveTransferTypeLabel(
   accountKind?: string,
 ): string {
   if (tx.transfer_pair_id != null) return "Transfer";
-  if (accountKind === "credit_card" && Number(tx.amount) > 0) return "Refund";
   if (tx.category === "Refund") return "Refund";
-  if (accountKind === "credit_card") return "Loans";
+  if (accountKind === "credit_card") {
+    // §12.7zzz: the refund family is the NON-transfer card positive;
+    // the card-payment family (transfer-category positives) and every
+    // negative row are the card's loans world.
+    return Number(tx.amount) > 0 && !transferNames.has(tx.category)
+      ? "Refund"
+      : "Loans";
+  }
   if (accountKind === "mortgage") return "Mortgages";
   if (transferNames.has(tx.category)) return "Transfer";
   return "Payment";
