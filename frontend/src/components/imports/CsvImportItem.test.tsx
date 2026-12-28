@@ -389,25 +389,47 @@ describe("CsvImportItem — preview body", () => {
   });
 
   it("commits the buildCommitRows payload through the parent", () => {
-    const handlers = renderItemWithPreview([row(), row({ line: 2, duplicate: true })]);
+    // §12.7zzz3: the Commit button renders ONLY on the processed table —
+    // the staged table's job is fixing the flags.
+    const handlers = renderItemWithPreview(
+      [row(), row({ line: 2, duplicate: true })],
+      [],
+      { processed: processedResult([{}]) },
+    );
     const commit = screen.getByRole("button", { name: /^Import 1 transaction/ });
     expect(commit).toBeEnabled();
     fireEvent.click(commit);
     expect(handlers.onCommit).toHaveBeenCalledTimes(1);
   });
 
+  it("hides the commit button on the staged table (the Commit gate, §12.7zzz3)", () => {
+    renderItemWithPreview([row(), row({ line: 2, duplicate: true })]);
+    // The staged table shows the process button + no commit — the
+    // processed table is the only surface that imports.
+    expect(
+      screen.getByRole("button", { name: "Send to Processing" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /^Import \d+ transaction/ }),
+    ).not.toBeInTheDocument();
+  });
+
   it("disables the commit when no rows are committable", () => {
-    renderItemWithPreview([
-      row({
-        category: "Merchandise",
-        category_source: "new",
-        bank_category: "Merchandise",
-    bucket: null,
-    leg: null,
-    leg_partner_line: null,
-    source_id: null,
-      }),
-    ]);
+    renderItemWithPreview(
+      [
+        row({
+          category: "Merchandise",
+          category_source: "new",
+          bank_category: "Merchandise",
+          bucket: null,
+          leg: null,
+          leg_partner_line: null,
+          source_id: null,
+        }),
+      ],
+      [],
+      { processed: processedResult() },
+    );
     expect(
       screen.getByRole("button", { name: /^Import 0 transaction/ }),
     ).toBeDisabled();
@@ -950,7 +972,8 @@ describe("CsvImportItem — processing stage (§12.7zp)", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("shows the Send to Processing button before processing and disables it after", () => {
+  it("branches the process button on the visible table (§12.7zzz3)", () => {
+    // The STAGED table: "Send to Processing" (enabled).
     renderItem(
       csvItem({ status: "review", preview: preview([row()]) }),
     );
@@ -958,8 +981,9 @@ describe("CsvImportItem — processing stage (§12.7zp)", () => {
       screen.getByRole("button", { name: "Send to Processing" }),
     ).toBeEnabled();
     cleanup();
-    // Once processed the button disables (the plan is the review
-    // surface; re-processing needs a re-preview first).
+    // The PROCESSED table: the SAME button becomes "Re-process" (enabled —
+    // the plan rebuilds from the current override state; the re-process
+    // loop the Edit-Selected flow and the suggestion accept already use).
     renderItem(
       csvItem({
         status: "review",
@@ -968,8 +992,20 @@ describe("CsvImportItem — processing stage (§12.7zp)", () => {
       }),
     );
     expect(
-      screen.getByRole("button", { name: "Send to Processing" }),
-    ).toBeDisabled();
+      screen.getByRole("button", { name: "Re-process" }),
+    ).toBeEnabled();
+  });
+
+  it("routes the re-process click through onProcess (§12.7zzz3)", () => {
+    const handlers = renderItem(
+      csvItem({
+        status: "review",
+        preview: preview([row()]),
+        processed: processedResult([{}]),
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Re-process" }));
+    expect(handlers.onProcess).toHaveBeenCalledTimes(1);
   });
 
   it("routes the process POST through onProcess", () => {

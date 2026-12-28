@@ -211,6 +211,67 @@ function csvCommitResult(): ImportCommitResult {
   };
 }
 
+/** §12.7zzz3: the default bank-statement process plan — ONE clean row at
+ *  the statement-level line 2 (the bank pipeline's re-stamp contract) so
+ *  the processed table renders and the commit button shows; the per-test
+ *  overrides replace it when the plan's rows matter. */
+function defaultBankProcessed(): ImportProcessResult {
+  return {
+    rows: [
+      {
+        line: 2,
+        date: "2026-01-15",
+        description: "PUBLIX 1234",
+        amount: "-42.10",
+        category: "Food & Dining",
+        category_source: "fallback",
+        bucket: "payment",
+        account_id: null,
+        account: null,
+        source_id: null,
+        leg: null,
+        leg_partner_line: null,
+        duplicate: false,
+        errors: [],
+      },
+    ],
+    importable: 1,
+    duplicates: 0,
+    transfers_created: 0,
+    warnings: [],
+  };
+}
+
+/** §12.7zzz3: the default CSV process plan — one clean row so the Import
+ *  button renders enabled (the commit-gate flows process before
+ *  committing). */
+function defaultCsvProcessed(): ImportProcessResult {
+  return {
+    rows: [
+      {
+        line: 1,
+        date: "2026-01-15",
+        description: "Coffee shop",
+        amount: "-4.50",
+        category: "Food & Dining",
+        category_source: "bank",
+        bucket: "payment",
+        account_id: null,
+        account: null,
+        source_id: null,
+        leg: null,
+        leg_partner_line: null,
+        duplicate: false,
+        errors: [],
+      },
+    ],
+    importable: 1,
+    duplicates: 0,
+    transfers_created: 0,
+    warnings: [],
+  };
+}
+
 /** Route the mocked api.get (categories + accounts + sources) + api.post
  *  responses. */
 function stubApi(options: {
@@ -267,6 +328,16 @@ function stubApi(options: {
         return Promise.resolve(
           options.csvPreview ?? csvPreview([previewRow()]),
         );
+      }
+      // §12.7zzz3: the process-POST default — the commit-gate flows
+      // (bank + CSV) send the rows to processing before committing, so
+      // every stub needs a plan response (the per-test overrides replace
+      // it when the plan's rows matter).
+      if (path === "/api/documents/process") {
+        return Promise.resolve(defaultBankProcessed());
+      }
+      if (path === "/api/imports/process") {
+        return Promise.resolve(defaultCsvProcessed());
       }
       if (path === "/api/documents/commit") {
         return Promise.resolve({
@@ -633,6 +704,12 @@ describe("ImportsInbox — bank statement commit payload", () => {
     stubApi({ defaultPreview: bankPreview });
     render(<ImportsInbox />);
     selectFiles([fakeFile("2026-01-11_STMSSCM.txt", "statement text")]);
+    // §12.7zzz3: the Commit gate — a bank statement commits ONLY from the
+    // processed table, so the flow sends the rows to processing first.
+    const process = await screen.findByRole("button", {
+      name: "Send to Processing",
+    });
+    fireEvent.click(process);
     const commit = await screen.findByRole("button", { name: /^Commit$/i });
     fireEvent.click(commit);
     await waitFor(() => {
@@ -692,7 +769,6 @@ describe("ImportsInbox — bank statement commit payload", () => {
     stubApi({ defaultPreview: bankPreview });
     render(<ImportsInbox />);
     selectFiles([fakeFile("boa.txt", "statement text")]);
-    const commit = await screen.findByRole("button", { name: /^Commit$/i });
     // §12.7zn: the rows grid's Category column is an in-cell dropdown —
     // click the PUBLIX row's Category cell to open its editor.
     await waitFor(
@@ -710,7 +786,15 @@ describe("ImportsInbox — bank statement commit payload", () => {
     fireEvent.doubleClick(categoryCell);
     fireEvent.click(screen.getByLabelText("Edit Category"));
     fireEvent.click(screen.getAllByText("Food & Dining").at(-1) as HTMLElement);
-    fireEvent.click(commit);
+    // §12.7zzz3: the Commit gate — the staged table's edits land first,
+    // then the rows go to processing and the commit renders.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Send to Processing" }),
+    );
+    const processedCommit = await screen.findByRole("button", {
+      name: /^Commit$/i,
+    });
+    fireEvent.click(processedCommit);
     await waitFor(() => {
       const commits = vi
         .mocked(api.post)
@@ -761,7 +845,6 @@ describe("ImportsInbox — bank statement commit payload", () => {
     stubApi({ defaultPreview: bankPreview, sources: SOURCES });
     render(<ImportsInbox />);
     selectFiles([fakeFile("boa-source.txt", "statement text")]);
-    const commit = await screen.findByRole("button", { name: /^Commit$/i });
     await waitFor(
       () => {
         expect(screen.getByText("ACME PAYROLL")).toBeInTheDocument();
@@ -777,7 +860,15 @@ describe("ImportsInbox — bank statement commit payload", () => {
     fireEvent.doubleClick(sourceCell);
     fireEvent.click(screen.getByLabelText("Edit Source"));
     fireEvent.click(screen.getByText("ACME ROBOTICS"));
-    fireEvent.click(commit);
+    // §12.7zzz3: the Commit gate — the staged table's edits land first,
+    // then the rows go to processing and the commit renders.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Send to Processing" }),
+    );
+    const processedCommit = await screen.findByRole("button", {
+      name: /^Commit$/i,
+    });
+    fireEvent.click(processedCommit);
     await waitFor(() => {
       const commits = vi
         .mocked(api.post)
@@ -835,11 +926,18 @@ describe("ImportsInbox — CSV source selection carries into the commit (§12.7z
     fireEvent.doubleClick(sourceCell);
     fireEvent.click(screen.getByLabelText("Edit Source"));
     fireEvent.click(screen.getByText("ACME ROBOTICS"));
+    // §12.7zzz3: the Commit gate — the CSV commits ONLY from the processed
+    // table, so the flow sends the rows to processing first.
     fireEvent.click(
       within(itemCard("exports/capital-one-2026.csv")).getByRole("button", {
-        name: /^Import \d+ transaction/i,
+        name: "Send to Processing",
       }),
     );
+    const commit = await within(itemCard("exports/capital-one-2026.csv")).findByRole(
+      "button",
+      { name: /^Import \d+ transaction/i },
+    );
+    fireEvent.click(commit);
     await waitFor(() => {
       const commits = vi
         .mocked(api.post)
@@ -1019,6 +1117,12 @@ describe("ImportsInbox — remove + clear", () => {
     });
     // The CSV item waits for the explicit Preview button.
     fireEvent.click(screen.getByRole("button", { name: /Preview/i }));
+    // §12.7zzz3: the Commit gate — the CSV commits ONLY from the processed
+    // table, so the flow sends the rows to processing first.
+    const processButton = await screen.findByRole("button", {
+      name: "Send to Processing",
+    });
+    fireEvent.click(processButton);
     const importButton = await screen.findByRole("button", { name: /Import/i });
     fireEvent.click(importButton);
     await waitFor(() => {

@@ -834,11 +834,16 @@ export function CsvImportItem({
 
         <div className="flex flex-wrap items-center gap-2">
           {preview !== null && onProcess !== undefined && (
+            // §12.7zzz3: the Process button BRANCHES on the visible table —
+            // on the STAGED table it sends the rows to processing; once the
+            // PROCESSED table shows it re-processes (the plan rebuilds from
+            // the current override state — the re-process loop the
+            // Edit-Selected flow and the suggestion accept already use).
             <Button
               type="button"
               variant="outline"
               onClick={onProcess}
-              disabled={busy || item.processed !== null}
+              disabled={busy}
             >
               {item.status === "processing" ? (
                 <RefreshCw className="size-3.5 animate-spin" />
@@ -847,23 +852,30 @@ export function CsvImportItem({
               )}
               {item.status === "processing"
                 ? "Processing…"
-                : "Send to Processing"}
+                : item.processed !== null
+                  ? "Re-process"
+                  : "Send to Processing"}
             </Button>
           )}
-          <Button
-            type="button"
-            onClick={attemptCommit}
-            disabled={busy || commitRows.length === 0 || item.status === "committed"}
-          >
-            {item.status === "committing" ? (
-              <RefreshCw className="size-3.5 animate-spin" />
-            ) : (
-              <Upload className="size-3.5" />
-            )}
-            {item.status === "committing"
-              ? "Saving…"
-              : `Import ${commitRows.length} transaction(s)`}
-          </Button>
+          {/* §12.7zzz3: the Commit button renders ONLY on the processed
+              table — the staged table's job is fixing the flags, the
+              processed table's job is importing the plan. */}
+          {item.processed !== null && (
+            <Button
+              type="button"
+              onClick={attemptCommit}
+              disabled={busy || commitRows.length === 0 || item.status === "committed"}
+            >
+              {item.status === "committing" ? (
+                <RefreshCw className="size-3.5 animate-spin" />
+              ) : (
+                <Upload className="size-3.5" />
+              )}
+              {item.status === "committing"
+                ? "Saving…"
+                : `Import ${commitRows.length} transaction(s)`}
+            </Button>
+          )}
           {previewAgain && (
             <Button
               type="button"

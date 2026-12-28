@@ -85,6 +85,37 @@ function documentItem(
   };
 }
 
+/** §12.7zzz3: a bank statement's processed plan fixture — the Commit gate
+ *  renders the commit button ONLY on the processed table, so the S1
+ *  commit-label tests carry it. */
+function bankProcessedFixture(
+  rows: Partial<ProcessedRow>[] = [{}],
+): ImportProcessResult {
+  return {
+    rows: rows.map((row, index) => ({
+      line: index + 2,
+      date: "2026-01-05",
+      description: "COFFEE SHOP",
+      amount: "-4.50",
+      category: "Food & Dining",
+      category_source: "bank",
+      bucket: "payment",
+      account_id: null,
+      account: null,
+      source_id: null,
+      leg: null,
+      leg_partner_line: null,
+      duplicate: false,
+      errors: [],
+      ...row,
+    })),
+    importable: rows.length,
+    duplicates: 0,
+    transfers_created: 0,
+    warnings: [],
+  };
+}
+
 /** A full Account fixture with per-test overrides (S1 binding tests). */
 function accountFixture(overrides: Partial<Account> = {}): Account {
   return {
@@ -1227,6 +1258,9 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     };
     renderBankItem(
       {
+        // §12.7zzz3: the Commit gate — the bank card's commit button
+        // renders ONLY on the processed table.
+        processed: bankProcessedFixture(),
         accountDrafts: {
           "EveryDay Checking - 7077096985": { open: false, draft: saved },
         },
@@ -1310,16 +1344,29 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
 
   it("the card's button stays plain Commit without a saved draft", () => {
     const onCommit = vi.fn();
-    renderBankItem({}, { onCommit });
+    renderBankItem({ processed: bankProcessedFixture() }, { onCommit });
     expect(screen.getByRole("button", { name: "Commit" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Commit" }));
     expect(onCommit).toHaveBeenCalledTimes(1);
+  });
+
+  it("the staged bank table hides the commit button (§12.7zzz3)", () => {
+    // The Commit gate: a bank statement's commit renders ONLY on the
+    // processed table — the staged table shows the process button alone
+    // (the handler-less render hides it; with onProcess wired the staged
+    // table still shows no commit).
+    renderBankItem({}, { onProcess: vi.fn() });
+    expect(
+      screen.getByRole("button", { name: "Send to Processing" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Commit" })).toBeNull();
   });
 
   it("an open (unsaved) form does not change the Commit label", () => {
     const onCommit = vi.fn();
     renderBankItem(
       {
+        processed: bankProcessedFixture(),
         accountDrafts: {
           "EveryDay Checking - 7077096985": {
             open: true,
@@ -1776,21 +1823,25 @@ describe("DocumentImportItem — bank processing stage (§12.7zp)", () => {
     expect(screen.getByText("COFFEE SHOP")).toBeInTheDocument();
     expect(screen.getByText("1 importable")).toBeInTheDocument();
     expect(screen.getByText("payment")).toBeInTheDocument();
+    // §12.7zzz3: on the processed table the button re-processes.
     expect(
-      screen.getByRole("button", { name: "Send to Processing" }),
+      screen.getByRole("button", { name: "Re-process" }),
     ).toBeInTheDocument();
   });
 
-  it("shows the Send to Processing button enabled before processing and disabled after", () => {
+  it("branches the process button on the visible table (§12.7zzz3)", () => {
+    // The STAGED table: "Send to Processing" (enabled).
     renderBankProcessed();
     expect(
       screen.getByRole("button", { name: "Send to Processing" }),
     ).toBeEnabled();
     cleanup();
+    // The PROCESSED table: the SAME button becomes "Re-process" (enabled —
+    // the plan rebuilds from the current override state).
     renderBankProcessed({ processed: processedResult([{}]) });
     expect(
-      screen.getByRole("button", { name: "Send to Processing" }),
-    ).toBeDisabled();
+      screen.getByRole("button", { name: "Re-process" }),
+    ).toBeEnabled();
   });
 
   it("routes the process POST through onProcess", () => {

@@ -1306,11 +1306,16 @@ export function DocumentImportItem({
           {kind === "bank_statement" &&
             preview !== null &&
             onProcess !== undefined && (
+              // §12.7zzz3: the Process button BRANCHES on the visible table —
+              // on the STAGED table it sends the rows to processing; once the
+              // PROCESSED table shows it re-processes (the plan rebuilds from
+              // the current override state — the re-process loop the
+              // Edit-Selected flow and the suggestion accept already use).
               <Button
                 type="button"
                 variant="outline"
                 onClick={onProcess}
-                disabled={busy || item.processed !== null}
+                disabled={busy}
               >
                 {item.status === "processing" ? (
                   <RefreshCw className="size-3.5 animate-spin" />
@@ -1319,23 +1324,31 @@ export function DocumentImportItem({
                 )}
                 {item.status === "processing"
                   ? "Processing…"
-                  : "Send to Processing"}
+                  : item.processed !== null
+                    ? "Re-process"
+                    : "Send to Processing"}
               </Button>
             )}
-          {item.status !== "committed" && (
-            <Button
-              type="button"
-              onClick={attemptCommit}
-              disabled={busy || commitBlocked}
-            >
-              {item.status === "committing" ? (
-                <RefreshCw className="size-3.5 animate-spin" />
-              ) : (
-                <Upload className="size-3.5" />
-              )}
-              {commitLabel}
-            </Button>
-          )}
+          {/* §12.7zzz3: the Commit button renders ONLY on the processed
+              table for bank statements (the staged table's job is fixing
+              the flags, the processed table's job is importing the plan).
+              The non-bank kinds (W-2 / 1099 / mortgage) have no staged→
+              processed split — their commit stays on the review stage. */}
+          {(kind !== "bank_statement" || item.processed !== null) &&
+            item.status !== "committed" && (
+              <Button
+                type="button"
+                onClick={attemptCommit}
+                disabled={busy || commitBlocked}
+              >
+                {item.status === "committing" ? (
+                  <RefreshCw className="size-3.5 animate-spin" />
+                ) : (
+                  <Upload className="size-3.5" />
+                )}
+                {commitLabel}
+              </Button>
+            )}
           {item.status === "error" && (
             <Button type="button" onClick={onRetry} disabled={busy}>
               <RefreshCw className="size-3.5" />
