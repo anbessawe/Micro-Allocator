@@ -71,7 +71,11 @@ def _rebuild_income_allocations(cascade: bool) -> None:
     if conn.execute(sa.text(probe)).fetchone() is None:
         return
     on_delete = "ON DELETE CASCADE" if cascade else ""
-    conn.execute(sa.text("PRAGMA foreign_keys=OFF"))
+    # The PRAGMA toggles are SQLite-only (they relax FK checking across
+    # the drop/recreate); Postgres has no such toggle — its DROP TABLE
+    # doesn't need one.
+    if dialect == "sqlite":
+        conn.execute(sa.text("PRAGMA foreign_keys=OFF"))
     conn.execute(
         sa.text(
             f"""
@@ -113,7 +117,8 @@ def _rebuild_income_allocations(cascade: bool) -> None:
             "ON income_allocations (allocation)"
         )
     )
-    conn.execute(sa.text("PRAGMA foreign_keys=ON"))
+    if dialect == "sqlite":
+        conn.execute(sa.text("PRAGMA foreign_keys=ON"))
 
 
 def upgrade() -> None:
