@@ -88,7 +88,10 @@ ignore = [
 # (a name-match gate, THEN a pattern gate); collapsing them would hide the
 # two-step decision the comments document. The same reasoning covers the
 # three remaining SIM102 sites (the 1099-DIV comparison, the balance-age
-# guard) and the brace scanner's depth check.
+# guard) and the brace scanner's depth check. §12.7zzz12: the process_doc
+# split moved those sites into the documents/ family modules — the ignore
+# follows them there.
 "api/services/process_csv.py" = ["SIM102"]
 "api/services/process_doc.py" = ["SIM102"]
+"api/services/documents/*.py" = ["SIM102"]
 "ai/extract.py" = ["SIM102"]

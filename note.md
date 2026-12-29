@@ -867,6 +867,24 @@ cd frontend && npx tsc --noEmit && npx vitest run && npm run build
 
 ---
 
+### 12.7zzz12 — the process_doc split into `documents/` (slice 12) (2026-12-29)
+
+- **Motivation:** the last backlog item — the ~3,939-line `api/services/process_doc.py` becomes seven focused modules behind a facade. The OLD import surface stays intact: every router, pipeline stage and test keeps `from api.services import process_doc` / `from api.services.process_doc import …` working unchanged (the tests monkeypatch `process_doc_service.subprocess` / `.ocr_pdf_pages` / read `.DocumentImport` / `.W2Fields` — all still resolve through the facade).
+- **`api/services/documents/`** (seven submodules, ~3,600 lines total):
+  - `schemas.py` (624) — the seven extraction Pydantic models (`W2Fields` … `BankStatementFields`) + `DocumentPreviewError`/`EditedFieldsError` + the four money-field tuples (the shared coercion vocab — every family's coerce loop reads them; schemas is the no-cycle home).
+  - `parsing.py` (512) — the PDF/text triage chain (`sniff_pdf`, `extract_pdf_text`, `ocr_pdf_pages`, `prepare_document_text`), the account-label suggestion, the boilerplate stripper, the local-LLM-host probe. **The facade-seam patch:** `prepare_document_text` resolves `extract_pdf_text`/`ocr_pdf_pages` through `sys.modules["api.services.process_doc"]` (falling back to its own globals) — the tests monkeypatch the FACADE's attrs, and pre-split the service WAS the module the names resolved from; without this seam the four OCR preview pins break.
+  - `reconcile.py` (406) — the shape-repair chain + the W-2/1099 prompts/warnings + `_money_text`/`_coerce_w2`/`_coerce_tax1099`.
+  - `mortgage.py` (587) — the whole mortgage family (prompt, warnings, coerce, the fingerprint-upsert commit, the schedule planner, the payoff plan, the statement delete) + its own `_RATE_SCALE` copy.
+  - `bank.py` (920) — the whole bank family (prompt, warnings, coerce, the CSV bridge, the account-group resolution/creation chain, the commit accumulator, `process_bank`). `_parse_date` lives here; mortgage imports it.
+  - `tax.py` (231) — the tax family (the `_TAX1099_BOX_MAP`, the ledger DIV cross-check, the W-2/1099 upserts).
+  - `core.py` (909) — the main pipeline (`_extract_fields`, the preview, `commit_document`'s dispatch, the lists, the deletes, the account-identity matching). `_validate_edited_fields` is a LAZY import inside `process_bank` (bank → core would cycle since core imports bank).
+- **`api/services/process_doc.py`** becomes the ~250-line FACADE — pure re-exports (88 names in `__all__`, sorted; the constants the tests pin ride it). No logic; the router imports are untouched.
+- **Cycle rules:** reconcile → tax → reconcile died by moving the four money tuples into `schemas` (both consumers import it from there); the bank → core cycle died by the lazy `_validate_edited_fields` import; `_TAX1099_BOX_MAP` stays tax-only (reconcile never read the tuples' box map).
+- **Generator:** `_split_documents.py` (repo root) is the source of truth for the seven files — verbatim line-range cuts from `/tmp/pd_orig.py` (regenerate with `git show HEAD:api/services/process_doc.py > /tmp/pd_orig.py` after a merge) + the `PATCHES` dict (the manual touches: the parsing facade seam, the bank lazy import). Hand-edits to a generated file are LOST on re-run — fixes go into the script. `pyproject.toml`'s SIM102 per-file-ignore moved to `api/services/documents/*.py` (the nested-guard sites moved with the split).
+- **Tests:** none added — the split is behavior-preserving and the existing 696 pins ARE the contract (they exercise the facade surface: `subprocess.run` monkeypatches, the `DocumentImport.__init__` patch, the schema identity asserts, the OCR-hook monkeypatches). → **696 backend / 784 frontend**; ruff + tsc + build clean.
+
+---
+
 ## 12.x — where the rest lives
 
 - **Rehaul records (S1–S5 + the pair_legs/mortgage-sniff/CI fixes + the auto-create slice + the password/runner/bind-batch/PeriodPicker slices):** `architecturalnotes.md` §12 (the single source of truth for the rehaul narrative).
