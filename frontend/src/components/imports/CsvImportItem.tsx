@@ -31,8 +31,6 @@ import { api } from "@/lib/api";
 import { accountDisplayName, parseAccountLabel } from "@/lib/accounts";
 import {
   buildCommitRows,
-  categorySourceBadgeVariant,
-  categorySourceLabel,
   importSummary,
   invalidRows,
   isPairedLeg,
@@ -59,29 +57,28 @@ import type {
 
 /**
  * §12.7zn: the preview grid's columns — Line/Date/Description/Amount read
- * only; Category is an in-cell dropdown AND a bulk-apply target (the
- * action bar writes the choice straight into the queue's per-line
- * overrides, so multiple rows get their categories DURING the import
- * review — the user's 2026-12-24 ask). Source/Status are badge cells.
+ * only. Source/Status are badge cells.
  *
  * §12.7zo: the Income source column — the user picks the deposit's source
  * (employer, client, person) from the transactions that have deposits;
  * the choice bulk-applies to the selected rows and rides the commit's
  * ``source_id`` (``/api/incomes/sources`` validates the id).
+ *
+ * §12.7zzz15: the Category column + its in-cell dropdown LEFT the staged
+ * grid — the staged stage is RAW + PURE derivations (the sign-driven
+ * bucket/leg/source stay); the category is the mapping enrichment, so its
+ * fix paths (CategoryMappingPanel, the row-end Edit dialog) keep it and
+ * the processed grid shows it.
  */
 function makePreviewColumns(
-  overrides: Record<number, string>,
-  categories: Category[],
-  onOverride: (line: number, category: string) => void,
   sourceOverrides: Record<number, number | null>,
   sources: IncomeSource[],
   onSourceOverride: (line: number, sourceId: number | null) => void,
   /** §12.7zxh: the row-end Edit dialog's per-line leg overrides — the
    *  user's choice renders in the Leg column (override wins over the
-   *  derived stamp), the same contract the Category column uses. */
+   *  derived stamp), the same contract the Source column uses. */
   legOverrides: Record<number, "outflow" | "inflow" | "transfer" | null>,
 ): DataTableColumn<ImportPreviewRow>[] {
-  const categoryNames = [...new Set(categories.map((c) => c.name))].sort();
   const sourceNames = [...sources].sort((left, right) =>
     left.name.localeCompare(right.name),
   ).map((source) => ({
@@ -115,43 +112,6 @@ function makePreviewColumns(
       width: "sm",
     },
     {
-      // §12.7zw-next: the Category cell shows the derived category with the
-      // override winning; a ``new``/``fallback`` source is a SUGGESTION and
-      // carries the amber "Suggested" marker (the same vocabulary the
-      // processed grid uses).
-      id: "category",
-      header: "Category",
-      accessor: (row) => overrides[row.line] ?? row.category ?? "",
-      cell: (row) => {
-        const overridden = overrides[row.line] !== undefined;
-        const value = overridden ? overrides[row.line] : row.category;
-        if (value === null || value === undefined || value === "") return "—";
-        const suggested = !overridden &&
-          (row.category_source === "new" || row.category_source === "fallback");
-        return (
-          <span className="inline-flex items-center gap-1">
-            <span>{value}</span>
-            {suggested && (
-              <Badge variant={categorySourceBadgeVariant(row.category_source)}>
-                Suggested
-              </Badge>
-            )}
-          </span>
-        );
-      },
-      edit: {
-        kind: "select",
-        options: [
-          { value: "", label: "— suggested —" },
-          ...categoryNames.map((name) => ({ value: name, label: name })),
-        ],
-        onCommit: (row, value) => {
-          // "" clears the override back to the suggested category.
-          onOverride(row.line, value);
-        },
-      },
-    },
-    {
       id: "source",
       header: "Source",
       accessor: (row) => {
@@ -181,18 +141,11 @@ function makePreviewColumns(
       },
     },
     {
-      id: "category_source",
-      header: "Category source",
-      width: "sm",
-      cell: (row) => (
-        <Badge variant={categorySourceBadgeVariant(row.category_source)}>
-          {categorySourceLabel(row.category_source)}
-        </Badge>
-      ),
-    },
-    {
       // §12.7zs: the derive stage's tags — the preview shows the bucket +
       // transfer leg the commit will apply, before the user processes.
+      // §12.7zzz15: the category_source badge LEFT this grid (the
+      // category is the mapping enrichment; it rides the processed grid
+      // now) — the raw + pure stage keeps the sign-driven tags only.
       id: "bucket",
       header: "Bucket",
       accessor: (row) => row.bucket ?? "",
@@ -230,8 +183,7 @@ function makePreviewColumns(
       header: "Status",
       width: "sm",
       cell: (row) => {
-        const overridden = overrides[row.line] !== undefined;
-        const status = rowStatus(row, overridden);
+        const status = rowStatus(row);
         // §12.7zzz: a READY row's staged-table fix prompts ride alongside
         // the Ready badge — the pipeline's flag map (each value IS the
         // human wording: "Unbound — pick or create an account", …).
@@ -470,7 +422,9 @@ export function CsvImportItem({
   const [editingRow, setEditingRow] = useState<ImportPreviewRow | null>(null);
 
   /** §12.7zw-next: the row-end Edit dialog's Apply — routes the non-null
-   *  choices through the parent's per-line override handlers. */
+   *  choices through the parent's per-line override handlers (§12.7zzz15:
+   *  the Category choice routes here too — the dialog is the staged stage's
+   *  category fix path; the in-cell dropdown left the grid). */
   function applyRowEdit(row: ImportPreviewRow, choice: PreviewRowEditChoice): void {
     if (choice.category !== null) onOverride(row.line, choice.category);
     if (choice.sourceId !== null) onSourceOverride?.(row.line, choice.sourceId);
@@ -750,9 +704,6 @@ export function CsvImportItem({
             <DataTable<ImportPreviewRow>
               data={preview.rows}
               columns={makePreviewColumns(
-                item.overrides,
-                categories,
-                onOverride,
                 item.sourceOverrides ?? {},
                 sources,
                 (line, sourceId) => onSourceOverride?.(line, sourceId),
@@ -762,10 +713,6 @@ export function CsvImportItem({
               emptyMessage="No rows parsed from this file."
               editable
               onBulkApply={(rows, columnId, value) => {
-                if (columnId === "category") {
-                  for (const row of rows) onOverride(row.line, value);
-                  return Promise.resolve();
-                }
                 if (columnId === "source") {
                   for (const row of rows)
                     onSourceOverride?.(row.line, value === "" ? null : Number(value));

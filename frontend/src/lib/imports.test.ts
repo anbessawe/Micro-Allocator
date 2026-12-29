@@ -547,23 +547,12 @@ describe("newCategoryRows / newCategoryGroups", () => {
 
 describe("rowStatus matrix", () => {
   it("classifies invalid, duplicate, needs-category and ready rows", () => {
+    expect(rowStatus(previewRow({ errors: ["Bad amount"] }))).toBe("invalid");
+    expect(rowStatus(previewRow({ duplicate: true }))).toBe("duplicate");
     expect(
-      rowStatus(previewRow({ errors: ["Bad amount"] }), false),
-    ).toBe("invalid");
-    expect(rowStatus(previewRow({ duplicate: true }), false)).toBe("duplicate");
-    expect(
-      rowStatus(
-        previewRow({ category: "Merchandise", category_source: "new" }),
-        false,
-      ),
+      rowStatus(previewRow({ category: "Merchandise", category_source: "new" })),
     ).toBe("needs_category");
-    expect(
-      rowStatus(
-        previewRow({ category: "Merchandise", category_source: "new" }),
-        true,
-      ),
-    ).toBe("ready");
-    expect(rowStatus(previewRow(), false)).toBe("ready");
+    expect(rowStatus(previewRow())).toBe("ready");
   });
 
   it("maps each status to its badge variant and label", () => {

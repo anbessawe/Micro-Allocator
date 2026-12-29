@@ -304,15 +304,23 @@ describe("CsvImportItem — preview body", () => {
   it("renders the rows grid (async AG Grid)", async () => {
     renderItemWithPreview([row()]);
     expect(await screen.findByText("COFFEE SHOP")).toBeInTheDocument();
-    expect(await screen.findByText("Bank")).toBeInTheDocument();
+    // §12.7zzz15: the staged grid is raw + pure — neither the Category
+    // value nor its provenance badge renders; the row's identity (its
+    // description) is what shows.
+    expect(screen.queryByText("Food & Dining")).not.toBeInTheDocument();
+    expect(screen.queryByText("Bank")).not.toBeInTheDocument();
   });
 
-  it("marks a suggested category cell in the preview grid (§12.7zw-next)", () => {
+  it("shows the needs-category row's flags on the staged Status cell (§12.7zzz15)", () => {
     renderItemWithPreview([
       row({ category: "Other Expenses", category_source: "fallback" }),
+      row({ line: 2, description: "MERCHANDISE", amount: "-10.00", category_source: "new" }),
     ]);
-    // The amber "Suggested" marker rides the derived category cell.
-    expect(screen.getAllByText("Suggested").length).toBeGreaterThan(0);
+    // The staged grid is raw + pure: the Category column is gone, so the
+    // "new" category surfaces as the row's needs-category STATUS (the
+    // mapping panel + the row-end Edit dialog carry the fix path).
+    expect(screen.getAllByText("Needs category").length).toBe(1);
+    expect(screen.queryByText("Other Expenses")).not.toBeInTheDocument();
   });
 
   it("opens the row-end Edit dialog and routes its Apply (§12.7zw-next)", () => {
@@ -438,7 +446,12 @@ describe("CsvImportItem — preview body", () => {
     ).toBeInTheDocument();
   });
 
-  it("routes per-line overrides through onOverride", () => {
+  // §12.7zzz15: the staged grid's Category column + its in-cell dropdown
+  // and bulk-apply test retired with the column — the category fix paths
+  // are the mapping panel (the "Category for line N" comboboxes below) and
+  // the row-end Edit dialog (the two dialog tests above).
+
+  it("routes per-line overrides through the mapping panel's select", () => {
     const handlers = renderItemWithPreview([
       row({
         category: "Other Expenses",
@@ -454,38 +467,6 @@ describe("CsvImportItem — preview body", () => {
       screen.getByRole("combobox", { name: "Category for line 1" }),
     );
     fireEvent.click(screen.getByText("Debt Payments"));
-    expect(handlers.onOverride).toHaveBeenCalledWith(1, "Debt Payments");
-  });
-
-  it("selects rows and bulk-applies a category during the import review (§12.7zn)", () => {
-    const handlers = renderItemWithPreview([
-      row(),
-      row({ line: 2, description: "PAYROLL", amount: "3200.00", category_source: "rule" }),
-      row({ line: 3, description: "GAS", amount: "-40.00" }),
-    ]);
-    // Select the first two rows via the grid's checkbox column.
-    const checkboxes = screen.getAllByLabelText(/Select row/);
-    fireEvent.click(checkboxes[0] as HTMLElement);
-    fireEvent.click(checkboxes[1] as HTMLElement);
-    expect(screen.getByText("2 of 3 selected")).toBeInTheDocument();
-    // The bulk Apply dropdown writes each selected row's override.
-    fireEvent.click(screen.getByLabelText("Apply Category to selected"));
-    fireEvent.click(screen.getAllByText("Debt Payments").at(-1) as HTMLElement);
-    expect(handlers.onOverride).toHaveBeenCalledWith(1, "Debt Payments");
-    expect(handlers.onOverride).toHaveBeenCalledWith(2, "Debt Payments");
-  });
-
-  it("the in-cell Category dropdown commits one onOverride (§12.7zn)", () => {
-    const handlers = renderItemWithPreview([row()]);
-    // Cell index 5 = Category: 0 = the selection checkbox, 1 = Line,
-    // 2 = Date, 3 = Description, 4 = Amount.
-    const dataRow = firstDataRow();
-    const categoryCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
-    // §12.7zw-next: the double-click opens the in-place editor (the pencil
-    // retired).
-    fireEvent.doubleClick(categoryCell);
-    fireEvent.click(screen.getByLabelText("Edit Category"));
-    fireEvent.click(screen.getAllByText("Debt Payments").at(-1) as HTMLElement);
     expect(handlers.onOverride).toHaveBeenCalledWith(1, "Debt Payments");
   });
 
@@ -507,10 +488,11 @@ describe("CsvImportItem — preview body", () => {
 
   it("the in-cell Source dropdown commits one onSourceOverride (§12.7zo)", () => {
     const handlers = renderItemWithPreview([row()]);
-    // Cell index 6 = Source (0 = checkbox, 1 = Line, 2 = Date,
-    // 3 = Description, 4 = Amount, 5 = Category).
+    // Cell index 5 = Source (§12.7zzz15: the Category column left the
+    // staged grid — 0 = checkbox, 1 = Line, 2 = Date, 3 = Description,
+    // 4 = Amount, 5 = Source).
     const dataRow = firstDataRow();
-    const sourceCell = within(dataRow).getAllByRole("cell")[6] as HTMLElement;
+    const sourceCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
     // §12.7zw-next: the double-click opens the in-place editor (the pencil
     // retired).
     fireEvent.doubleClick(sourceCell);

@@ -169,10 +169,13 @@ export type RowStatus = "ready" | "duplicate" | "invalid" | "needs_category";
  * Review status of a preview row: parse failure first, then duplicate, then
  * a proposed-new category without an override ("needs category"), else ready.
  */
-export function rowStatus(row: ImportPreviewRow, overridden: boolean): RowStatus {
+export function rowStatus(row: ImportPreviewRow): RowStatus {
   if (row.errors.length > 0) return "invalid";
   if (row.duplicate) return "duplicate";
-  if (row.category_source === "new" && !overridden) return "needs_category";
+  // §12.7zzz15: the ``overridden`` branch LEFT with the staged grid's
+  // Category column — a ``new`` category source is always a needs-category
+  // row now (the category fix lives in the mapping panel / the dialog).
+  if (row.category_source === "new") return "needs_category";
   return "ready";
 }
 

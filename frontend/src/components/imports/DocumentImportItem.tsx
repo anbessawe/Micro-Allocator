@@ -302,27 +302,27 @@ function bankRowStatus(row: BankRow): "ready" | "duplicate" | "error" {
 
 /**
  * §12.7zn: the statement rows grid's columns — Date/Description/Account
- * read only; Category is an in-cell dropdown AND a bulk-apply target (the
- * action bar writes the choice straight into the queue's per-row overrides
- * keyed ``date|description``, so multiple rows get their categories DURING
- * the import review — the user's 2026-12-24 ask). The row-key contract is
- * the same one ``commitFieldsFor`` reads at commit.
+ * read only. The row-key contract is the same one ``commitFieldsFor``
+ * reads at commit.
  *
  * §12.7zo: the Income source column — the user picks the deposit's source
  * (employer, client, person) while reviewing; the choice bulk-applies to
  * the selected rows and rides the commit's fields.rows through the imports
  * bridge (``source_id`` validated against the sources table).
+ *
+ * §12.7zzz15: the Category column + its in-cell dropdown LEFT the staged
+ * grid — the staged stage is RAW + PURE derivations (the sign-driven
+ * bucket/leg/source stay); the category is the mapping enrichment, so its
+ * fix paths (the row-end Edit dialog) keep it and the processed grid
+ * shows it.
  */
 function makeBankPreviewColumns(options: {
-  overrides: Record<string, string>;
   sourceOverrides: Record<string, number | null>;
   /** §12.7zxh: the row-end Edit dialog's per-row leg overrides — the
    *  user's choice renders in the Leg column (override wins over the
-   *  derived stamp), the same contract the Category column uses. */
+   *  derived stamp), the same contract the Source column uses. */
   legOverrides: Record<string, "outflow" | "inflow" | "transfer" | null>;
-  categories: string[];
   sources: { id: number; name: string }[];
-  onOverride: (rowKey: string, category: string) => void;
   onSourceOverride: (rowKey: string, sourceId: number | null) => void;
 }): DataTableColumn<BankRow>[] {
   const sourceNames = [...options.sources]
@@ -353,42 +353,6 @@ function makeBankPreviewColumns(options: {
       accessor: (row) => row.amount,
       cell: (row) => formatSignedMoney(row.amount),
       width: "sm",
-    },
-    {
-      // §12.7zw-next: the Category cell shows the DERIVED category (e.g.
-      // "Rent") with the user's override winning when set; a ``new``/
-      // ``fallback`` source is a SUGGESTION and carries the amber
-      // "Suggested" marker (the user's 2026-12-25 report: "instead of
-      // '— suggested —' it should be 'Rent'!"). The empty-string option in
-      // the editor clears the override back to the suggestion.
-      id: "category",
-      header: "Category",
-      accessor: (row) => options.overrides[bankRowKey(row)] ?? row.category ?? "",
-      cell: (row) => {
-        const overridden = options.overrides[bankRowKey(row)] !== undefined;
-        const value = overridden
-          ? options.overrides[bankRowKey(row)]
-          : row.category;
-        if (value === null || value === undefined || value === "") return "—";
-        const suggested = !overridden &&
-          (row.categorySource === "new" || row.categorySource === "fallback");
-        return (
-          <span className="inline-flex items-center gap-1">
-            <span>{value}</span>
-            {suggested && <Badge variant="warning">Suggested</Badge>}
-          </span>
-        );
-      },
-      edit: {
-        kind: "select",
-        options: [
-          { value: "", label: "— suggested —" },
-          ...options.categories.map((name) => ({ value: name, label: name })),
-        ],
-        onCommit: (row, value) => {
-          options.onOverride(bankRowKey(row), value);
-        },
-      },
     },
     {
       id: "source",
@@ -426,6 +390,9 @@ function makeBankPreviewColumns(options: {
     {
       // §12.7zs: the derive stage's tags — the preview shows the bucket +
       // transfer leg the commit will apply, before the user processes.
+      // §12.7zzz15: the Category column LEFT this grid (the category is
+      // the mapping enrichment; it rides the processed grid now) — the
+      // raw + pure stage keeps the sign-driven tags only.
       id: "bucket",
       header: "Bucket",
       accessor: (row) => row.bucket ?? "",
@@ -1195,13 +1162,9 @@ export function DocumentImportItem({
               <DataTable<BankRow>
                 data={bankRowsList}
                 columns={makeBankPreviewColumns({
-                  overrides: rowCategoryOverrides,
                   sourceOverrides: rowSourceOverrides,
                   legOverrides: rowLegOverrides,
-                  categories: categoryNames,
                   sources,
-                  onOverride: (rowKey, category) =>
-                    onRowCategoryOverride?.(rowKey, category),
                   onSourceOverride: (rowKey, sourceId) =>
                     onRowSourceOverride?.(rowKey, sourceId),
                 })}
@@ -1209,11 +1172,6 @@ export function DocumentImportItem({
                 emptyMessage="No transaction rows were found in this statement."
                 editable
                 onBulkApply={(rows, columnId, value) => {
-                  if (columnId === "category") {
-                    for (const row of rows)
-                      onRowCategoryOverride?.(bankRowKey(row), value);
-                    return Promise.resolve();
-                  }
                   if (columnId === "source") {
                     for (const row of rows)
                       onRowSourceOverride?.(

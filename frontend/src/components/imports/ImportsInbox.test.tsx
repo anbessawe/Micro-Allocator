@@ -778,14 +778,15 @@ describe("ImportsInbox — bank statement commit payload", () => {
       { timeout: 4000 },
     );
     const publixRow = dataRowContaining("PUBLIX");
-    const categoryCell = within(publixRow)
-      .getAllByRole("cell")
-      .find((cell) => cell.textContent?.includes("Groceries")) as HTMLElement;
-    // §12.7zw-next: the double-click opens the in-place editor (the pencil
-    // retired).
-    fireEvent.doubleClick(categoryCell);
-    fireEvent.click(screen.getByLabelText("Edit Category"));
-    fireEvent.click(screen.getAllByText("Food & Dining").at(-1) as HTMLElement);
+    // §12.7zzz15: the staged bank grid hides the Category column — the
+    // row-end Edit dialog is the category fix path; the saved override
+    // rides the commit rows.
+    fireEvent.click(
+      within(publixRow).getByRole("button", { name: "Edit" }),
+    );
+    fireEvent.click(screen.getByLabelText("Category for this row"));
+    fireEvent.click(screen.getByRole("option", { name: "Food & Dining" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     // §12.7zzz3: the Commit gate — the staged table's edits land first,
     // then the rows go to processing and the commit renders.
     fireEvent.click(
@@ -852,9 +853,12 @@ describe("ImportsInbox — bank statement commit payload", () => {
       { timeout: 4000 },
     );
     // The rows grid's Source column is an in-cell dropdown — click the
-    // payroll row's Source cell to open its editor.
+    // payroll row's Source cell to open its editor (§12.7zzz15: the
+    // Category column left the staged grid — Source is index 5:
+    // 0 = checkbox, 1 = Date, 2 = Description, 3 = Account,
+    // 4 = Amount, 5 = Source).
     const payrollRow = dataRowContaining("ACME PAYROLL");
-    const sourceCell = within(payrollRow).getAllByRole("cell")[6] as HTMLElement;
+    const sourceCell = within(payrollRow).getAllByRole("cell")[5] as HTMLElement;
     // §12.7zw-next: the double-click opens the in-place editor (the pencil
     // retired).
     fireEvent.doubleClick(sourceCell);
@@ -917,10 +921,11 @@ describe("ImportsInbox — CSV source selection carries into the commit (§12.7z
       { timeout: 4000 },
     );
     // The rows grid's Source column is an in-cell dropdown — click the row's
-    // Source cell (index 6: 0 = checkbox, 1 = Line, 2 = Date,
-    // 3 = Description, 4 = Amount, 5 = Category) to open its editor.
+    // Source cell (§12.7zzz15: the Category column left the staged grid —
+    // 0 = checkbox, 1 = Line, 2 = Date, 3 = Description, 4 = Amount,
+    // 5 = Source) to open its editor.
     const dataRow = firstDataRow();
-    const sourceCell = within(dataRow).getAllByRole("cell")[6] as HTMLElement;
+    const sourceCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
     // §12.7zw-next: the double-click opens the in-place editor (the pencil
     // retired).
     fireEvent.doubleClick(sourceCell);

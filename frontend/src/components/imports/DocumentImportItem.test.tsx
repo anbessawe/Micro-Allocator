@@ -1386,6 +1386,9 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
   });
 
   it("renders the Category dropdown cell in the rows grid (§12.7zn)", async () => {
+    // §12.7zzz15: the in-cell Category dropdown LEFT the staged bank grid
+    // (raw + pure) — the category fix rides the row-end Edit dialog (the
+    // two dialog tests below); this pin guards the column's absence.
     renderBankItem({}, { categories: CATEGORIES });
     await waitFor(
       () => {
@@ -1393,16 +1396,11 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       },
       { timeout: 4000 },
     );
-    // The Category column is an in-cell dropdown (cell index 4: 0 = the
-    // selection checkbox, 1 = Date, 2 = Description, 3 = Account,
-    // 4 = Amount → wait, Amount is 4; Category is 5). Clicking it opens
-    // the editor.
     const dataRow = firstDataRow();
-    const categoryCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
-    // §12.7zw-next: the double-click opens the in-place editor (the
-    // per-cell pencil retired).
-    fireEvent.doubleClick(categoryCell);
-    expect(screen.getByLabelText("Edit Category")).toBeInTheDocument();
+    const cells = within(dataRow).getAllByRole("cell");
+    expect(
+      cells.some((cell) => cell.textContent?.includes("Food & Dining")),
+    ).toBe(false);
   });
 
   it("routes a category choice through onRowCategoryOverride (§12.7zn)", async () => {
@@ -1414,13 +1412,12 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       },
       { timeout: 4000 },
     );
-    const dataRow = firstDataRow();
-    const categoryCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
-    // §12.7zw-next: the double-click opens the in-place editor (the pencil
-    // retired).
-    fireEvent.doubleClick(categoryCell);
-    fireEvent.click(screen.getByLabelText("Edit Category"));
-    fireEvent.click(screen.getAllByText("Food & Dining").at(-1) as HTMLElement);
+    // §12.7zzz15: the in-cell Category dropdown LEFT the staged grid —
+    // the row-end Edit dialog is the staged stage's category fix path.
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByLabelText("Category for this row"));
+    fireEvent.click(screen.getByRole("option", { name: "Food & Dining" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     expect(onRowCategoryOverride).toHaveBeenCalledWith(
       "2026-01-05|COFFEE SHOP",
       "Food & Dining",
@@ -1440,10 +1437,13 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       },
       { timeout: 4000 },
     );
-    // The override renders as the cell's displayed value.
-    const dataRow = firstDataRow();
-    const categoryCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
-    expect(categoryCell.textContent).toContain("Food & Dining");
+    // §12.7zzz15: the staged grid hides the Category column — the saved
+    // override surfaces through the row-end Edit dialog's pre-fill now.
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByLabelText("Category for this row")).toHaveTextContent(
+      "Food & Dining",
+    );
   });
 
   it("renders the leg override in the Leg column (§12.7zxh)", async () => {
@@ -1461,9 +1461,10 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       { timeout: 4000 },
     );
     const dataRow = firstDataRow();
-    // Column order: 0 = checkbox, 1 = Date, 2 = Description, 3 = Account,
-    // 4 = Amount, 5 = Category, 6 = Source, 7 = Bucket, 8 = Leg, 9 = Status.
-    const legCell = within(dataRow).getAllByRole("cell")[8] as HTMLElement;
+    // Column order (§12.7zzz15 — the Category column left the staged
+    // grid): 0 = checkbox, 1 = Date, 2 = Description, 3 = Account,
+    // 4 = Amount, 5 = Source, 6 = Bucket, 7 = Leg, 8 = Status.
+    const legCell = within(dataRow).getAllByRole("cell")[7] as HTMLElement;
     expect(legCell.textContent).toContain("Paired");
   });
 
@@ -1479,7 +1480,9 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       { timeout: 4000 },
     );
     const dataRow = firstDataRow();
-    const legCell = within(dataRow).getAllByRole("cell")[8] as HTMLElement;
+    // §12.7zzz15: the Leg column is index 7 now — the Category column
+    // left the staged grid.
+    const legCell = within(dataRow).getAllByRole("cell")[7] as HTMLElement;
     expect(legCell.textContent).toContain("Unpaired");
   });
 
@@ -1519,7 +1522,7 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     expect(screen.getByLabelText("Select all rows")).toBeInTheDocument();
   });
 
-  it("marks a derived suggested category cell (§12.7zw-next)", async () => {
+  it("hides the derived category on the staged grid (§12.7zw-next → §12.7zzz15)", async () => {
     renderBankItem(
       {
         preview: preview({
@@ -1552,10 +1555,11 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       },
       { timeout: 4000 },
     );
-    // The derived category renders ("Rent") with the amber Suggested marker
-    // — the "— suggested —" placeholder retired.
-    expect(screen.getByText("Rent")).toBeInTheDocument();
-    expect(screen.getAllByText("Suggested").length).toBeGreaterThan(0);
+    // §12.7zzz15: the Category column LEFT the staged bank grid — the
+    // derived "Rent" + its amber Suggested marker no longer render there
+    // (the processed grid carries the marker now).
+    expect(screen.queryByText("Rent")).not.toBeInTheDocument();
+    expect(screen.queryByText("Suggested")).not.toBeInTheDocument();
   });
 
   it("opens the row-end Edit dialog and routes its Apply (§12.7zw-next)", async () => {
@@ -1594,54 +1598,25 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
     expect(onRowCategoryOverride).not.toHaveBeenCalled();
   });
 
-  it("selects rows and bulk-applies a category during the import review (§12.7zn)", async () => {
+  it("routes a staged row's category choice through the dialog only (§12.7zzz15)", async () => {
+    // The bank pipeline has no mapping panel (that is the CSV's category
+    // fix path) — the row-end Edit dialog is the staged stage's ONLY
+    // category surface, so the pin guards that single route.
     const onRowCategoryOverride = vi.fn();
-    renderBankItem(
-      {
-        preview: preview({
-          kind: "bank_statement",
-          fields: {
-            account: "Navy Federal Checking",
-            rows: [
-              {
-                date: "2026-01-05",
-                description: "COFFEE SHOP",
-                amount: "-4.50",
-                account: "EveryDay Checking - 7077096985",
-              },
-              { date: "2026-01-06", description: "PAYROLL", amount: "3200.00" },
-            ],
-            rows_status: [
-              { duplicate: false, errors: [] },
-              { duplicate: true, errors: [] },
-            ],
-          },
-          account_labels: ["EveryDay Checking - 7077096985"],
-          account_matches: [ACCOUNT],
-        }),
-        editedFields: { account: "Navy Federal Checking" },
-      },
-      { categories: CATEGORIES, onRowCategoryOverride },
-    );
+    renderBankItem({}, { categories: CATEGORIES, onRowCategoryOverride });
     await waitFor(
       () => {
         expect(screen.getByText("COFFEE SHOP")).toBeInTheDocument();
       },
       { timeout: 4000 },
     );
-    // Select every row via the header checkbox.
-    fireEvent.click(screen.getByLabelText("Select all rows"));
-    expect(screen.getByText("2 of 2 selected")).toBeInTheDocument();
-    // The bulk Apply dropdown writes each selected row's override.
-    fireEvent.click(screen.getByLabelText("Apply Category to selected"));
-    fireEvent.click(screen.getAllByText("Food & Dining").at(-1) as HTMLElement);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByLabelText("Category for this row"));
+    fireEvent.click(screen.getByRole("option", { name: "Entertainment" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     expect(onRowCategoryOverride).toHaveBeenCalledWith(
       "2026-01-05|COFFEE SHOP",
-      "Food & Dining",
-    );
-    expect(onRowCategoryOverride).toHaveBeenCalledWith(
-      "2026-01-06|PAYROLL",
-      "Food & Dining",
+      "Entertainment",
     );
   });
 
@@ -1708,10 +1683,11 @@ describe("DocumentImportItem — bank statement account binding (S1)", () => {
       },
       { timeout: 4000 },
     );
-    // Cell index 6 = Source: 0 = the selection checkbox, 1 = Date,
-    // 2 = Description, 3 = Account, 4 = Amount, 5 = Category.
+    // Cell index 5 = Source (§12.7zzz15 — the Category column left the
+    // staged grid: 0 = checkbox, 1 = Date, 2 = Description, 3 = Account,
+    // 4 = Amount, 5 = Source).
     const dataRow = firstDataRow();
-    const sourceCell = within(dataRow).getAllByRole("cell")[6] as HTMLElement;
+    const sourceCell = within(dataRow).getAllByRole("cell")[5] as HTMLElement;
     // §12.7zw-next: the double-click opens the in-place editor (the pencil
     // retired).
     fireEvent.doubleClick(sourceCell);
