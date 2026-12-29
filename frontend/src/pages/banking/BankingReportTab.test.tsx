@@ -264,6 +264,10 @@ function stubApiGet(overrides: Record<string, unknown> = {}) {
 describe("BankingReportTab", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // §12.7zzz6: the Group-by choice persists in localStorage — each test
+    // starts from the flat view (the storage is cleared; jsdom may lack
+    // the API entirely, hence the guard).
+    window.localStorage?.clear();
   });
 
   it("renders the accounts, transfers and reconciliation cards", async () => {
@@ -478,6 +482,69 @@ describe("BankingReportTab", () => {
     // Leaving the Payments slice hides the chips.
     fireEvent.click(screen.getByRole("button", { name: "All (2)" }));
     expect(screen.queryByTestId("payments-subviews")).toBeNull();
+  });
+
+  it("groups the grid by account type through the Group-by control (§12.7zzz6)", async () => {
+    stubApiGet();
+    render(<AllTransactionsTab />);
+
+    await waitFor(
+      () => {
+        expect(screen.getByText("PUBLIX #1777")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+    // The flat view first: no group headers.
+    expect(screen.queryByLabelText(/Collapse|Expand/)).toBeNull();
+
+    // Switch to the Account-type grouping — both fixture rows bind the
+    // checking account, so ONE group ("Checking · 2 rows") carries them.
+    fireEvent.click(screen.getByLabelText("Group by"));
+    fireEvent.click(screen.getAllByText("Account type").at(-1) as HTMLElement);
+    await waitFor(() => {
+      expect(screen.getByLabelText("Collapse Checking (2 rows)")).toBeInTheDocument();
+    });
+    // The rows still render under the group header.
+    expect(screen.getByText("PUBLIX #1777")).toBeInTheDocument();
+    expect(screen.getByText("PAYMENT FROM CHK 5110")).toBeInTheDocument();
+    // The choice persists.
+    expect(window.localStorage.getItem("banking.all-transactions.group")).toBe(
+      "type",
+    );
+  });
+
+  it("groups the grid by account (the bound account's name) (§12.7zzz6)", async () => {
+    stubApiGet();
+    render(<AllTransactionsTab />);
+
+    await waitFor(
+      () => {
+        expect(screen.getByText("PUBLIX #1777")).toBeInTheDocument();
+      },
+      { timeout: 4000 },
+    );
+
+    // Switch to the Account grouping — both rows bind "BOA Checking", so
+    // ONE group ("BOA Checking · 2 rows") carries them (the same label
+    // the Account / "Goes to" columns render).
+    fireEvent.click(screen.getByLabelText("Group by"));
+    fireEvent.click(screen.getAllByText("Account").at(-1) as HTMLElement);
+    await waitFor(() => {
+      expect(
+        screen.getByLabelText("Collapse BOA Checking (2 rows)"),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText("PUBLIX #1777")).toBeInTheDocument();
+    expect(window.localStorage.getItem("banking.all-transactions.group")).toBe(
+      "account",
+    );
+
+    // Back to None: the flat view returns (no group headers).
+    fireEvent.click(screen.getByLabelText("Group by"));
+    fireEvent.click(screen.getAllByText("None").at(-1) as HTMLElement);
+    await waitFor(() => {
+      expect(screen.queryByLabelText(/Collapse|Expand/)).toBeNull();
+    });
   });
 
   it("edits a row's income source through the grid cell (§12.7zxm)", async () => {

@@ -811,6 +811,16 @@ cd frontend && npx tsc --noEmit && npx vitest run && npm run build
 
 ---
 
+### 12.7zzz6 — the in-view grouping: group by account type / account (slice 6) (2026-12-28)
+
+- **Motivation:** the user's 2026-12-28 ask — "grouping based on account type and account makes sense". The taxonomy already exists (the Account-type column's ``deriveAccountTypeLabel`` + the Account / "Goes to" columns' ``deriveAccountNameLabel``); what was missing was an IN-VIEW grouping: the grid body renders GROUP HEADER ROWS over the rows bucketed by the bound account or its kind, instead of one flat list.
+- **`DataTable.tsx` — the generic `grouping` prop** (`DataTableGrouping<T>`: `{ column, keyOf, collapsed? }`): the body renders one sticky header row per group (the group's label + its row count + a collapse toggle — `aria-expanded`/`aria-label` carry the state), then the group's rows. The chrome (search/sort/pagination/selection/edit/bulk-apply) is UNCHANGED — grouping is a render concern, not a row-model concern: the group order follows the rows' current (sorted/filtered) order, so a group's rows keep whatever order the user's sort produced. The flat row render is extracted into the shared ``DataTableRow`` component (the grouped render reuses the exact same cell markup; the zebra striping keys off the row's position WITHIN its group). ``keyOf`` separates the group KEY (the identity) from the LABEL (what the header shows). ``grouping === undefined`` renders exactly as before — every existing call site is untouched.
+- **`AllTransactionsTab.tsx` — the Group-by control** (None / Account type / Account, persisted in ``localStorage`` under ``banking.all-transactions.group``; a blocked/unavailable storage degrades to the flat view + a session-only choice). The group key + label derive from the row's already-computed ``account_type_label`` / ``account_name_label`` — NO new derivations, so the groups can never disagree with the Account / Account-type / "Goes to" columns. Unbound rows group under their "Unbound" label.
+- **`test/setup.ts`** gains the in-memory ``localStorage`` stub (jsdom lacks it in this environment — the persisted-choice paths are testable now).
+- **Tests:** `DataTable.test.tsx` +4 (the group headers render with the label + count in first-appearance order, the collapse toggle hides/restores a group's rows while the other group stays, the key/label separation, grouping-off renders the flat rows unchanged) + `BankingReportTab.test.tsx` +2 (the Account-type grouping — one "Checking · 2 rows" group carrying both fixture rows + the persisted choice; the Account grouping — one "BOA Checking · 2 rows" group + the back-to-None flat restore) + the storage clear in the suite's `beforeEach` → **784 frontend**; backend untouched (695, ruff clean); tsc + build green. No migration, no backend change.
+
+---
+
 ## 12.x — where the rest lives
 
 - **Rehaul records (S1–S5 + the pair_legs/mortgage-sniff/CI fixes + the auto-create slice + the password/runner/bind-batch/PeriodPicker slices):** `architecturalnotes.md` §12 (the single source of truth for the rehaul narrative).

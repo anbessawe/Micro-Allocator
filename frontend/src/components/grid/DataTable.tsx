@@ -131,6 +131,24 @@ export interface DataTableSelectOption {
   label: string;
 }
 
+/**
+ * §12.7zzz6: the in-view grouping contract. When set, the grid body renders
+ * GROUP HEADER ROWS (a sticky label row per group + a collapse toggle) over
+ * the grouped rows instead of one flat row list. The chrome (search, sort,
+ * pagination, selection, editing, bulk-apply) is UNCHANGED — grouping is a
+ * render concern, not a row-model concern: the group order follows the
+ * rows' current (sorted/filtered) order, so a group's rows keep whatever
+ * order the user's sort produced.
+ */
+export interface DataTableGrouping<T extends RowData> {
+  /** The column the group key derives from (its header labels the group). */
+  column: { id: string; header: string };
+  /** The group key + label for one row (the display text the header shows). */
+  keyOf: (row: T) => { key: string; label: string };
+  /** Render the groups COLLAPSED (headers only, no rows) at start. */
+  collapsed?: boolean;
+}
+
 export interface DataTableColumn<T extends RowData> {
   id: string;
   header: string;
@@ -205,6 +223,13 @@ export interface DataTableProps<T extends RowData> {
    * preview grids use it to open the row's full-context edit dialog).
    */
   onRowEdit?: (row: T) => void;
+  /**
+   * §12.7zzz6: the in-view grouping — when set, the body renders group
+   * header rows (a sticky label + row count + collapse toggle) over the
+   * grouped rows. The chrome (search/sort/pagination/selection/edit) is
+   * unchanged; the group order follows the rows' current order.
+   */
+  grouping?: DataTableGrouping<T>;
   className?: string;
 }
 
@@ -430,6 +455,188 @@ function CellEditor<T extends RowData>({
 }
 
 /* -------------------------------------------------------------------------- */
+/* §12.7zzz6: the grouped-render row components                                */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * One data row — the flat-grid render extracted from the DataTable body so
+ * the grouped render (one header row + the group's rows) reuses the exact
+ * same cell markup: the selection checkbox, every column's cell (with the
+ * in-place editor), the row-end Edit button. ``rowIndex`` drives the zebra
+ * striping — the grouped render passes the row's position WITHIN its group.
+ */
+function DataTableRow<T extends RowData>({
+  row,
+  rowIndex,
+  columns,
+  editable,
+  editingCell,
+  setEditingCell,
+  commitCell,
+  onRowClicked,
+  onRowEdit,
+}: {
+  row: Row<DataTableFeatures, InternalRow>;
+  rowIndex: number;
+  columns: DataTableColumn<T>[];
+  editable: boolean;
+  editingCell: string | null;
+  setEditingCell: (cellKey: string | null) => void;
+  commitCell: (row: T, column: DataTableColumn<T>, value: string) => void;
+  onRowClicked?: (row: T) => void;
+  onRowEdit?: (row: T) => void;
+}) {
+  const original = row.original as T;
+  return (
+    <tr
+      className={cn(
+        "border-t",
+        // Zebra striping + hover — the AG Grid theme's reading aid
+        // (user, 2026-12-24: the table's background should match the
+        // grid's). The grouped render passes the row's position within
+        // its group, so the alternation reads per section.
+        rowIndex % 2 === 1 && "bg-muted/30",
+        "hover:bg-muted/50",
+        row.getIsSelected() && "bg-muted/60",
+        onRowClicked !== undefined && "cursor-pointer",
+      )}
+      onClick={
+        onRowClicked === undefined ? undefined : () => onRowClicked(original)
+      }
+    >
+      {editable && (
+        <td className="w-8 px-2 py-1">
+          <input
+            type="checkbox"
+            aria-label={`Select row ${row.id}`}
+            checked={row.getIsSelected()}
+            onChange={() => row.toggleSelected()}
+            className="size-3.5"
+          />
+        </td>
+      )}
+      {columns.map((column) => {
+        const cellKey = `${row.id}:${column.id}`;
+        const isEditing = editable && editingCell === cellKey;
+        const rawValue =
+          column.accessor !== undefined ? column.accessor(original) : undefined;
+        const value =
+          rawValue === null || rawValue === undefined ? "" : String(rawValue);
+        return (
+          <td
+            key={column.id}
+            className={cn(
+              "px-2 py-1 align-middle",
+              column.width === "sm" && "max-w-28",
+              column.width === "lg" && "min-w-48",
+              editable && column.edit !== undefined && "cursor-pointer",
+            )}
+            {...(editable &&
+            column.edit !== undefined
+              ? {
+                  // §12.7zw-next: the in-place editor opens from a
+                  // DOUBLE-CLICK on the cell — the per-cell pencil retired
+                  // (the user's 2026-12-25 call: too many pencils on each
+                  // row; the row-end Edit button is the prominent
+                  // affordance). A single click stays free for selection /
+                  // row handlers.
+                  onDoubleClick: () => setEditingCell(cellKey),
+                }
+              : {})}
+          >
+            {isEditing && column.edit !== undefined ? (
+              <CellEditor
+                column={column}
+                value={value}
+                onCommit={(next) => void commitCell(original, column, next)}
+                onCancel={() => setEditingCell(null)}
+              />
+            ) : (
+              <div className="flex items-center gap-1">
+                <div className="min-w-0 flex-1">
+                  {column.cell !== undefined ? (
+                    column.cell(original)
+                  ) : (
+                    <span
+                      className={
+                        value === "" ? "text-muted-foreground" : undefined
+                      }
+                    >
+                      {value === "" ? "—" : value}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </td>
+        );
+      })}
+      {onRowEdit !== undefined && (
+        <td className="px-2 py-1 text-right">
+          {/* §12.7zw-next: the row-end Edit button — the prominent
+              affordance the user asked for ("a big red button that says
+              edit at the end of the row"), beside the per-cell
+              double-click. */}
+          <Button
+            type="button"
+            size="sm"
+            variant="destructive"
+            onClick={() => onRowEdit(original)}
+          >
+            Edit
+          </Button>
+        </td>
+      )}
+    </tr>
+  );
+}
+
+/**
+ * §12.7zzz6: one group header row — the sticky label row over a group's
+ * rows: the group's label + its row count + a collapse toggle (the
+ * collapsed state hides the group's rows, keeping the header so the user
+ * can re-expand). Spans the full table width (one ``td`` with the
+ * column-count colspan).
+ */
+function GroupHeaderRow({
+  group,
+  columnCount,
+  collapsed,
+  onToggle,
+}: {
+  group: { key: string; label: string; rows: Row<DataTableFeatures, InternalRow>[] };
+  columnCount: number;
+  collapsed: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <tr className="border-t bg-muted/70" data-group-key={group.key}>
+      <td
+        colSpan={columnCount}
+        className="sticky left-0 px-2 py-1.5 text-xs font-semibold"
+      >
+        <button
+          type="button"
+          aria-expanded={!collapsed}
+          aria-label={`${collapsed ? "Expand" : "Collapse"} ${group.label} (${group.rows.length} ${group.rows.length === 1 ? "row" : "rows"})`}
+          className="inline-flex items-center gap-1.5 hover:text-foreground"
+          onClick={onToggle}
+        >
+          <span aria-hidden className="text-[10px]">
+            {collapsed ? "▸" : "▾"}
+          </span>
+          {group.label}
+          <span className="font-normal text-muted-foreground">
+            · {group.rows.length}{" "}
+            {group.rows.length === 1 ? "row" : "rows"}
+          </span>
+        </button>
+      </td>
+    </tr>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
 /* The component                                                               */
 /* -------------------------------------------------------------------------- */
 
@@ -447,6 +654,7 @@ export function DataTable<T extends RowData>({
   onRowClicked,
   onSelectionChange,
   onRowEdit,
+  grouping,
   className,
 }: DataTableProps<T>) {
   const sizes =
@@ -495,6 +703,52 @@ export function DataTable<T extends RowData>({
   });
 
   const rows = table.getRowModel().rows;
+  /**
+   * §12.7zzz6: the in-view grouping — the rows' current (sorted/filtered)
+   * order KEPT, bucketed by the grouping's ``keyOf``: one entry per group
+   * key in FIRST-APPEARANCE order, each carrying its label + count. The
+   * collapsed state is a per-key set (a collapsed group renders its header
+   * only). ``null`` when the grid runs ungrouped (the default — every
+   * consumer's rows render exactly as before).
+   */
+  const groups = useMemo(() => {
+    if (grouping === undefined) return null;
+    const ordered: {
+      key: string;
+      label: string;
+      rows: Row<DataTableFeatures, InternalRow>[];
+    }[] = [];
+    const byKey = new Map<string, number>();
+    for (const row of rows) {
+      const { key, label } = grouping.keyOf(row.original as T);
+      const index = byKey.get(key);
+      if (index === undefined) {
+        byKey.set(key, ordered.length);
+        ordered.push({ key, label, rows: [row] });
+      } else {
+        ordered[index].rows.push(row);
+      }
+    }
+    return ordered;
+  }, [rows, grouping]);
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
+    () => new Set(grouping?.collapsed === true ? [] : []),
+  );
+  // Re-seed the collapsed set when the grouping identity changes (a new
+  // grouping prop starts from its own ``collapsed`` default).
+  const groupingRef = useRef(grouping);
+  if (groupingRef.current !== grouping) {
+    groupingRef.current = grouping;
+    setCollapsedGroups(new Set(grouping?.collapsed === true ? [] : []));
+  }
+  function toggleGroup(key: string) {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
   const selectedRows = table
     .getFilteredSelectedRowModel()
     .rows.map((row) => row.original as T);
@@ -665,124 +919,57 @@ export function DataTable<T extends RowData>({
                     </td>
                   </tr>
                 ) : (
-                  rows.map((row, rowIndex) => {
-                    const original = row.original as T;
-                    return (
-                      <tr
-                        key={row.id}
-                        className={cn(
-                          "border-t",
-                          // Zebra striping + hover — the AG Grid theme's
-                          // reading aid (user, 2026-12-24: the table's
-                          // background should match the grid's).
-                          rowIndex % 2 === 1 && "bg-muted/30",
-                          "hover:bg-muted/50",
-                          row.getIsSelected() && "bg-muted/60",
-                          onRowClicked !== undefined && "cursor-pointer",
-                        )}
-                        onClick={
-                          onRowClicked === undefined
-                            ? undefined
-                            : () => onRowClicked(original)
-                        }
-                      >
-                        {editable && (
-                          <td className="w-8 px-2 py-1">
-                            <input
-                              type="checkbox"
-                              aria-label={`Select row ${row.id}`}
-                              checked={row.getIsSelected()}
-                              onChange={() => row.toggleSelected()}
-                              className="size-3.5"
-                            />
-                          </td>
-                        )}
-                        {columns.map((column) => {
-                          const cellKey = `${row.id}:${column.id}`;
-                          const isEditing = editable && editingCell === cellKey;
-                          const rawValue =
-                            column.accessor !== undefined
-                              ? column.accessor(original)
-                              : undefined;
-                          const value =
-                            rawValue === null || rawValue === undefined
-                              ? ""
-                              : String(rawValue);
-                          return (
-                            <td
-                              key={column.id}
-                              className={cn(
-                                "px-2 py-1 align-middle",
-                                column.width === "sm" && "max-w-28",
-                                column.width === "lg" && "min-w-48",
-                                editable &&
-                                  column.edit !== undefined &&
-                                  "cursor-pointer",
-                              )}
-                              {...(editable &&
-                              column.edit !== undefined
-                                ? {
-                                    // §12.7zw-next: the in-place editor opens
-                                    // from a DOUBLE-CLICK on the cell — the
-                                    // per-cell pencil retired (the user's
-                                    // 2026-12-25 call: too many pencils on each
-                                    // row; the row-end Edit button is the
-                                    // prominent affordance). A single click
-                                    // stays free for selection / row handlers.
-                                    onDoubleClick: () =>
-                                      setEditingCell(cellKey),
-                                  }
-                                : {})}
-                            >
-                              {isEditing && column.edit !== undefined ? (
-                                <CellEditor
-                                  column={column}
-                                  value={value}
-                                  onCommit={(next) => void commitCell(original, column, next)}
-                                  onCancel={() => setEditingCell(null)}
-                                />
-                              ) : (
-                                <div className="flex items-center gap-1">
-                                  <div className="min-w-0 flex-1">
-                                    {column.cell !== undefined ? (
-                                      column.cell(original)
-                                    ) : (
-                                      <span
-                                        className={
-                                          value === ""
-                                            ? "text-muted-foreground"
-                                            : undefined
-                                        }
-                                      >
-                                        {value === "" ? "—" : value}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              )}
-                            </td>
-                          );
-                        })}
-                        {onRowEdit !== undefined && (
-                          <td className="px-2 py-1 text-right">
-                            {/* §12.7zw-next: the row-end Edit button — the
-                                prominent affordance the user asked for
-                                ("a big red button that says edit at the end
-                                of the row"), beside the per-cell
-                                double-click. */}
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="destructive"
-                              onClick={() => onRowEdit(original)}
-                            >
-                              Edit
-                            </Button>
-                          </td>
-                        )}
-                      </tr>
-                    );
-                  })
+                  /* §12.7zzz6: the grouped render — one header row per group
+                     (sticky, with the row count + a collapse toggle), then the
+                     group's rows (zebra striping keys off the row's position
+                     WITHIN its group so the alternation reads per section).
+                     Ungrouped (``groups === null``): the flat row list
+                     exactly as before. */
+                  (groups === null
+                    ? rows.map((row, rowIndex) => (
+                        <DataTableRow
+                          key={row.id}
+                          row={row}
+                          rowIndex={rowIndex}
+                          columns={columns}
+                          editable={editable}
+                          editingCell={editingCell}
+                          setEditingCell={setEditingCell}
+                          commitCell={commitCell}
+                          onRowClicked={onRowClicked}
+                          onRowEdit={onRowEdit}
+                        />
+                      ))
+                    : groups.flatMap((group) => [
+                        <GroupHeaderRow
+                          key={`group:${group.key}`}
+                          group={group}
+                          columnCount={
+                            columns.length +
+                            (editable ? 1 : 0) +
+                            (onRowEdit !== undefined ? 1 : 0)
+                          }
+                          collapsed={collapsedGroups.has(group.key)}
+                          onToggle={() => toggleGroup(group.key)}
+                        />,
+                        ...(collapsedGroups.has(group.key)
+                          ? []
+                          : group.rows.map((row, rowIndex) => (
+                              <DataTableRow
+                                key={row.id}
+                                row={row}
+                                rowIndex={rowIndex}
+                                columns={columns}
+                                editable={editable}
+                                editingCell={editingCell}
+                                setEditingCell={setEditingCell}
+                                commitCell={commitCell}
+                                onRowClicked={onRowClicked}
+                                onRowEdit={onRowEdit}
+                              />
+                            ))),
+                      ])
+                  )
                 )}
               </tbody>
             </table>

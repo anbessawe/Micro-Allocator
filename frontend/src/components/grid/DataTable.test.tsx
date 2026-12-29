@@ -364,4 +364,67 @@ describe("DataTable", () => {
     renderTable();
     expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
   });
+
+  // --- §12.7zzz6: the in-view grouping ------------------------------------
+
+  it("renders group header rows with the label + row count when grouped", () => {
+    renderTable({
+      grouping: {
+        column: { id: "category", header: "Category" },
+        keyOf: (row) => ({ key: row.category, label: row.category }),
+      },
+    });
+    // One header per group, first-appearance order: Salary (2 rows) then
+    // Bonus (1 row). The flat rows still render underneath.
+    const salaryHeader = screen.getByLabelText("Collapse Salary (2 rows)");
+    const bonusHeader = screen.getByLabelText("Collapse Bonus (1 row)");
+    expect(salaryHeader).toBeInTheDocument();
+    expect(bonusHeader).toBeInTheDocument();
+    expect(
+      salaryHeader.compareDocumentPosition(bonusHeader) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getByText("Ada")).toBeInTheDocument();
+    expect(screen.getByText("Linus")).toBeInTheDocument();
+  });
+
+  it("the collapse toggle hides the group's rows and restores them", () => {
+    renderTable({
+      grouping: {
+        column: { id: "category", header: "Category" },
+        keyOf: (row) => ({ key: row.category, label: row.category }),
+      },
+    });
+    fireEvent.click(screen.getByLabelText("Collapse Salary (2 rows)"));
+    expect(screen.queryByText("Ada")).not.toBeInTheDocument();
+    expect(screen.queryByText("Grace")).not.toBeInTheDocument();
+    // The other group is untouched.
+    expect(screen.getByText("Linus")).toBeInTheDocument();
+    // Re-expand restores the rows.
+    fireEvent.click(screen.getByLabelText("Expand Salary (2 rows)"));
+    expect(screen.getByText("Ada")).toBeInTheDocument();
+    expect(screen.getByText("Grace")).toBeInTheDocument();
+  });
+
+  it("the group key can differ from the display label (keyOf)", () => {
+    // The grouping contract separates the KEY (the group identity) from the
+    // LABEL (what the header shows) — e.g. grouping by a normalized key
+    // while showing a friendly label.
+    renderTable({
+      grouping: {
+        column: { id: "category", header: "Category" },
+        keyOf: (row) => ({ key: row.category.toLowerCase(), label: `Category: ${row.category}` }),
+      },
+    });
+    expect(screen.getByLabelText("Collapse Category: Salary (2 rows)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Collapse Category: Bonus (1 row)")).toBeInTheDocument();
+  });
+
+  it("grouping off renders the flat rows exactly as before", () => {
+    renderTable();
+    expect(screen.queryByLabelText(/Collapse|Expand/)).toBeNull();
+    expect(screen.getByText("Ada")).toBeInTheDocument();
+    expect(screen.getByText("Grace")).toBeInTheDocument();
+    expect(screen.getByText("Linus")).toBeInTheDocument();
+  });
 });

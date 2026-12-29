@@ -9,6 +9,13 @@ import { ErrorState, LoadingState } from "@/components/common/States";
 import { DataTable, type DataTableColumn } from "@/components/grid/DataTable";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { api } from "@/lib/api";
 import { accountDisplayName } from "@/lib/accounts";
 import { batchDisplayName } from "@/lib/imports";
@@ -146,6 +153,39 @@ const PAYMENTS_SUBVIEWS: { value: ViewTab; label: string }[] = [
   { value: "Mortgages", label: "Mortgages" },
 ];
 
+/**
+ * §12.7zzz6: the in-view GROUPING modes (the user's 2026-12-28 ask:
+ * "grouping based on account type and account"). ``None`` keeps the flat
+ * row list; the other two group the grid body by the row's BOUND account
+ * (the display name — the same label the Account / "Goes to" columns
+ * render) or by the bound account's KIND (the Account-type column's
+ * label). The group key + label derive from the already-computed
+ * ``account_name_label`` / ``account_type_label`` — no new derivations, so
+ * the groups can never disagree with the columns. The choice persists in
+ * ``localStorage`` (a reload keeps the user's view).
+ */
+type GroupMode = "none" | "account" | "type";
+
+const GROUP_MODES: { value: GroupMode; label: string }[] = [
+  { value: "none", label: "None" },
+  { value: "type", label: "Account type" },
+  { value: "account", label: "Account" },
+];
+
+const GROUP_STORAGE_KEY = "banking.all-transactions.group";
+
+function readGroupMode(): GroupMode {
+  try {
+    const stored = window.localStorage.getItem(GROUP_STORAGE_KEY);
+    if (stored === "none" || stored === "account" || stored === "type") {
+      return stored;
+    }
+  } catch {
+    // A blocked/unavailable storage degrades to the flat view.
+  }
+  return "none";
+}
+
 const BUCKET_OPTIONS: { value: string; label: string }[] = [
   { value: "deposit", label: "Deposit" },
   { value: "payment", label: "Payment" },
@@ -259,8 +299,19 @@ export function AllTransactionsTab() {
   );
 
   const [view, setView] = useState<ViewTab>("All");
+  /** §12.7zzz6: the in-view grouping mode (persisted in localStorage). */
+  const [groupMode, setGroupMode] = useState<GroupMode>(readGroupMode);
   /** The row currently open in the shared edit dialog (null = closed). */
   const [editRow, setEditRow] = useState<EditableTransactionRow | null>(null);
+
+  function changeGroupMode(mode: GroupMode) {
+    setGroupMode(mode);
+    try {
+      window.localStorage.setItem(GROUP_STORAGE_KEY, mode);
+    } catch {
+      // A blocked/unavailable storage keeps the choice session-only.
+    }
+  }
 
   /** Enriched rows — the destination + account labels derived once. */
   const rows: GridRow[] = useMemo(() => {
@@ -347,6 +398,33 @@ export function AllTransactionsTab() {
     () => (view === "All" ? rows : rows.filter((row) => row.destination === view)),
     [rows, view],
   );
+
+  /**
+   * §12.7zzz6: the grouping contract the DataTable renders — the group
+   * key + label derive from the row's already-computed labels (the
+   * account name for "Account", the kind label for "Account type"), so
+   * the groups never disagree with the Account / Account-type columns.
+   * ``null`` keeps the flat render.
+   */
+  const grouping = useMemo(() => {
+    if (groupMode === "none") return undefined;
+    if (groupMode === "type") {
+      return {
+        column: { id: "account_type", header: "Account type" },
+        keyOf: (row: GridRow) => ({
+          key: row.account_type_label,
+          label: row.account_type_label,
+        }),
+      };
+    }
+    return {
+      column: { id: "account", header: "Account" },
+      keyOf: (row: GridRow) => ({
+        key: row.account_name_label,
+        label: row.account_name_label,
+      }),
+    };
+  }, [groupMode]);
 
   /** The tab counts (every row is counted once; the tabs partition). */
   const counts = useMemo(() => {
@@ -798,6 +876,34 @@ export function AllTransactionsTab() {
         </div>
       )}
 
+      {/* §12.7zzz6: the Group-by control — the in-view grouping mode
+          (None / Account type / Account), persisted in localStorage. The
+          grouping re-renders the SAME rows under group headers; the
+          chrome (search/sort/pagination/selection/edit) is unchanged. */}
+      <div className="flex flex-wrap items-center gap-2">
+        <label
+          htmlFor="group-by"
+          className="text-xs font-medium text-muted-foreground"
+        >
+          Group by
+        </label>
+        <Select
+          value={groupMode}
+          onValueChange={(value) => changeGroupMode(value as GroupMode)}
+        >
+          <SelectTrigger id="group-by" className="h-7 w-40" aria-label="Group by">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {GROUP_MODES.map((mode) => (
+              <SelectItem key={mode.value} value={mode.value}>
+                {mode.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+
       {transactions.loading && transactions.data === null && (
         <LoadingState label="Loading transactions…" />
       )}
@@ -815,6 +921,7 @@ export function AllTransactionsTab() {
           onCellEdit={updateTransactionField}
           onBulkApply={applyBulk}
           getRowId={(row) => String(row.id)}
+          grouping={grouping}
         />
       )}
 
