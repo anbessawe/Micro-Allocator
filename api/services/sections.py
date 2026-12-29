@@ -16,7 +16,7 @@ import logging
 from collections import defaultdict
 from datetime import date, datetime, timedelta, UTC
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Type
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Type
 
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
@@ -464,7 +464,8 @@ def _percent(part: Decimal, total: Decimal) -> Decimal:
 
 
 def _split(
-    transactions: Iterable[Transaction],
+    db: Session,
+    transactions: Sequence[Transaction],
     transfer_names: Optional[frozenset] = None,
 ) -> Tuple[
     Decimal,
@@ -482,25 +483,36 @@ def _split(
     row carrying a ``transfer_pair_id`` (the pair link) is a transfer leg
     whatever its category says (a re-categorised paired leg is still a
     pair half), so it leaves neither bucket either.
+
+    §12.7zzz9: the SQL-side aggregation — the caller's row set is the
+    WINDOW and the exclusions become ONE ``SELECT amount, category`` over
+    the same ids (the transfer names + the pair link ride the WHERE). A
+    pre-filtered list still passes through the same path (its ids ARE
+    the window). The money stays ``Decimal`` + ``money()`` end to end —
+    the aggregation never runs a SQL ``SUM`` (the TEXT columns would
+    lose the Decimal contract); the per-category sums happen in Python.
     """
     transfers = transfer_names if transfer_names is not None else frozenset()
+    ids = [row.id for row in transactions]
+    stmt = select(Transaction.amount, Transaction.category).where(
+        Transaction.id.in_(ids),
+        Transaction.transfer_pair_id.is_(None),
+    )
+    if transfers:
+        stmt = stmt.where(Transaction.category.notin_(transfers))
     total_income = ZERO
     total_payments = ZERO
     income_by_category: Dict[str, Decimal] = defaultdict(lambda: ZERO)
     payments_by_category: Dict[str, Decimal] = defaultdict(lambda: ZERO)
-    for transaction in transactions:
-        if transaction.category in transfers:
-            continue
-        if transaction.transfer_pair_id is not None:
-            continue
-        amount = parse_decimal(transaction.amount, field="transactions.amount")
+    for amount_text, category in db.execute(stmt).all():
+        amount = parse_decimal(amount_text, field="transactions.amount")
         if amount > ZERO:
             total_income += amount
-            income_by_category[transaction.category] += amount
+            income_by_category[category] += amount
         elif amount < ZERO:
             payment = -amount
             total_payments += payment
-            payments_by_category[transaction.category] += payment
+            payments_by_category[category] += payment
     return (
         money(total_income),
         {key: money(value) for key, value in income_by_category.items()},
@@ -682,7 +694,7 @@ def overall_report(
     start, end = window
     transactions = _transactions(db, start, end)
     total_income, income_by_category, total_payments, payments_by_category = _split(
-        transactions, _transfer_category_names(db)
+        db, transactions, _transfer_category_names(db)
     )
     net_cash_flow = money(total_income - total_payments)
     savings_rate = _percent(net_cash_flow, total_income)
@@ -855,7 +867,7 @@ def _forecast_series(
     end = datetime.now()
     transactions = _transactions(db, start, end)
     total_income, _, total_payments, _ = _split(
-        transactions, _transfer_category_names(db)
+        db, transactions, _transfer_category_names(db)
     )
     is_income = section == "incomes"
     total = total_income if is_income else total_payments
@@ -2125,7 +2137,7 @@ def income_report(
         if tx.category not in transfers
         and parse_decimal(tx.amount, field="transactions.amount") > ZERO
     ]
-    total_income, income_by_category, _, _ = _split(transactions)
+    total_income, income_by_category, _, _ = _split(db, transactions)
     percentages = {
         category: _percent(amount, total_income)
         for category, amount in income_by_category.items()
@@ -2329,7 +2341,7 @@ def payment_report(
         if tx.category not in transfers
         and parse_decimal(tx.amount, field="transactions.amount") < ZERO
     ]
-    _, _, total_payments, payments_by_category = _split(transactions)
+    _, _, total_payments, payments_by_category = _split(db, transactions)
     percentages = {
         category: _percent(amount, total_payments)
         for category, amount in payments_by_category.items()

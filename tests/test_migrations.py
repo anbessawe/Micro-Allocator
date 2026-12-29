@@ -60,7 +60,7 @@ def test_legacy_database_is_stamped_without_losing_data(tmp_path):
                 text("SELECT value FROM kv_state WHERE key = 'marker'")
             ).scalar_one()
             tables = set(inspect(conn).get_table_names())
-        assert revision == "0023_settings_kv_merge"
+        assert revision == "0024_fk_cascades"
         assert marker == "kept"
         assert tables == set(Base.metadata.tables) | {"alembic_version"}
     finally:
@@ -121,6 +121,36 @@ def test_settings_kv_merge_copies_app_settings_then_drops(tmp_path):
                     "'2026-01-01 00:00:00')"
                 )
             )
+            # The 0024 FK rebuild touches ``income_allocations`` — give the
+            # fixture the baseline-era shape so the migration's copy runs
+            # (the transactions FK rewrites skip absent tables).
+            conn.execute(
+                text(
+                    "CREATE TABLE income_allocations ("
+                    "id INTEGER NOT NULL PRIMARY KEY, "
+                    "transaction_id INTEGER NOT NULL, "
+                    "allocation VARCHAR(80) NOT NULL, "
+                    "amount VARCHAR(96) NOT NULL)"
+                )
+            )
+            # The two transactions FKs 0024 rewrites — the 0022-era shapes
+            # (named, no ON DELETE). import_batches/transfers stand in as
+            # the referred tables.
+            conn.execute(text("CREATE TABLE import_batches (id INTEGER NOT NULL PRIMARY KEY)"))
+            conn.execute(text("CREATE TABLE transfers (id INTEGER NOT NULL PRIMARY KEY)"))
+            conn.execute(
+                text(
+                    "CREATE TABLE transactions ("
+                    "id INTEGER NOT NULL PRIMARY KEY, "
+                    "amount VARCHAR(96) NOT NULL, "
+                    "import_batch_id INTEGER, "
+                    "transfer_pair_id INTEGER, "
+                    "CONSTRAINT fk_transactions_import_batch_id "
+                    "FOREIGN KEY(import_batch_id) REFERENCES import_batches (id), "
+                    "CONSTRAINT fk_transactions_transfer_pair_id "
+                    "FOREIGN KEY(transfer_pair_id) REFERENCES transfers (id))"
+                )
+            )
 
         run_migrations(db_engine)
 
@@ -137,7 +167,7 @@ def test_settings_kv_merge_copies_app_settings_then_drops(tmp_path):
             ).scalar_one()
         # The table drops, the copied row arrives — and the PRE-EXISTING
         # kv_state row of the same key wins (the copy is insert-only).
-        assert revision == "0023_settings_kv_merge"
+        assert revision == "0024_fk_cascades"
         assert "app_settings" not in tables
         assert incomes == '{"budget_targets": {}}'
         assert overall == '{"forecast_months": 99}'

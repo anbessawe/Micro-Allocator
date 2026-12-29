@@ -841,6 +841,23 @@ cd frontend && npx tsc --noEmit && npx vitest run && npm run build
 
 ---
 
+### 12.7zzz9 — the SQL-side `_split` aggregation (slice 9) (2026-12-28)
+
+- **Motivation:** the optimization audit's candidate 2 (note.md §12.7zxt) — the reports loaded whole rows then summed in Python. The audit itself called it "fine at this scale", so the slice is a contract-preserving change, not a speed fix: the aggregation moves SQL-side while the money stays `Decimal` end to end.
+- **`api/services/sections.py`** — `_split` takes the `db` session as its first argument and runs ONE `SELECT amount, category` over the caller's row ids with the exclusions as WHERE predicates (the transfer-category names + the `transfer_pair_id IS NULL` structural guard). The per-category sums still happen in Python (`Decimal` + `money()`); no SQL `SUM` (the TEXT columns would lose the Decimal contract). The four call sites re-pointed — the two report paths pass the transfer names as before, the two monthly-series paths pass their pre-filtered lists (their ids ARE the window, so the same SQL path serves them).
+- **Tests:** the existing report pins cover the totals + the transfer exclusion end-to-end — no new pins (the behavior is unchanged; only the execution moved). → **696 backend / 784 frontend**; ruff + tsc + build clean.
+
+---
+
+### 12.7zzz10 — the FK cascades (slice 10) (2026-12-28)
+
+- **Motivation:** the optimization audit's candidate 5 — three FKs lacked an `ON DELETE` behavior, so the services deleted children BY HAND (the `income_allocations` hand-delete in `tracker.delete_transaction` + `process_csv.revert_import_batch`). The hand-deletes STAY (they are the explicit contract the pins carry); the FKs now enforce the contract at the database level too — a hand-written `DELETE` from any path can never orphan a child.
+- **Migration 0024:** `income_allocations.transaction_id` → `ON DELETE CASCADE` (an allocation dies with its transaction — the S4/R1 rule); `transactions.import_batch_id` → `ON DELETE SET NULL` (the batch dies, its rows survive UNBOUND — the revert contract); `transactions.transfer_pair_id` → `ON DELETE SET NULL` (the pair row dies, its legs survive as standalone transfer rows — the `delete_transfer` contract). The `income_allocations` FK was created INLINE in 0012 (no constraint name), so batch mode can't drop it by name — the migration copies the table into the named-constraint shape (the `fk_income_allocations_transaction_id` name it gives it) and re-creates the two indexes the raw rebuild drops. The two transactions FKs were NAMED (0008/0010) so they ride the plain `drop_constraint` + `create_foreign_key` recipe. Data-preserving: no row moves.
+- **`api/models.py`:** the three ORM FKs declare the SAME `ondelete` behaviors (the compare_metadata pin diffs FK options — the ORM is the source of truth the migration mirrors). The head pin re-points to 0024.
+- **Tests:** the 0023 fixture gains the baseline-era `transactions`/`income_allocations`/`import_batches`/`transfers` shapes so the 0024 rewrite runs on the hand-made 0022 schema. → **696 backend / 784 frontend**; ruff + tsc + build clean.
+
+---
+
 ## 12.x — where the rest lives
 
 - **Rehaul records (S1–S5 + the pair_legs/mortgage-sniff/CI fixes + the auto-create slice + the password/runner/bind-batch/PeriodPicker slices):** `architecturalnotes.md` §12 (the single source of truth for the rehaul narrative).

@@ -263,8 +263,13 @@ class Transaction(Base):
         String(64), nullable=True, index=True
     )
     #: Owning import batch (revert grouping); NULL for manual entries.
+    #: §12.7zzz10: ``ON DELETE SET NULL`` — the batch dies, its rows
+    #: survive UNBOUND (the revert contract).
     import_batch_id: Mapped[Optional[int]] = mapped_column(
-        Integer, ForeignKey("import_batches.id"), nullable=True, index=True
+        Integer,
+        ForeignKey("import_batches.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
     #: Owning account (S1 accounts backbone); NULL until bound/backfilled.
     account_id: Mapped[Optional[int]] = mapped_column(
@@ -286,8 +291,14 @@ class Transaction(Base):
     )
     #: S2 (§5.1/D2): the transfer row this leg belongs to; NULL for every
     #: non-transfer transaction. A paired transfer links two legs here.
+    #: §12.7zzz10: ``ON DELETE SET NULL`` — the pair row dies, its legs
+    #: survive as standalone transfer rows (the ``delete_transfer``
+    #: contract).
     transfer_pair_id: Mapped[Optional[int]] = mapped_column(
-        Integer, ForeignKey("transfers.id"), nullable=True, index=True
+        Integer,
+        ForeignKey("transfers.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
     #: §12.7zo: the main bucket this transaction was tagged with at import
     #: time (``deposit``/``payment``/``loan``), derived from the bound
@@ -394,8 +405,11 @@ class IncomeAllocation(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    #: §12.7zzz10: ``ON DELETE CASCADE`` — an allocation dies with its
+    #: transaction (the S4/R1 rule, now enforced by the FK too; the
+    #: services' hand-delete stays the explicit contract).
     transaction_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("transactions.id"), nullable=False
+        Integer, ForeignKey("transactions.id", ondelete="CASCADE"), nullable=False
     )
     #: Vocabulary member of ``kv_state["income_allocations"]``.
     allocation: Mapped[str] = mapped_column(String(80), nullable=False)
