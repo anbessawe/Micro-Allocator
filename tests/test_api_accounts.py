@@ -1306,7 +1306,7 @@ def test_pair_legs_picks_negative_leg_as_outflow(client: TestClient) -> None:
     id-order fallback (same-sign legs) keeps the golden fixture green."""
 
     from api.models import Transaction, Transfer
-    from api.services.process_csv import pair_legs
+    from api.pipeline.pair import pair_legs
 
     _login(client)
     checking_account = _create_account(client)
@@ -1379,7 +1379,7 @@ def test_pair_legs_cross_account_steals_the_within_group_pair(
     orphan row survives)."""
 
     from api.models import Transaction, Transfer
-    from api.services.process_csv import pair_legs
+    from api.pipeline.pair import pair_legs
 
     _login(client)
     checking_account = _create_account(client)
@@ -1565,7 +1565,7 @@ def test_auto_reconcile_ignores_paired_legs(client: TestClient) -> None:
     the auto-match only pairs the leftovers."""
 
     from api.models import Transaction
-    from api.services.process_csv import pair_legs
+    from api.pipeline.pair import pair_legs
 
     _login(client)
     checking_account = _create_account(client)
@@ -2531,7 +2531,7 @@ def _seed_transfer_pair(
         db.add(outflow)
         db.add(inflow)
         db.flush()
-        from api.services.process_csv import pair_legs
+        from api.pipeline.pair import pair_legs
 
         pair_legs(db, [outflow, inflow])
         db.commit()
@@ -2691,7 +2691,7 @@ def test_transfer_update_detaches_stale_surplus_legs(client: TestClient) -> None
     _login(client)
     from api.models import Transaction, Transfer
     from api.database import SessionLocal
-    from api.services.process_csv import pair_legs
+    from api.pipeline.pair import pair_legs
     from sqlalchemy import select
 
     from_account, to_account, outflow, rest = _seed_transfer_pair(client)
@@ -3181,7 +3181,7 @@ def test_cross_batch_revert_deletes_the_orphan_transfer(client: TestClient) -> N
     legless, reverting B (or the pre-existing ghost sweep) removes it.
     """
     from api.models import Transaction, Transfer
-    from api.services.process_csv import pair_legs
+    from api.pipeline.pair import pair_legs
 
     account = _login_and_seed(client)
     checking = Transaction(
@@ -3300,7 +3300,7 @@ def test_orphan_transfers_endpoint_deletes_only_the_legless_rows(
     """DELETE /api/accounts/transfers/orphans removes the ghosts and
     leaves the paired rows (and their legs) alone."""
     from api.models import Transaction, Transfer
-    from api.services.process_csv import pair_legs
+    from api.pipeline.pair import pair_legs
 
     account = _login_and_seed(client)
     checking = Transaction(

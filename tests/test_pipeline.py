@@ -18,8 +18,9 @@ contract so the two service modules can keep delegating to it:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from decimal import Decimal
-from typing import Iterator
+from typing import Iterator, Optional
 
 import pytest
 from sqlalchemy.orm import Session
@@ -288,3 +289,58 @@ def test_plan_pairs_still_pairs(session: Session) -> None:
     assert len(pairs) == 1
     assert pairs[0].outflow_index == 0
     assert pairs[0].inflow_index == 1
+
+
+def test_stamp_cross_account_is_the_shared_repai_core() -> None:
+    """§12.7zzz slice 4: the plan→stamp core BOTH statement re-pair passes
+    run (the preview bridge + the dry-run process stage) — one implementation.
+
+    The contract: the cross-account money move wins the key; the displaced
+    same-account leg takes the neutral ``transfer`` stamp; a USER-SEEDED
+    leg keeps its own value (``leg_seeded``); each paired row records its
+    PARTNER's line (``line_of`` over the caller's vocabulary).
+    """
+    from api.pipeline import pair as pair_stage
+
+    # Leg rows: a checking outflow (displaced), a checking inflow, a
+    # savings outflow — one (date, abs(amount)) key, one cross-account
+    # pair (the savings outflow ↔ the checking inflow).
+    rows = [
+        _StagedLeg(leg="outflow", leg_seeded=False, category="Transfers"),
+        _StagedLeg(leg="inflow", leg_seeded=False, category="Transfers"),
+        _StagedLeg(leg=None, leg_seeded=False, category="Transfers"),
+    ]
+    # Members align 1:1 with the rows: (amount, account identity) — the
+    # first member shares the KEY with the second (same amount) but is
+    # NOT the cross-account partner; the third is the savings leg.
+    members = ["mem0", "mem1", "mem2"]
+    pairs = pair_stage.stamp_cross_account(
+        rows,
+        members,
+        frozenset({"Transfers"}),
+        amount_of=lambda member: Decimal({"mem0": "-50.00", "mem1": "50.00", "mem2": "-50.00"}[member]),
+        identity_of=lambda member: "checking" if member in ("mem0", "mem1") else "savings",
+        line_of=lambda member: {"mem0": 2, "mem1": 3, "mem2": 4}[member],
+    )
+    assert pairs == 1
+    # The displaced checking outflow: neutral stamp, NO partner line.
+    assert rows[0].leg == "transfer"
+    assert rows[0].leg_partner_line is None
+    # The cross-account pair: the savings outflow is the OUT, the
+    # checking inflow the IN — the checking inflow's partner line is the
+    # savings leg's line (4), and vice versa (3).
+    assert rows[2].leg == "outflow"
+    assert rows[2].leg_partner_line == 3
+    assert rows[1].leg == "inflow"
+    assert rows[1].leg_partner_line == 4
+
+
+@dataclass
+class _StagedLeg:
+    """The row shape ``stamp_cross_account`` stamps (a ``derive.LegRow``
+    view — the tests' minimal adapter)."""
+
+    leg: Optional[str]
+    leg_seeded: bool
+    category: Optional[str]
+    leg_partner_line: Optional[int] = None

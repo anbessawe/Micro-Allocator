@@ -18,6 +18,14 @@ from api.models import (
 )
 from api.services.process_csv import category_alias_key
 
+#: §12.7zzz slice 4: the seed backfills re-run the pipeline's CLASSIFY
+#: stage (step 6) over the legacy rows — the bucket derivation the import
+#: paths use has ONE entry point (``api/pipeline/classify``), so the
+#: backfill and the commit can never drift. Lazy-friendly: the spine
+#: imports nothing from ``api.seed`` at module level (the ``sign_bucket``
+#: import inside ``derive.bucket_for`` stays lazy for the same reason).
+from api.pipeline import classify as pipeline_classify
+
 #: KVState key holding the bank-category alias map (shared with the
 #: imports service so the seed and the resolution table agree).
 ALIASES_KEY = "bank_category_aliases"
@@ -232,8 +240,11 @@ def sign_bucket(kind: str, amount: Decimal) -> Optional[str]:
     decide the bucket (``SIGN_BUCKET``); an unknown kind falls through to
     ``None`` (the caller applies its own fallback — the category's bucket
     for unbound rows, null when nothing identifies a bucket). Shared by the
-    import-time tag (:func:`api.services.process_csv._transaction_bucket`) and
-    the ``seed_defaults`` legacy-row backfill so the two can never drift.
+    import-time tag (:func:`api.services.derive.bucket_for` — the spine's
+    classify stage delegates to it) and the ``seed_defaults`` legacy-row
+    backfill (which re-runs it through
+    :func:`api.pipeline.classify.bucket_for`, §12.7zzz slice 4) so the
+    three can never drift.
     """
     world = SIGN_BUCKET.get(kind)
     if world is None:
@@ -681,19 +692,27 @@ def seed_defaults(db: Session) -> None:
     # bucket. Manual entries stay null (nothing identified a bucket at
     # insert). Idempotent: a tagged row is never rewritten, so a user's
     # later re-tag survives.
+    # §12.7zzz slice 4: the backfill re-runs the CLASSIFY stage (step 6 —
+    # ``pipeline_classify.bucket_for``) over the legacy rows instead of
+    # calling ``sign_bucket`` directly, so the seed's derivation and the
+    # import paths' share ONE entry point. ``bucket_for``'s contract: the
+    # bound account's kind + the row's sign (via ``SIGN_BUCKET``), else
+    # the category's own bucket, else None.
     accounts_by_id = {row.id: row for row in db.query(Account).all()}
+    category_buckets = {
+        row.name: row.bucket for row in db.query(FinancialCategory).all()
+    }
     for tx in db.query(Transaction).all():
         if tx.bucket is not None:
             continue
         account = accounts_by_id.get(tx.account_id) if tx.account_id else None
-        if account is not None:
-            # MoneyColumn already parses to Decimal on load; the backfill
-            # only needs the sign.
-            tx.bucket = sign_bucket(account.kind, tx.amount)
-            continue
-        category = categories_by_name.get(tx.category)
-        if category is not None:
-            tx.bucket = category.bucket or "payment"
+        category_bucket = category_buckets.get(tx.category)
+        # MoneyColumn already parses to Decimal on load; the backfill
+        # only needs the sign. The classify stage never returns a value
+        # for a None amount (a tagged-amount row always resolves).
+        tx.bucket = pipeline_classify.bucket_for(
+            account, tx.amount, category_bucket
+        )
 
     # §12.7zxo → §12.7zzy: the unpaired transfer rows KEEP their account.
     # §12.7zxo had cleared every still-unpaired transfer row's binding
@@ -752,7 +771,14 @@ def seed_defaults(db: Session) -> None:
             # re-tags them whenever the kind+sign derivation has an
             # answer. Only the account's own SIGN_BUCKET table can
             # re-tag; a kind outside it leaves the row's bucket alone.
-            rebucketed = sign_bucket(candidates[0].kind, tx.amount)
+            # §12.7zzz slice 4: the re-tag re-runs the CLASSIFY stage
+            # (step 6 — ``pipeline_classify.bucket_for``) over the NEW
+            # binding, so the seed's derivation shares ONE entry point
+            # with the import paths (the kind+sign answer is identical —
+            # ``bucket_for``'s bound-account branch IS ``sign_bucket``).
+            rebucketed = pipeline_classify.bucket_for(
+                candidates[0], tx.amount, None
+            )
             if rebucketed is not None:
                 tx.bucket = rebucketed
 

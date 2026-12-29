@@ -66,7 +66,9 @@ from api.schemas import (
     ProcessedInputRow,
     ProcessedRow,
 )
-from api.services import derive
+# §12.7zzz slice 4: the pairing stage's algorithm + the re-pair core both
+# live behind ``pipeline_pair`` now — the module-level ``derive`` import
+# had no remaining call site.
 from api.services import process_csv as process_csv_service
 
 #: §12.7zzz: the import pipeline's stage spine — the identity chain
@@ -74,6 +76,7 @@ from api.services import process_csv as process_csv_service
 #: statement-specific stages (the text extraction, the AI call, the
 #: bank-group bridge) and delegates the shared ones.
 from api.pipeline import identity as pipeline_identity
+from api.pipeline import pair as pipeline_pair
 from api.statement_map import (
     BANK_MAP,
     MORTGAGE_MAP,
@@ -1820,12 +1823,15 @@ class _PreviewLegRow:
     dicts; this mutable adapter is the bridge. The row's leg is the
     BRIDGE-STAMPED leg (the group plan's output) with the user's seeded
     override winning; ``leg_seeded`` marks the user's override so
-    ``stamp_pairs`` keeps its direction.
+    ``stamp_pairs`` keeps its direction. The partner line is written by
+    the stage's ``stamp_cross_account`` core (§12.7zzz slice 4) and
+    copied back onto the status dict by the caller.
     """
 
     leg: Optional[str]
     leg_seeded: bool
     category: Optional[str]
+    leg_partner_line: Optional[int] = None
 
 
 def _fields_payload(
@@ -1975,48 +1981,36 @@ def _fields_payload(
             for members in grouped.values():
                 if len(members) < 2:
                     continue
-                plans = derive.cross_account_pair_plan(
-                    [
-                        (
-                            amount,
-                            identity,
-                            seeded_legs.get(index)
-                            or (status["leg"] if status["leg"] in (
-                                derive.LEG_OUTFLOW,
-                                derive.LEG_INFLOW,
-                            ) else None),
-                        )
-                        for status, amount, index, identity in members
-                    ]
-                )
-                # Every member of a multi-member key re-derives its leg from
-                # THIS pass — the group bridge's stamps lose. The user's
-                # seeded override survives (``leg_seeded`` — ``stamp_pairs``
-                # protects it); an unseeded displaced leg takes the neutral
-                # stamp.
-                for status, _amount, index, _identity in members:
-                    status["leg_partner_line"] = None
-                    if seeded_legs.get(index) is None:
-                        status["leg"] = derive.LEG_TRANSFER
+                # §12.7zzz slice 4: the plan→stamp core lives in the
+                # pairing stage (``pipeline_pair.stamp_cross_account``)
+                # — shared with ``process_bank``'s dry-run pass so the
+                # two can never drift. The adapter keeps the stamps
+                # flowing back onto the status dicts (the row's leg IS
+                # the user's seeded override when one exists; the
+                # unseeded member takes the neutral reset below).
                 row_list: List[_PreviewLegRow] = [
                     _PreviewLegRow(
                         leg=seeded_legs.get(index) or status["leg"],
                         leg_seeded=seeded_legs.get(index) is not None,
                         category=status["category"],
+                        leg_partner_line=status["leg_partner_line"],
                     )
                     for status, _amount, index, _identity in members
                 ]
-                pair_plans = [
-                    derive.PairPlan(outflow_index=out_index, inflow_index=in_index)
-                    for out_index, in_index in plans
-                ]
-                partner_by_index = derive.stamp_pairs(row_list, pair_plans, transfer_names)
-                for index, (status, _amount, _row_index, _identity) in enumerate(
-                    members
+                pairs = pipeline_pair.stamp_cross_account(
+                    row_list,
+                    members,
+                    transfer_names,
+                    amount_of=lambda member: member[1],
+                    identity_of=lambda member: member[3],
+                    line_of=lambda member: member[2] + 2,
+                )
+                for row, (status, _amount, _index, _identity) in zip(
+                    row_list, members
                 ):
-                    status["leg"] = row_list[index].leg
-                for index, partner in partner_by_index.items():
-                    members[index][0]["leg_partner_line"] = members[partner][2] + 2
+                    status["leg"] = row.leg
+                    status["leg_partner_line"] = row.leg_partner_line
+                del pairs
             # Drop the private re-pair key so the status dicts ship exactly
             # the shape the grid pins.
             for status in statuses:
@@ -2804,8 +2798,8 @@ def _account_create_from_spec(spec: AccountSpec, notes: str) -> AccountCreate:
     home. ``display_name`` carries through so the user's chosen name shows
     on transfers; ``notes`` marks how the account came to exist.
     """
-    from api.pipeline import identity as pipeline_identity
-
+    # §12.7zzz slice 4: the module-level ``pipeline_identity`` import
+    # covers the call (the lazy import here was redundant).
     return pipeline_identity._account_create_from_spec(spec, notes)
 
 
@@ -3194,7 +3188,9 @@ def _commit_bank(
         if leg is not None and leg.category in transfer_names
     ]
     if transfer_legs:
-        process_csv_service.pair_legs(db, transfer_legs, cross_account=True)
+        # §12.7zzz slice 4: the pairing stage's driver lives in the spine
+        # (``api/pipeline/pair``) — the same home as the algorithm.
+        pipeline_pair.pair_legs(db, transfer_legs, cross_account=True)
     return (
         accumulator.imported,
         accumulator.skipped_duplicates,
@@ -3606,39 +3602,17 @@ def process_bank(
     for (_day, _amount), members in grouped.items():
         if len(members) < 2:
             continue
-        plans = derive.cross_account_pair_plan(
-            [
-                (
-                    member[1],
-                    member[3],
-                    member[0].leg
-                    if member[0].leg in (derive.LEG_OUTFLOW, derive.LEG_INFLOW)
-                    else None,
-                )
-                for member in members
-            ]
+        # §12.7zzz slice 4: the plan→stamp core lives in the pairing
+        # stage (``pipeline_pair.stamp_cross_account``) — shared with
+        # the preview bridge's re-pair so the two can never drift.
+        transfers_created += pipeline_pair.stamp_cross_account(
+            [member[0] for member in members],
+            members,
+            transfer_names,
+            amount_of=lambda member: member[1],
+            identity_of=lambda member: member[3],
+            line_of=lambda member: member[2],
         )
-        # Every member of a multi-member key re-derives its leg from THIS
-        # pass — the group plan's stamps lose. Reset first (the displaced
-        # legs keep the neutral stamp below); a USER-SEEDED leg keeps its
-        # own value (``leg_seeded`` — ``stamp_pairs`` protects it). The
-        # shared ``stamp_pairs`` then stamps the pairs (the unseeded
-        # partner receives the pair's complement).
-        for member in members:
-            member[0].leg_partner_line = None
-            if not member[0].leg_seeded:
-                member[0].leg = derive.LEG_TRANSFER
-        row_list = [member[0] for member in members]
-        pair_plans = [
-            derive.PairPlan(outflow_index=out_index, inflow_index=in_index)
-            for out_index, in_index in plans
-        ]
-        partner_by_index = derive.stamp_pairs(row_list, pair_plans, transfer_names)
-        for index, member in enumerate(members):
-            partner = partner_by_index.get(index)
-            if partner is not None:
-                member[0].leg_partner_line = members[partner][2]
-        transfers_created += len(pair_plans)
     return ImportProcessResponse(
         rows=planned_rows,
         importable=importable,
