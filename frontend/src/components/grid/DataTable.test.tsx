@@ -65,14 +65,45 @@ describe("DataTable", () => {
   });
 
   it("filters rows through the global search (case-insensitive contains)", () => {
-    // §12.7zs: the global search is the ONLY filter — the per-column
-    // filter Inputs are gone.
     renderTable();
     fireEvent.change(screen.getByLabelText("Search all columns"), {
       target: { value: "bonus" },
     });
     expect(screen.getByText("Linus")).toBeInTheDocument();
     expect(screen.queryByText("Ada")).not.toBeInTheDocument();
+  });
+
+  it("filters rows through the per-column input (case-insensitive contains)", () => {
+    // §12.7zzz17: the per-column filters are RESTORED on the header cell —
+    // the user's 2026-12-29 call: the filter belongs ON the column header,
+    // and the import review flow narrows per column. The global search
+    // stays beside them (grid-wide, not column-bound).
+    renderTable();
+    fireEvent.change(screen.getByLabelText("Filter Category"), {
+      target: { value: "bonus" },
+    });
+    expect(screen.getByText("Linus")).toBeInTheDocument();
+    expect(screen.queryByText("Ada")).not.toBeInTheDocument();
+    // The search box is untouched — the column filter is independent.
+    expect(screen.getByLabelText("Search all columns")).toHaveValue("");
+  });
+
+  it("omits the filter input on a display column", () => {
+    // §12.7zs: computed/action columns (no accessor) never get a filter —
+    // the column contract has no value to filter.
+    const columns: DataTableColumn<Person>[] = [
+      { id: "name", header: "Name", accessor: (row) => row.name },
+      { id: "actions", header: "Actions", cell: () => <span>—</span> },
+    ];
+    render(
+      <DataTable
+        data={PEOPLE}
+        columns={columns}
+        getRowId={(row) => String(row.id)}
+      />,
+    );
+    expect(screen.getByLabelText("Filter Name")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Filter Actions")).not.toBeInTheDocument();
   });
 
   it("sorts a column on header click (aria-sort flips)", () => {
@@ -194,6 +225,30 @@ describe("DataTable", () => {
     expect(screen.queryByText("Person 11")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     expect(screen.getByText("Person 11")).toBeInTheDocument();
+  });
+
+  it("offers the caller's pageSizes in the rows-per-page select (§12.7zzz17)", () => {
+    // The wider import-grid sizes (10/25/50/100) ride the grid's own
+    // pageSizes prop — the footer offers EVERY declared size.
+    const many: Person[] = Array.from({ length: 25 }, (_, index) => ({
+      id: index + 1,
+      name: `Person ${index + 1}`,
+      category: "Salary",
+      amount: "1.00",
+    }));
+    renderTable({ data: many, pageSizes: [10, 25, 50, 100] });
+    const select = screen.getByRole("combobox", { name: "Rows per page" });
+    expect(select).toBeInTheDocument();
+    // The initial page size stays the smallest (10) — the whole set of
+    // options is what the grid declares. (The footer text is split across
+    // elements — match the count portion.)
+    expect(screen.getByText(/10 of 25 rows/)).toBeInTheDocument();
+    expect(screen.getByText(/page 1 of 3/)).toBeInTheDocument();
+    // Selecting 100 renders all 25 rows on one page.
+    fireEvent.click(select);
+    fireEvent.click(screen.getByRole("option", { name: "100 / page" }));
+    expect(screen.getByText(/25 of 25 rows/)).toBeInTheDocument();
+    expect(screen.getByText(/page 1 of 1/)).toBeInTheDocument();
   });
 
   it("selects rows and reports the selection count", () => {

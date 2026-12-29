@@ -744,6 +744,10 @@ export function CsvImportItem({
                 item.legOverrides ?? {},
               )}
               height={420}
+              // §12.7zzz17: the import grid's review flow wants whole
+              // statements on screen — the wider page sizes join the
+              // default 10/25/50.
+              pageSizes={[10, 25, 50, 100]}
               emptyMessage="No rows parsed from this file."
               editable
               onBulkApply={(rows, columnId, value) => {

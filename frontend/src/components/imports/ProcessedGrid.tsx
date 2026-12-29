@@ -312,6 +312,9 @@ export function ProcessedGrid({
         data={rows}
         columns={columns}
         height={height}
+        // §12.7zzz17: the import grid's review flow wants whole statements
+        // on screen — the wider page sizes join the default 10/25/50.
+        pageSizes={[10, 25, 50, 100]}
         editable
         getRowId={(row) => String(rowKeyOf(row))}
         onSelectionChange={(selected) =>

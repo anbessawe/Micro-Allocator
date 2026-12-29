@@ -3,9 +3,11 @@
  *
  * A headless TanStack Table v9 grid rendered with the app's own shadcn-style
  * primitives: a select-all/row-checkbox selection column, the GLOBAL search
- * box (the only filter — §12.7zs removed the per-column filter Inputs: with
- * a search present they were redundant), sortable headers, client-side
- * pagination (10/25/50), and — on `editable` grids — in-place cell editing
+ * box + the per-column filter Inputs (§12.7zzz17 restored them: the import
+ * grid's review flow needs per-column narrowing; the user's 2026-12-25
+ * "redundant" call applied to the report grids), sortable headers,
+ * client-side pagination (10/25/50 — grids may pass wider ``pageSizes``),
+ * and — on `editable` grids — in-place cell editing
  * (click a cell → a dropdown of the column's options) plus a bulk-apply
  * action bar ("{n} selected · [Apply …] · Clear").
  *
@@ -186,6 +188,14 @@ export interface DataTableColumn<T extends RowData> {
   sortType?: "number" | "text";
   /** Widen this column's cell (a rough flex weight; the grid is table-auto). */
   width?: "sm" | "md" | "lg";
+  /**
+   * §12.7zs removed the per-column filter Inputs (the global search was
+   * the only filter); §12.7zzz17 RESTORES them on the grid header cell —
+   * the import grid's review flow narrows per column. This flag keeps the
+   * escape hatch: a computed/action column (no accessor) never gets a
+   * filter, and a caller can opt out explicitly.
+   */
+  filterable?: boolean;
 }
 
 export interface DataTableProps<T extends RowData> {
@@ -320,17 +330,42 @@ function internalColumns<T extends RowData>(
   ) as ColumnDef<DataTableFeatures, InternalRow, any>[];
 }
 
+/**
+ * §12.7zzz17: the per-column filter's datalist values — the column's
+ * DISTINCT non-empty values over the CURRENT data rows (the user's typed
+ * filter can narrow the grid but the datalist always offers the full
+ * option set). Computed/action columns (no accessor) have none.
+ */
+function distinctValues<T extends RowData>(
+  data: T[],
+  column: DataTableColumn<T>,
+): string[] {
+  if (column.accessor === undefined) return [];
+  const values = new Set<string>();
+  for (const row of data) {
+    const value = column.accessor(row);
+    if (value === null || value === undefined || value === "") continue;
+    values.add(String(value));
+  }
+  return [...values].sort((left, right) => left.localeCompare(right));
+}
+
 /** One sortable header cell — the toggle handler lives on the column.
- *  §12.7zs: the per-column filter Inputs are gone (the global search box
- *  on its own line covers filtering — the user's 2026-12-25 call: with a
- *  search present the column filters were redundant). The header is
- *  header-only now. */
+ *  §12.7zs removed the per-column filter Inputs (the global search box on
+ *  its own line covered filtering); §12.7zzz17 RESTORES them — the user's
+ *  2026-12-29 call: the filter belongs ON the column header, not on a
+ *  crowded filter-row line above the grid, and the import review flow
+ *  narrows per column. The Input's width matches the column's cell class
+ *  so the header stays aligned with the body. */
 function SortableHeader<T extends RowData>({
   column,
   table,
+  filterInput,
 }: {
   column: DataTableColumn<T>;
   table: TanStackTable<DataTableFeatures, InternalRow>;
+  /** The header's filter control (null = no filter for this column). */
+  filterInput: React.ReactNode;
 }) {
   const internal = table.getColumn(column.id);
   const sorted = internal?.getIsSorted() ?? false;
@@ -362,6 +397,7 @@ function SortableHeader<T extends RowData>({
       ) : (
         column.header
       )}
+      {filterInput !== null && <div className="mt-1">{filterInput}</div>}
     </th>
   );
 }
@@ -664,6 +700,12 @@ export function DataTable<T extends RowData>({
   const [pageIndex, setPageIndex] = useState(0);
   const [pageSize, setPageSize] = useState<number>(sizes[0] ?? 10);
   const [globalFilter, setGlobalFilter] = useState("");
+  // §12.7zzz17: the per-column filters ride the grid header cells — one
+  // {id, value} entry per filtered column (the value is the typed string;
+  // the includesString filterFn narrows case-insensitively).
+  const [columnFilters, setColumnFilters] = useState<
+    { id: string; value: unknown }[]
+  >([]);
   const [rowSelection, setRowSelection] = useState<Record<string, true>>({});
   const [sorting, setSorting] = useState<{ id: string; desc: boolean }[]>([]);
   const [editingCell, setEditingCell] = useState<string | null>(null);
@@ -677,6 +719,7 @@ export function DataTable<T extends RowData>({
     getRowId: (row: InternalRow) => getRowId(row as T),
     state: {
       pagination: { pageIndex, pageSize },
+      columnFilters,
       globalFilter,
       rowSelection,
       sorting,
@@ -688,6 +731,11 @@ export function DataTable<T extends RowData>({
           : updater;
       setPageIndex(next.pageIndex);
       setPageSize(next.pageSize);
+    },
+    onColumnFiltersChange: (updater) => {
+      setColumnFilters(
+        typeof updater === "function" ? updater(columnFilters) : updater,
+      );
     },
     onGlobalFilterChange: setGlobalFilter,
     onRowSelectionChange: (updater) => {
@@ -894,13 +942,61 @@ export function DataTable<T extends RowData>({
                       }
                     />
                   )}
-                  {columns.map((column) => (
-                    <SortableHeader
-                      key={column.id}
-                      column={column}
-                      table={table}
-                    />
-                  ))}
+                  {columns.map((column) => {
+                    const filterable =
+                      column.filterable ?? column.accessor !== undefined;
+                    if (!filterable) {
+                      return (
+                        <SortableHeader
+                          key={column.id}
+                          column={column}
+                          table={table}
+                          filterInput={null}
+                        />
+                      );
+                    }
+                    const values = distinctValues(data, column);
+                    const current =
+                      columnFilters.find(
+                        (filter) => filter.id === column.id,
+                      )?.value ?? "";
+                    return (
+                      <SortableHeader
+                        key={column.id}
+                        column={column}
+                        table={table}
+                        filterInput={
+                          <>
+                            <Input
+                              aria-label={`Filter ${column.header}`}
+                              placeholder={column.header}
+                              value={String(current)}
+                              list={values.length > 0 ? `dtl-${column.id}` : undefined}
+                              onChange={(event) => {
+                                const next = event.target.value;
+                                setColumnFilters((prev) => {
+                                  const rest = prev.filter(
+                                    (filter) => filter.id !== column.id,
+                                  );
+                                  return next === ""
+                                    ? rest
+                                    : [...rest, { id: column.id, value: next }];
+                                });
+                              }}
+                              className="h-7"
+                            />
+                            {values.length > 0 && (
+                              <datalist id={`dtl-${column.id}`}>
+                                {values.map((value) => (
+                                  <option key={value} value={value} />
+                                ))}
+                              </datalist>
+                            )}
+                          </>
+                        }
+                      />
+                    );
+                  })}
                   {onRowEdit !== undefined && <th scope="col" className="w-px" />}
                 </tr>
               </thead>
