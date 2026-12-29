@@ -32,7 +32,6 @@ import {
   deriveAccountNumberLabel,
   deriveAccountTypeLabel,
   deriveBoundLabel,
-  deriveDestination,
   deriveDirectionLabel,
   deriveInstitutionLabel,
   deriveLegLabel,
@@ -197,10 +196,11 @@ const BUCKET_OPTIONS: { value: string; label: string }[] = [
 interface GridRow extends Transaction {
   /** The display name of the bound account ("Unbound" when null). */
   account_label: string;
-  /** §12.7zxy: the destination — the VIEW-TAB membership the row
-   *  filters on (``deriveDestination``); §12.7zzy: the "Goes to" column
-   *  moved to ``account_name_label`` (the bound account's name), the
-   *  destination stays the tabs'/chips' vocabulary. */
+  /** §12.7zzz14: the destination — the VIEW-TAB membership the row
+   *  filters on, computed SERVER-SIDE (the row's ``destination`` field,
+   *  ``classify.world_for``'s structural-first precedence); §12.7zzy: the
+   *  "Goes to" column moved to ``account_name_label`` (the bound
+   *  account's name), the destination stays the tabs'/chips' vocabulary. */
   destination: string;
   /** §12.7zzy: the "Goes to" COLUMN's display label — the row's
    *  BOUND-ACCOUNT NAME (``deriveAccountNameLabel``: the account the
@@ -346,10 +346,12 @@ export function AllTransactionsTab() {
       return {
         ...tx,
         account_label: account !== undefined ? accountDisplayName(account) : "Unbound",
-        // §12.7zxy: the structural-first derivation — the pair link /
-        // bucket / account kind decide first; the seeded category names
-        // are the legacy fallback (the shared module's one rule).
-        destination: deriveDestination(tx, account?.kind, transferNames),
+        // §12.7zzz14: the destination comes from the SERVER — the row's
+        // ``destination`` field (classify.world_for's structural-first
+        // precedence, computed once per list response). The view tabs
+        // filter on it; the "Goes to" column reads ``account_name_label``
+        // (the bound account's name — §12.7zzy, two labels one row).
+        destination: tx.destination ?? "Payments",
         // §12.7zzy: the "Goes to" COLUMN is the bound-ACCOUNT name (the
         // user's ask: "the goes to shows us the account name for example
         // capital one") — the destination above stays the tabs'/chips'

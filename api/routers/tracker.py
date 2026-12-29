@@ -122,9 +122,18 @@ def get_transactions(
 ) -> List[TransactionResponse]:
     try:
         rows = tracker_service.list_transactions(db, start, end, category)
+        # §12.7zzz14: the world derivation is server-side — every row's
+        # ``destination`` is the grid's view-tab membership, computed
+        # through the ONE precedence table (classify.world_for).
+        worlds = tracker_service.destination_map(db, rows)
     except ValueError as exc:
         raise bad_request(exc) from exc
-    return [TransactionResponse.model_validate(row) for row in rows]
+    responses = []
+    for row in rows:
+        response = TransactionResponse.model_validate(row)
+        response.destination = worlds.get(row.id)
+        responses.append(response)
+    return responses
 
 
 @router.post(

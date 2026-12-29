@@ -107,6 +107,26 @@ def test_update_transaction_edits_in_place(client: TestClient) -> None:
     assert listed[0]["description"] == "MOVED ROW"
 
 
+def test_transaction_list_carries_the_server_destination(client: TestClient) -> None:
+    """§12.7zzz14: ``GET /api/tracker/transactions`` computes each row's
+    ``destination`` SERVER-SIDE (``classify.world_for``'s structural-first
+    precedence) — the grid's view tabs read the server value instead of
+    re-deriving it client-side. A negative non-transfer row files under
+    Payments; a positive one under Incomes."""
+    _login(client)
+    payment = _create_row(client, amount="-50.00", category="Groceries")
+    income = _create_row(client, amount="2500.00", category="Salary")
+
+    listed = {row["id"]: row for row in client.get("/api/tracker/transactions").json()}
+    assert listed[payment["id"]]["destination"] == "Payments"
+    assert listed[income["id"]]["destination"] == "Incomes"
+    # A loan-bucket row files under Loans whatever its category (the
+    # bucket is the explicit servicing tag — the precedence's first rule).
+    loan = _create_row(client, amount="-900.00", category="Debt Payments", bucket="loan")
+    listed = {row["id"]: row for row in client.get("/api/tracker/transactions").json()}
+    assert listed[loan["id"]]["destination"] == "Loans"
+
+
 def test_update_transaction_sign_mismatch_is_rejected(client: TestClient) -> None:
     """A payment row cannot flip to a positive amount without a sign class."""
     _login(client)

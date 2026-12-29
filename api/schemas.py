@@ -538,6 +538,15 @@ class TransactionResponse(BaseModel):
     #: §12.7zvv: the last-edit timestamp (the grid's Audit column —
     #: "Imported … · edited …"); null until the row is first edited.
     updated_at: Optional[datetime] = None
+    #: §12.7zzz14: the row's WORLD — the tab membership the grid's view
+    #: tabs filter on (``Incomes``/``Payments``/``Loans``/``Mortgages``/
+    #: ``Refunds``/``Transfers``). Computed SERVER-SIDE through
+    #: :func:`api.pipeline.classify.world_for` (the structural-first
+    #: precedence: loan bucket → pair link → account kind → the card
+    #: family split → the pre-pairing transfer gate → the legacy category
+    #: names → the sign split) — the backend is the ONE source, the grid
+    #: reads it instead of re-deriving client-side.
+    destination: Optional[str] = None
 
 
 class IncomeAllocationEntry(BaseModel):

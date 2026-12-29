@@ -164,6 +164,12 @@ export interface Transaction {
   /** §12.7zvv: the last-edit timestamp (the grid's Audit column —
    *  "Imported … · edited …"); null until the row is first edited. */
   updated_at?: string | null;
+  /** §12.7zzz14: the row's WORLD — the tab-membership label
+   *  (``Incomes``/``Payments``/``Loans``/``Mortgages``/``Refunds``/
+   *  ``Transfers``), computed SERVER-SIDE (``classify.world_for``); the
+   *  grid's view tabs filter on it. Absent on a response that predates
+   *  the server-side derivation. */
+  destination?: string | null;
 }
 
 /**

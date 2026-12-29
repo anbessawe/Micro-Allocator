@@ -264,6 +264,36 @@ def test_world_for_the_structural_precedence(session: Session) -> None:
     assert classify.world_for("Salary", Decimal("2500.00"), None, None, transfers) == "Incomes"
 
 
+def test_world_for_the_pair_link_wins_over_every_signal(session: Session) -> None:
+    """§12.7zzz14: the pair link (``paired=True``) files the row under
+    Transfers over EVERY other signal — the audit's fork: the frontend's
+    ``deriveDestination`` had the branch, the backend's did not. A paired
+    leg on a mortgage-kind account, a loan-bucketed row, a card positive
+    — all read Transfers once the pair exists (the Transfer row is the
+    truth; nobody sums the legs)."""
+    card = _make_account(session, "Capital One", "credit_card", "20261220")
+    mortgage = _make_account(session, "NewRez", "mortgage", "555")
+    transfers = frozenset({"Transfers"})
+    assert (
+        classify.world_for("Transfers", Decimal("-300.00"), "payment", mortgage, transfers, paired=True)
+        == "Transfers"
+    )
+    assert (
+        classify.world_for("Transfers", Decimal("2000.00"), "loan", None, transfers, paired=True)
+        == "Loans"
+    )
+    assert (
+        classify.world_for("Merchandise", Decimal("25.91"), "deposit", card, transfers, paired=True)
+        == "Transfers"
+    )
+    # Unpaired: the same rows fall to the structural precedence (the
+    # pair link is the ONLY thing that claims Transfers).
+    assert (
+        classify.world_for("Transfers", Decimal("-300.00"), "payment", mortgage, transfers)
+        == "Mortgages"
+    )
+
+
 # --- step 7: the pairing facade -------------------------------------------
 
 

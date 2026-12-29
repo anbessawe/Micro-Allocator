@@ -194,6 +194,9 @@ function stubApiGet(overrides: Record<string, unknown> = {}) {
         // §12.7zxs: the provenance columns ride the fixtures — the
         // grid renders ID / Imported-from / Audit from them.
         import_batch_id: 7,
+        // §12.7zzz14: the destination is SERVER-COMPUTED — the grid's
+        // view tabs read it (the grocery row: Payments).
+        destination: "Payments",
         created_at: "2026-12-20T08:00:00",
       },
       {
@@ -215,6 +218,9 @@ function stubApiGet(overrides: Record<string, unknown> = {}) {
         direction: "inflow",
         financial_institution_id: 1,
         import_batch_id: 7,
+        // §12.7zzz14: the paired leg files under Transfers (the pair
+        // link wins over every other signal).
+        destination: "Transfers",
         created_at: "2026-12-18T08:00:00",
       },
     ],
@@ -437,6 +443,8 @@ describe("BankingReportTab", () => {
           account_id: 1,
           source_id: null,
           bucket: "payment",
+          // §12.7zzz14: the server-computed destination.
+          destination: "Payments",
         },
         {
           id: 2,
@@ -451,6 +459,8 @@ describe("BankingReportTab", () => {
           account_id: 1,
           source_id: null,
           bucket: "loan",
+          // §12.7zzz14: the loan bucket files under Loans.
+          destination: "Loans",
         },
       ],
     });

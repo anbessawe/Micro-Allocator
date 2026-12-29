@@ -32,6 +32,7 @@ from api.schemas import (
 
 from api.services import incomes as incomes_service
 from api.services import category_policy as policy_module
+from api.pipeline import classify as pipeline_classify
 
 ZERO = Decimal("0.00")
 PCT = Decimal("0.01")
@@ -400,6 +401,50 @@ def list_transactions(
         stmt = stmt.where(Transaction.category == category)
     stmt = stmt.order_by(Transaction.date.desc(), Transaction.id.desc())
     return list(db.scalars(stmt).all())
+
+
+def destination_map(
+    db: Session, transactions: List[Transaction]
+) -> Dict[int, str]:
+    """§12.7zzz14: each transaction's WORLD — the tab-membership label.
+
+    The backend's ONE home for the destination derivation: every row's
+    ``transfer_pair_id``/``bucket``/bound-account state resolves through
+    :func:`api.pipeline.classify.world_for` (the structural-first
+    precedence table), so the grid's view tabs, tallies and filters read
+    ONE server-computed string instead of re-deriving client-side.
+
+    Two queries total regardless of the row count: the transfer-category
+    names (the pre-pairing gate's membership test) and the bound accounts
+    (the kind branch). A row whose account is missing from the accounts
+    table (a stale FK) degrades to ``account=None`` — the derivation
+    treats it as unbound, never a crash.
+    """
+    if not transactions:
+        return {}
+    transfers = policy_module.transfer_names(db)
+    account_ids = {
+        row.account_id
+        for row in transactions
+        if row.account_id is not None
+    }
+    accounts_by_id: Dict[int, Account] = {}
+    if account_ids:
+        for account in db.scalars(
+            select(Account).where(Account.id.in_(account_ids))
+        ).all():
+            accounts_by_id[account.id] = account
+    worlds: Dict[int, str] = {}
+    for row in transactions:
+        worlds[row.id] = pipeline_classify.world_for(
+            row.category,
+            row.amount,
+            row.bucket,
+            accounts_by_id.get(row.account_id) if row.account_id else None,
+            transfers,
+            paired=row.transfer_pair_id is not None,
+        )
+    return worlds
 
 
 def delete_transaction(db: Session, transaction_id: int) -> bool:

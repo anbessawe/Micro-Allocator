@@ -165,6 +165,7 @@ def world_for(
     bucket: Optional[str],
     account: Optional[Account],
     transfer_names: frozenset,
+    paired: bool = False,
 ) -> str:
     """The row's WORLD — the tab membership, one precedence table.
 
@@ -176,21 +177,25 @@ def world_for(
     1. the ``loan`` bucket → **Loans** (debt servicing, whatever the
        category says);
     2. a ``transfer_pair_id`` → **Transfers** (the pair link wins over
-       every other signal — the caller passes the row's pair state
-       through ``bucket``/the pair link; at classification time the pair
-       link is the STAMPED ``leg`` — a paired leg carries outflow/inflow);
+       every other signal — the caller passes the pair state through
+       ``paired``; at classification time the pair link is the STAMPED
+       ``leg`` — a paired leg carries outflow/inflow);
     3. a bound MORTGAGE-kind account → **Mortgages**;
     4. a bound CREDIT-CARD account + a POSITIVE amount → the CARD FAMILY
        split: the transfer-family positives (the card-payment family)
        file under **Loans** (debt servicing — the card's world), the rest
        (the refund family: the ``Refund`` category / a non-transfer
        positive) under **Refunds** (§12.7zzz);
-    5. the legacy category names: ``Mortgage`` → **Mortgages**,
+    5. the pre-pairing transfer gate: a transfer-category row with a
+       POSITIVE amount and no pair link → **Transfers**;
+    6. the legacy category names: ``Mortgage`` → **Mortgages**,
        ``Debt Payments`` → **Loans**, ``Refund`` → **Refunds**;
-    6. ``amount > 0`` → **Incomes**, ``amount < 0`` → **Payments**.
+    7. ``amount > 0`` → **Incomes**, ``amount < 0`` → **Payments**.
     """
     if bucket == "loan":
         return "Loans"
+    if paired:
+        return "Transfers"
     kind = account.kind if account is not None else None
     if kind == "mortgage":
         return "Mortgages"
