@@ -52,15 +52,23 @@ def _rebuild_income_allocations(cascade: bool) -> None:
 
     Skips when the table is absent: the 0023 fixture builds a HAND-MADE
     0022-era schema (kv_state + app_settings + alembic_version only), so
-    the copy has nothing to copy.
+    the copy has nothing to copy. The existence probe is dialect-aware
+    (``sqlite_master`` on SQLite, ``information_schema`` on PostgreSQL —
+    prod runs Postgres).
     """
     conn = op.get_bind()
-    if conn.execute(
-        sa.text(
+    dialect = conn.dialect.name
+    if dialect == "sqlite":
+        probe = (
             "SELECT 1 FROM sqlite_master WHERE type='table' "
             "AND name='income_allocations'"
         )
-    ).fetchone() is None:
+    else:
+        probe = (
+            "SELECT 1 FROM information_schema.tables "
+            "WHERE table_name = 'income_allocations'"
+        )
+    if conn.execute(sa.text(probe)).fetchone() is None:
         return
     on_delete = "ON DELETE CASCADE" if cascade else ""
     conn.execute(sa.text("PRAGMA foreign_keys=OFF"))
