@@ -821,6 +821,16 @@ cd frontend && npx tsc --noEmit && npx vitest run && npm run build
 
 ---
 
+### 12.7zzz7 — the kind suggestion joins the identity stage (slice 7) (2026-12-28)
+
+- **Motivation:** the last parked item from the slice-5 scoping — the §12.7zf kind suggestion (``_suggest_account_kinds`` + ``_classify_account_type`` + ``_ACCOUNT_PRODUCT_KINDS``, ~90 lines in ``process_doc.py``) belongs to the identity stage: it answers the OTHER direction of a label's identity (label→kind, next to label→account). The identity stage now covers both.
+- **`api/pipeline/identity.py`** gains the chain: ``ACCOUNT_PRODUCT_KINDS`` (the §12.7zf product phrases, moved from process_doc) + ``suggest_kind(text)`` (the pure product-phrase → generic-keyword scan) + ``suggest_account_kinds(account_type, labels)`` (the per-label chain: product hint → ``spec_from_label`` → keyword scan; the accounts service stays a LAZY import — the stage's existing cycle rule). The signature drops the ``BankStatementFields`` dependency: the caller passes the statement's ``account_type`` string, so the stage imports nothing from the document service.
+- **`api/vocabulary.py`** gains ``ACCOUNT_KIND_KEYWORDS`` (the D11 keyword table, moved from ``accounts.py``); the accounts service re-exports it under ``_ACCOUNT_KIND_KEYWORDS`` (its parser reads its own module's name) and the identity stage reads the vocabulary directly — no private-name reach.
+- **`process_doc.py`**: the three definitions become thin delegates (``_suggest_account_kinds`` → ``pipeline_identity.suggest_account_kinds``, ``_classify_account_type`` → ``suggest_kind``, ``_ACCOUNT_PRODUCT_KINDS`` → the re-export). One call site (:2233) unchanged — the public shape (the preview's ``suggested_kinds``) is untouched.
+- **Tests:** the three ``suggested_kinds`` API pins (test_api_documents.py) cover the moved chain end-to-end — no re-pointing needed. **695 backend / 784 frontend**, ruff + tsc + build clean. No migration, no frontend change.
+
+---
+
 ## 12.x — where the rest lives
 
 - **Rehaul records (S1–S5 + the pair_legs/mortgage-sniff/CI fixes + the auto-create slice + the password/runner/bind-batch/PeriodPicker slices):** `architecturalnotes.md` §12 (the single source of truth for the rehaul narrative).

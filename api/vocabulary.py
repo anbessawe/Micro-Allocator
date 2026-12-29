@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import re
 from decimal import Decimal
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 #: The label forms that mean "an account of this kind" — the generic
 #: export labels a user types when the file carries no account identity
@@ -52,6 +52,32 @@ KIND_LABELS: Dict[str, str] = {
     "investment": "investment",
     "employer": "employer",
 }
+
+#: Kind keywords scanned (case-insensitive) when parsing a statement
+#: account label into an :class:`AccountSpec` AND when suggesting a kind
+#: for a label the deterministic parser cannot read (§12.7zf's
+#: ``_classify_account_type``). The order matters: the first keyword
+#: found wins, so "credit card" is checked before "card" and "money
+#: market" before "savings".
+#:
+#: §12.7zzz7: MOVED from ``api.services.accounts._ACCOUNT_KIND_KEYWORDS``
+#: — the accounts service re-exports it (its D11 parser reads the same
+#: table) and the identity stage's kind suggestion reads it WITHOUT
+#: reaching into the accounts service's private name.
+ACCOUNT_KIND_KEYWORDS: Tuple[Tuple[str, str], ...] = (
+    ("credit card", "credit_card"),
+    ("credit", "credit_card"),
+    ("savings", "savings"),
+    ("shares", "savings"),
+    ("money market", "savings"),
+    ("checking", "checking"),
+    ("card", "credit_card"),
+    ("mortgage", "mortgage"),
+    ("loan", "mortgage"),
+    ("investment", "investment"),
+    ("brokerage", "investment"),
+    ("401", "investment"),
+)
 
 #: §12.7zo + §12.7zq: the account-kind → SIGN-AWARE transaction-bucket
 #: mapping — the bucket tags the row's DIRECTION inside the account world

@@ -18,6 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from api.database import money, parse_decimal
+from api.vocabulary import ACCOUNT_KIND_KEYWORDS
 from api.models import (
     Account,
     FinancialInstitution,
@@ -273,20 +274,11 @@ def find_account(
 #: label into an :class:`AccountSpec`. The order matters: the first keyword
 #: found wins, so "credit card" is checked before "card" and "money market"
 #: before "savings".
-_ACCOUNT_KIND_KEYWORDS: Tuple[Tuple[str, str], ...] = (
-    ("credit card", "credit_card"),
-    ("credit", "credit_card"),
-    ("savings", "savings"),
-    ("shares", "savings"),
-    ("money market", "savings"),
-    ("checking", "checking"),
-    ("card", "credit_card"),
-    ("mortgage", "mortgage"),
-    ("loan", "mortgage"),
-    ("investment", "investment"),
-    ("brokerage", "investment"),
-    ("401", "investment"),
-)
+#:
+#: §12.7zzz7: MOVED to ``api.vocabulary.ACCOUNT_KIND_KEYWORDS`` (the
+#: identity stage's kind suggestion reads the same table) — this name stays
+#: as the re-export so the D11 parser below reads its own module's name.
+_ACCOUNT_KIND_KEYWORDS: Tuple[Tuple[str, str], ...] = ACCOUNT_KIND_KEYWORDS
 
 #: §12.7w: the kind-noise words that ride on a bare 16-digit card number
 #: without changing its read ("BOA Visa 4400 6600 2720 2802"). Kept only

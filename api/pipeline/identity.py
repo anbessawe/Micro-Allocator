@@ -23,17 +23,103 @@ cycle).
 
 from __future__ import annotations
 
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 from sqlalchemy.orm import Session
 
 from api.models import Account
 from api.schemas import AccountCreate, AccountResponse
-from api.vocabulary import KIND_LABELS  # §12.7zzz5: the pure home; re-exported.
+from api.vocabulary import ACCOUNT_KIND_KEYWORDS, KIND_LABELS  # §12.7zzz5: the pure home; re-exported.
 
 #: The auto-create notes each path stamps on the account it creates.
 CSV_IMPORT_NOTES = "Auto-created from an imported CSV/statement label."
 STATEMENT_IMPORT_NOTES = "Auto-created from an imported statement label."
+
+#: §12.7zf: product-name phrases whose presence in the statement's
+#: ``account_type`` implies a kind even when the phrase carries no generic
+#: keyword — BOA's "Adv Plus Banking" is a CHECKING product, and the
+#: digits-only label ("3340 2895 5110") gives the deterministic parser no
+#: keyword to work with. Checked before the generic keywords so a product
+#: name can never be misread.
+#:
+#: §12.7zzz7: MOVED from ``process_doc._ACCOUNT_PRODUCT_KINDS`` — the
+#: kind suggestion is the identity stage's second direction (label→kind,
+#: next to label→account).
+ACCOUNT_PRODUCT_KINDS: Tuple[Tuple[str, str], ...] = (
+    ("adv plus banking", "checking"),
+    ("advantage banking", "checking"),
+    ("advantageplus banking", "checking"),
+    ("interest checking", "checking"),
+    ("premium banking", "checking"),
+    ("relation banking", "checking"),
+)
+
+
+def suggest_kind(text: str) -> Optional[str]:
+    """Map free-text product/type words to an account kind, or ``None``.
+
+    §12.7zf's ``_classify_account_type`` moved here (§12.7zzz7): checks
+    the product phrases first (:data:`ACCOUNT_PRODUCT_KINDS` — a product
+    name wins over a generic keyword), then the generic keyword scan
+    (:data:`api.vocabulary.ACCOUNT_KIND_KEYWORDS`, ordered most-specific
+    first). Case-insensitive, fail-safe: ``None`` on empty text or no hit.
+    """
+    lowered = " ".join((text or "").lower().split())
+    if not lowered:
+        return None
+    for phrase, kind in ACCOUNT_PRODUCT_KINDS:
+        if phrase in lowered:
+            return kind
+    for keyword, kind in ACCOUNT_KIND_KEYWORDS:
+        if keyword in lowered:
+            return kind
+    return None
+
+
+def suggest_account_kinds(
+    account_type: Optional[str], labels: Sequence[str]
+) -> List[Optional[str]]:
+    """§12.7zf: the suggested account kind per statement account label.
+
+    Moved from ``process_doc._suggest_account_kinds`` (§12.7zzz7) — the
+    identity stage now answers BOTH directions of a label's identity:
+    label→account (:func:`match_labels`) and label→kind. The suggestion
+    answers "what type of account is this?" when the deterministic label
+    parser (``spec_from_label``) cannot: a digits-only BOA label carries
+    no kind keyword, so the user had to pick "savings" manually. Two
+    sources, in order:
+
+    1. The statement's OWN product/type words (``account_type`` — e.g.
+       "Adv Plus Banking", "EveryDay Checking", "Membership Savings").
+       A product phrase in :data:`ACCOUNT_PRODUCT_KINDS` wins, else the
+       first generic kind keyword hit ("checking"/"savings"/"credit"/
+       "investment" …).
+    2. The label itself (the same keyword scan the D11 parser runs) — a
+       combined statement's per-row section headings ("Navy Federal
+       Membership Savings - …") carry their own kind words.
+
+    Returns one entry per label (aligned 1:1 with ``labels``); ``None``
+    when neither source identifies a kind (the form keeps its default).
+    Never raises.
+    """
+    from api.services import accounts as accounts_service
+
+    product_hint = suggest_kind(account_type or "")
+    results: List[Optional[str]] = []
+    for label in labels:
+        suggestion: Optional[str] = None
+        if product_hint is not None:
+            suggestion = product_hint
+        else:
+            parsed = accounts_service.spec_from_label(label)
+            if parsed is not None and parsed.kind != "other":
+                suggestion = parsed.kind
+            else:
+                label_hint = suggest_kind(label)
+                if label_hint is not None:
+                    suggestion = label_hint
+        results.append(suggestion)
+    return results
 
 
 def collapse_label(value: str) -> str:

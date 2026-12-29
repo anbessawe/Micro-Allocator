@@ -2291,14 +2291,18 @@ def _suggest_account_kinds(
 ) -> List[Optional[str]]:
     """§12.7zf: the suggested account kind per statement account label.
 
-    The suggestion answers "what type of account is this?" when the
-    deterministic label parser (``spec_from_label``) cannot: a digits-only
-    BOA label carries no kind keyword, so the user had to pick "savings"
-    manually. Two sources, in order:
+    §12.7zzz7: delegates to the pipeline's identity stage
+    (:func:`api.pipeline.identity.suggest_account_kinds`) — the stage
+    answers BOTH directions of a label's identity (label→account via
+    :func:`match_labels`, label→kind via this). The suggestion answers
+    "what type of account is this?" when the deterministic label parser
+    (``spec_from_label``) cannot: a digits-only BOA label carries no kind
+    keyword, so the user had to pick "savings" manually. Two sources, in
+    order:
 
     1. The statement's OWN product/type words (``account_type`` — e.g.
        "Adv Plus Banking", "EveryDay Checking", "Membership Savings").
-       A product phrase in :data:`_ACCOUNT_PRODUCT_KINDS` wins, else the
+       A product phrase in :data:`ACCOUNT_PRODUCT_KINDS` wins, else the
        first generic kind keyword hit ("checking"/"savings"/"credit"/
        "investment" …).
     2. The label itself (the same keyword scan the D11 parser runs) — a
@@ -2309,45 +2313,35 @@ def _suggest_account_kinds(
     when neither source identifies a kind (the form keeps its default).
     Never raises.
     """
-    from api.services import accounts as accounts_service
-
-    product_hint = _classify_account_type(fields_model.account_type or "")
-    results: List[Optional[str]] = []
-    for label in labels:
-        suggestion: Optional[str] = None
-        if product_hint is not None:
-            suggestion = product_hint
-        else:
-            parsed = accounts_service.spec_from_label(label)
-            if parsed is not None and parsed.kind != "other":
-                suggestion = parsed.kind
-            else:
-                label_hint = _classify_account_type(label)
-                if label_hint is not None:
-                    suggestion = label_hint
-        results.append(suggestion)
-    return results
+    return pipeline_identity.suggest_account_kinds(
+        fields_model.account_type, labels
+    )
 
 
 def _classify_account_type(text: str) -> Optional[str]:
     """Map free-text product/type words to an account kind, or None.
 
-    Checks the product phrases first (``adv plus banking`` → checking),
-    then the generic keyword scan (the accounts service's D11 keyword
-    list, ordered most-specific first). Case-insensitive, fail-safe.
+    §12.7zzz7: delegates to the pipeline's identity stage
+    (:func:`api.pipeline.identity.suggest_kind`) — the product phrases
+    first (``adv plus banking`` → checking), then the generic keyword
+    scan (the vocabulary's keyword list, ordered most-specific first).
+    Case-insensitive, fail-safe.
     """
-    from api.services import accounts as accounts_service
+    return pipeline_identity.suggest_kind(text)
 
-    lowered = " ".join((text or "").lower().split())
-    if not lowered:
-        return None
-    for phrase, kind in _ACCOUNT_PRODUCT_KINDS:
-        if phrase in lowered:
-            return kind
-    for keyword, kind in accounts_service._ACCOUNT_KIND_KEYWORDS:
-        if keyword in lowered:
-            return kind
-    return None
+
+#: §12.7zf: product-name phrases whose presence in the statement's
+#: ``account_type`` implies a kind even when the phrase carries no generic
+#: keyword — BOA's "Adv Plus Banking" is a CHECKING product, and the
+#: digits-only label ("3340 2895 5110") gives the deterministic parser no
+#: keyword to work with. Checked before the generic keywords so a product
+#: name can never be misread.
+#:
+#: §12.7zzz7: MOVED to ``api.pipeline.identity.ACCOUNT_PRODUCT_KINDS`` —
+#: this name stays as the re-export (the identity stage owns the chain).
+_ACCOUNT_PRODUCT_KINDS: Tuple[Tuple[str, str], ...] = (
+    pipeline_identity.ACCOUNT_PRODUCT_KINDS
+)
 
 
 def preview_document(
