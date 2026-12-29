@@ -1,8 +1,12 @@
-"""CSV bank statement preview, dedupe and commit plus merchant rules.
+"""CSV bank imports: parse, preview, plan, commit + the batch history.
 
-Every amount is parsed into :class:`decimal.Decimal` (ROUND_HALF_UP cents);
-floats never enter the math. Parsing is deterministic and AI-free; the same
-preview/commit/dedupe plumbing is intended to be reused by document imports.
+§12.7zzz19: the RULE family (the alias store, the category-resolution
+chain, the merchant-rule CRUD + re-run engine and the AI
+propose/accept gate) moved to :mod:`api.services.csv_rules` — this
+module keeps the CSV parse/mapping helpers, the preview/plan/commit
+pipeline and the batch history, and RE-EXPORTS the rule family's
+public surface at the bottom (the router/documents bridge/tests keep
+``process_csv_service.<name>`` working unchanged).
 """
 
 from __future__ import annotations
@@ -10,13 +14,12 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
-import json
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, UTC
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
+from typing import Dict, List, Literal, Optional, Sequence, Tuple
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -27,7 +30,6 @@ from api.models import (
     FinancialCategory,
     ImportBatch,
     IncomeSource,
-    KVState,
     MerchantRule,
     Transaction,
     Transfer,
@@ -36,11 +38,6 @@ from api.schemas import (
     MAX_IMPORT_ROWS,
     AccountResponse,
     AiCategorySuggestion,
-    AiCategorySuggestionRequest,
-    AiCategorySuggestionResponse,
-    CategoryCreate,
-    CategorySuggestionAcceptRequest,
-    CategorySuggestionAcceptResult,
     ImportCommitRequest,
     ImportCommitResult,
     ImportCommitRow,
@@ -50,25 +47,22 @@ from api.schemas import (
     ImportPreviewRow,
     ImportProcessRequest,
     ImportProcessResponse,
-    MerchantRuleCreate,
-    MerchantRuleResponse,
-    MerchantRuleUpdate,
     ProcessedRow,
-    RerunRuleEngineResult,
 )
 from api import vocabulary
 from api.services import derive
 from api.services import accounts as accounts_service
-from api.services import category_policy as policy_module
 from api.services.incomes import delete_allocations_for_transaction as _delete_allocations
 
 #: §12.7zzz: the import pipeline's stage spine — the identity chain (step
 #: 5) + the staged-row classifier (step 6) live in ``api/pipeline``; this
-#: module keeps the CSV-specific loaders (the category chain, the mapping
-#: resolution) and delegates the shared stages. Lazy-friendly: the spine
-#: imports NOTHING from this module at module level (its own cycle rule).
+#: module keeps the CSV-specific loaders (the mapping resolution) and
+#: delegates the shared stages + the rule family to ``csv_rules``. Lazy-
+#: friendly: the spine imports NOTHING from this module at module level
+#: (its own cycle rule).
 from api.pipeline import classify as pipeline_classify
 from api.pipeline import identity as pipeline_identity
+
 
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
@@ -87,19 +81,11 @@ _DATE_FORMATS: Tuple[str, ...] = (
 )
 _HASH_WHITESPACE = re.compile(r"\s+")
 
-#: KVState key holding the bank-category alias map: a JSON object mapping
-#: alias keys (``category_alias_key`` slugs) to
-#: ``{"bank_category": ..., "category": ...}`` records. No migration — the
-#: same table the section settings persist through.
-ALIASES_KEY = "bank_category_aliases"
 
 #: ``FinancialCategory.name`` is capped at 80 characters; proposed new
 #: category names are truncated to this limit.
 CATEGORY_NAME_MAX_LENGTH = 80
 
-
-class RuleConflictError(ValueError):
-    """Raised when a merchant rule pattern already exists (case-insensitive)."""
 
 
 def _normalize_header(value: str) -> str:
@@ -108,6 +94,7 @@ def _normalize_header(value: str) -> str:
 
 def _collapse(text: str) -> str:
     return " ".join(text.strip().split())
+
 
 
 def _parse_date(raw: str) -> Optional[date]:
@@ -340,113 +327,6 @@ category_alias_key = vocabulary.category_alias_key
 CATEGORY_STOPWORDS = vocabulary.CATEGORY_STOPWORDS
 
 
-def _read_alias_map(db: Session) -> Dict[str, Dict[str, str]]:
-    """Raw alias map from KVState; any storage problem degrades to ``{}``."""
-    row = db.get(KVState, ALIASES_KEY)
-    if row is None or not row.value:
-        return {}
-    try:
-        raw = json.loads(row.value)
-    except ValueError:
-        return {}
-    if not isinstance(raw, dict):
-        return {}
-    return raw
-
-
-def list_category_aliases(db: Session) -> List[Dict[str, str]]:
-    """Persisted bank-category aliases, sorted by bank category.
-
-    Entries whose target category no longer exists, or malformed rows
-    (missing/blank fields, non-string values), are dropped fail-safe.
-    """
-    try:
-        raw_map = _read_alias_map(db)
-    except Exception:
-        return []
-    categories = _category_map(db)
-    entries: List[Dict[str, str]] = []
-    for key, record in raw_map.items():
-        if not isinstance(key, str) or not isinstance(record, dict):
-            continue
-        bank_category = record.get("bank_category")
-        category = record.get("category")
-        if not isinstance(bank_category, str) or not isinstance(category, str):
-            continue
-        bank_category = bank_category.strip()
-        category = category.strip()
-        if not bank_category or not category:
-            continue
-        if category not in categories:
-            continue
-        entries.append({"key": key, "bank_category": bank_category, "category": category})
-    entries.sort(key=lambda entry: (entry["bank_category"], entry["key"]))
-    return entries
-
-
-def get_category_aliases(db: Session) -> Dict[str, str]:
-    """Alias key → app category name (the resolution step-1 lookup table)."""
-    return {entry["key"]: entry["category"] for entry in list_category_aliases(db)}
-
-
-def set_category_alias(db: Session, bank_category: str, category: str) -> List[Dict[str, str]]:
-    """Upsert one alias (by alias key) and return the full alias list.
-
-    ``ValueError`` when either side is blank or the target category does not
-    exist. Writes the KVState JSON blob (creating it when missing).
-    """
-    bank = bank_category.strip()
-    target = category.strip()
-    if not bank:
-        raise ValueError("Bank category must not be blank")
-    if not target:
-        raise ValueError("Category must not be blank")
-    if _category_map(db).get(target) is None:
-        raise ValueError(f"Unknown category: {target}")
-    key = category_alias_key(bank)
-    raw_map = _read_alias_map(db)
-    raw_map[key] = {"bank_category": bank, "category": target}
-    row = db.get(KVState, ALIASES_KEY)
-    serialized = json.dumps(raw_map, sort_keys=True)
-    if row is None:
-        db.add(KVState(key=ALIASES_KEY, value=serialized))
-    else:
-        row.value = serialized
-    db.commit()
-    return list_category_aliases(db)
-
-
-def delete_category_alias(db: Session, key: str) -> bool:
-    """Remove one alias by key; ``False`` when it is missing."""
-    raw_map = _read_alias_map(db)
-    if key not in raw_map:
-        return False
-    del raw_map[key]
-    row = db.get(KVState, ALIASES_KEY)
-    if row is None:
-        return False
-    row.value = json.dumps(raw_map, sort_keys=True)
-    db.commit()
-    return True
-
-
-def _category_map(db: Session) -> Dict[str, bool]:
-    """Category name → ``is_income`` flag (the sign-compatibility table).
-
-    Transfer categories (``is_transfer``) carry ``False`` here like the
-    payment categories; the transfer-aware callers (:func:`_suggest_category`,
-    :func:`commit_import`) consult :func:`_transfer_categories` to accept
-    their sign-agnostic rows.
-
-    §12.7zxp: now a thin projection of the policy module's table (one
-    query, same contract) — the sign semantics live in
-    :mod:`api.services.category_policy`.
-    """
-    policies = policy_module.load_policies(db)
-    return {
-        name: policy.accepts_allocations for name, policy in policies.items()
-    }
-
 
 def _category_bucket_map(db: Session) -> Dict[str, str]:
     """§12.7zo: category name → main bucket (deposit/payment/loan).
@@ -457,385 +337,6 @@ def _category_bucket_map(db: Session) -> Dict[str, str]:
     rows = db.scalars(select(FinancialCategory)).all()
     return {row.name: str(row.bucket or "payment") for row in rows}
 
-
-def _transfer_categories(db: Session) -> frozenset:
-    """The names of every ``is_transfer`` category (S2 third sign class).
-
-    §12.7zxp: a thin alias of the policy module's ``transfer_names``.
-    """
-    return policy_module.transfer_names(db)
-
-
-#: §12.7c: the sign-mismatch sink category name (seeded in
-#: ``api/seed.py``). A bank label whose app category carries the opposite
-#: sign of the row resolves here instead of proposing a same-named
-#: duplicate with the other sign.
-REFUND_CATEGORY_NAME = "Refund"
-
-
-def _refund_category(db: Session) -> Optional[str]:
-    """The seeded Refund category name, or ``None`` when it was deleted."""
-    row = db.scalar(
-        select(FinancialCategory.name).where(
-            FinancialCategory.name == REFUND_CATEGORY_NAME
-        )
-    )
-    return str(row) if row is not None else None
-
-
-def _sign_agnostic_names(db: Session) -> frozenset:
-    """Every ``sign_agnostic`` category name (§12.7c: Refund et al.).
-
-    §12.7zxp: a thin alias of the policy module's ``sign_agnostic_names``.
-    """
-    return policy_module.sign_agnostic_names(db)
-
-
-#: Substrings (compared against the LOWERED description) that mark an
-#: internal money movement (S2 detection path, D10). Matched before the
-#: merchant rules so a payment/transfer description wins over a
-#: coincidental spend merchant. ``"payment to card"`` covers the card
-#: issuer's own payment description; ``"autopay"``/``"mobile pymt"``/
-#: ``"mobile pmt"`` the Capital One family (the NFCU export spells it
-#: "Pmt" — without this the card payment from checking missed the
-#: transfer category); the transfer patterns the NFCU legs; ``"paid to"``
-#: the NFCU outgoing-payment family (``Paid To - …``); ``"atm"``/
-#: ``"withdrwl"`` the BOA cash withdrawals (§12.7zd — cash the user takes
-#: out for spending, NOT a transfer between own accounts; the seeded rules
-#: win by priority, this is the rule-less fallback only).
-TRANSFER_PATTERNS: Tuple[str, ...] = (
-    "payment to card",
-    "autopay",
-    "mobile pymt",
-    "mobile pmt",
-    "transfer from",
-    "transfer to",
-    "credit travel reward",
-    "credit-travel reward",
-    "paid to",
-    "atm",
-    "withdrwl",
-)
-
-#: §12.7zd: the built-in withdrawal patterns → the Withdrawals category.
-#: Checked BEFORE :data:`TRANSFER_PATTERNS` so a rule-less import still
-#: files an ATM withdrawal under Withdrawals (never Transfers).
-WITHDRAWAL_PATTERNS: Tuple[str, ...] = ("atm", "withdrwl")
-
-
-def _matches_withdrawal_pattern(description: str) -> bool:
-    """True when the lowered description contains a withdrawal pattern."""
-    lowered = description.lower()
-    return any(pattern in lowered for pattern in WITHDRAWAL_PATTERNS)
-
-
-def _matches_transfer_pattern(description: str) -> bool:
-    """True when the lowered description contains a transfer pattern."""
-    lowered = description.lower()
-    return any(pattern in lowered for pattern in TRANSFER_PATTERNS)
-
-
-def _resolve_transfer_category(
-    db: Session, categories: Dict[str, bool]
-) -> Optional[str]:
-    """The canonical transfer category name (S2 detection path), or None.
-
-    Prefers a category literally named ``"Transfers"``; otherwise the
-    alphabetically-first ``is_transfer`` category. ``None`` when no
-    transfer category exists yet (fresh DB before seeding refresh).
-    """
-    transfers = sorted(
-        name for name in categories if name.lower() == "transfers"
-    )
-    if transfers:
-        return transfers[0]
-    names = sorted(_transfer_categories(db))
-    return names[0] if names else None
-
-
-def _suggest_category(
-    db: Session,
-    categories: Dict[str, bool],
-    description: str,
-    bank_category: str,
-    amount: Decimal,
-    rules: Optional[Sequence[MerchantRule]] = None,
-    aliases: Optional[Dict[str, str]] = None,
-    transfer_names: Optional[frozenset] = None,
-    sign_agnostic_names: Optional[frozenset] = None,
-) -> Tuple[Optional[str], Literal["bank", "mapped", "new", "rule", "fallback"]]:
-    """Suggest a category for a row: bank mapping, merchant rule, fallback.
-
-    Applies the §12.1 resolution table with ``row_is_income = amount > 0``.
-    ``rules`` / ``aliases`` / ``transfer_names`` / ``sign_agnostic_names``
-    may be pre-loaded (callers looping over many rows pass one shared set
-    to avoid a per-row query); when ``None`` each is loaded from the
-    database here. An empty ``bank_category`` keeps the unchanged behaviour
-    (merchant rule → sign fallback).
-
-    S2 (D10): a built-in transfer pattern in the description (``PAYMENT TO
-    CARD``, ``AUTOPAY PYMT``, ``TRANSFER FROM``/``TRANSFER TO``, ``CREDIT
-    TRAVEL REWARD``) resolves to the transfer category for EITHER sign —
-    the deterministic detection path for card payments and internal
-    transfers. A merchant rule whose target is a transfer category
-    (``is_transfer``) also matches regardless of sign.
-
-    §12.7zi: a rule match whose category carries the OPPOSITE sign of the
-    row never wins — the commit path would 400 it. The first sign-
-    compatible match wins; with none compatible the row falls to the Refund
-    sink (sign-agnostic) instead of the mismatched category.
-    """
-    row_is_income = amount > ZERO
-    transfers = _transfer_categories(db) if transfer_names is None else transfer_names
-    transfer_name = _resolve_transfer_category(db, categories)
-    refund_name = _refund_category(db)
-    proposed: Optional[str] = None
-    loaded_aliases: Dict[str, str] = (
-        get_category_aliases(db) if aliases is None else aliases
-    )
-    if bank_category:
-        proposed, source = resolve_bank_category(
-            bank_category,
-            categories,
-            loaded_aliases,
-            row_is_income,
-            transfer_names=transfers,
-            refund_name=refund_name,
-        )
-        if source != "new":
-            # §12.7c sign-mismatch sink: the resolved category may carry
-            # the OPPOSITE sign of the row (the card export flipped it —
-            # e.g. a positive "Health Care" row against the payment-side
-            # Healthcare category). File it under the seeded Refund
-            # category instead of the sign-incompatible match. A transfer
-            # target (``is_transfer``) is exempt — transfers accept
-            # EITHER sign by design (D10), so they never "mismatch".
-            if (
-                refund_name is not None
-                and proposed is not None
-                and proposed != refund_name
-                and proposed not in transfers
-                and categories.get(proposed) is not None
-                and categories[proposed] != row_is_income
-            ):
-                return refund_name, "mapped"
-            return proposed, source
-    lowered = description.lower()
-    loaded_rules: Sequence[MerchantRule] = (
-        list(db.scalars(select(MerchantRule)).all()) if rules is None else rules
-    )
-    matched = [rule for rule in loaded_rules if rule.pattern in lowered]
-    matched.sort(key=lambda rule: (-rule.priority, -len(rule.pattern), rule.id))
-    #: §12.7zi: the sign-aware rule chain. The commit path validates the
-    #: row's sign against the category, so a payment-side rule target on a
-    #: positive row (or an income-side target on a negative one) would 400
-    #: at commit while the preview showed the row "ready". The first
-    #: sign-compatible match wins in specificity order. When NO rule match
-    #: is sign-compatible the row remembers the mismatch and falls to the
-    #: built-in transfer detection (sign-safe) and then the Refund sink —
-    #: the sign fallback's catchall would carry the opposite sign and 400
-    #: at commit, so the sink takes the row instead. A row whose best match
-    #: IS compatible never reaches the sink.
-    sign_agnostic = (
-        _sign_agnostic_names(db) if sign_agnostic_names is None else sign_agnostic_names
-    )
-    incompatible_matched = False
-    for rule in matched:
-        if rule.category not in categories:
-            continue
-        if (
-            rule.category in transfers
-            or rule.category in sign_agnostic
-            or categories[rule.category] == row_is_income
-        ):
-            return rule.category, "rule"
-        incompatible_matched = True
-    # §12.7zd: the Withdrawals fallback — an ATM/withdrwl row files under
-    # the seeded Withdrawals category even without a rule (the built-in
-    # pattern), and NEVER under Transfers (cash the user spends, not an
-    # internal transfer). Checked before the transfer-pattern fallback.
-    # §12.7zi: Withdrawals is payment-side, so a POSITIVE "ATM … DEPOSIT"
-    # row (the BOA debit statements carry them) would 400 at commit — the
-    # mismatch sinks to the Refund sign instead (the same §12.7c
-    # sign-mismatch destination the bank-label channel uses).
-    if _matches_withdrawal_pattern(description):
-        for name in sorted(categories):
-            if name.lower() == "withdrawals":
-                if (
-                    not row_is_income
-                    or refund_name is None
-                    or refund_name not in categories
-                    or refund_name in transfers
-                ):
-                    return name, "rule"
-                return refund_name, "mapped"
-    # Built-in transfer detection (D10): patterns win over the sign
-    # fallback so a card payment is never filed as an expense. Transfers
-    # accept EITHER sign by design, so this branch is always sign-safe.
-    if transfer_name is not None and transfer_name in categories:
-        if _matches_transfer_pattern(description):
-            return transfer_name, "rule"
-    if bank_category:
-        # Step 5: the rule did not match; propose the bank label's category.
-        # §12.7c sign-mismatch sink: when the label resolves to an existing
-        # app category whose sign is the OPPOSITE of the row's sign (the
-        # card export flipped it — e.g. "Airfare" expenses, or a refund
-        # landing on a payment-side category), file the row under the
-        # seeded Refund category instead of proposing a duplicate
-        # category with the same name but the other sign.
-        if proposed is not None and refund_name is not None:
-            proposed_is_income = categories.get(proposed)
-            if proposed_is_income is not None and proposed_is_income != row_is_income:
-                return refund_name, "mapped"
-        return proposed, "new" if proposed is not None else None
-    # §12.7zi: the sign-mismatch sink. Every rule that matched the
-    # description carries the OPPOSITE sign of the row (a negative Zelle
-    # DEPOSIT row whose income rules lost to the built-in transfer
-    # detection; a positive credit on a payment-side merchant family — the
-    # HomeGoods refund shape) and no sign-safe channel claimed it. The sign
-    # fallback would file the row under the opposite-signed catchall and
-    # the commit would 400 it, so the Refund sink takes it instead (the
-    # same destination the bank-label channel uses for a flipped sign).
-    if (
-        incompatible_matched
-        and refund_name is not None
-        and refund_name in categories
-        and refund_name not in transfers
-    ):
-        return refund_name, "mapped"
-    fallback_name = "Other Income" if row_is_income else "Other Expenses"
-    if fallback_name in categories:
-        return fallback_name, "fallback"
-    for name in sorted(categories):
-        if name in transfers:
-            continue
-        if categories[name] == row_is_income:
-            return name, "fallback"
-    return None, "fallback"
-
-
-def resolve_bank_category(
-    bank_category: str,
-    categories: Mapping[str, bool],
-    aliases: Mapping[str, str],
-    row_is_income: bool,
-    transfer_names: Optional[frozenset] = None,
-    refund_name: Optional[str] = None,
-) -> Tuple[str, Literal["bank", "mapped", "new"]]:
-    """Resolve a bank-provided category label to an app category (§12.1).
-
-    Deterministic, pure and AI-free. Resolution order (the spec table):
-
-    1. A stored alias for the label's alias key whose target still exists
-       **and** is sign-compatible with the row's amount.
-    1b. An alias whose target is missing or sign-incompatible is ignored.
-    2. Normalized equality with a sign-compatible app category → ``"bank"``;
-       squashed equality (``"Health Care" == "Healthcare"``) → ``"mapped"``
-       (the dry-run table's source for the squashed-equality case).
-    3. Token-subset close match (either direction) among sign-compatible
-       categories — fewest extra tokens, then alphabetical app name →
-       ``"mapped"``.
-    5. Otherwise propose a **new** category named after the bank label
-       (whitespace-collapsed, truncated to the 80-char name limit) →
-       ``"new"`` (step 4, the merchant rule, is applied by the caller
-       before this proposal).
-
-    ``transfer_names`` (S2) lists the ``is_transfer`` category names: a
-    transfer target is sign-agnostic, so it satisfies ``compatible`` for
-    either row sign. When the argument is ``None`` the transfer set is
-    empty (the pre-S2 behaviour).
-
-    ``refund_name`` (§12.7c) is the seeded Refund category: a
-    sign-agnostic sink that satisfies ``compatible`` for EITHER sign, so a
-    sign-flipped bank label (e.g. a positive "Health Care" row against the
-    payment-side Healthcare category) resolves to Refund instead of
-    proposing a duplicate. When ``None`` the sink is disabled (the
-    pre-§12.7c behaviour).
-    """
-    transfers = transfer_names if transfer_names is not None else frozenset()
-
-    def compatible(name: str) -> bool:
-        if name in transfers:
-            return True
-        return categories.get(name) == row_is_income
-
-    # §12.7c: when the refund sink exists, a bank label whose ONLY
-    # counterpart among the app categories carries the OPPOSITE sign
-    # (e.g. a positive "Health Care" row against the payment-side
-    # Healthcare category) resolves to Refund instead of proposing a
-    # duplicate category. The check runs AFTER the sign-compatible steps
-    # below so a genuine same-sign match always wins.
-    refund_match: Optional[str] = None
-    if refund_name is not None and refund_name in categories:
-        normalized_label = normalize_category_label(bank_category)
-        squashed_label = squash_label(bank_category)
-        bank_tokens = set(normalized_label.split()) if normalized_label else set()
-        for name in sorted(categories):
-            if name == refund_name or compatible(name):
-                continue
-            name_normalized = normalize_category_label(name)
-            if name_normalized and (
-                name_normalized == normalized_label
-                or squash_label(name) == squashed_label
-                or (
-                    bank_tokens
-                    and (
-                        bank_tokens <= set(name_normalized.split())
-                        or set(name_normalized.split()) <= bank_tokens
-                    )
-                )
-            ):
-                refund_match = refund_name
-                break
-
-    # Step 1 / 1b: alias lookup; an incompatible or dangling alias is ignored.
-    alias_key = category_alias_key(bank_category)
-    alias_target = aliases.get(alias_key)
-    if alias_target is not None and alias_target in categories and compatible(
-        alias_target
-    ):
-        return alias_target, "mapped"
-
-    # Step 2: normalized equality catches "other" == "Other" → "bank".
-    normalized = normalize_category_label(bank_category)
-    if normalized:
-        for name in sorted(categories):
-            if compatible(name) and normalize_category_label(name) == normalized:
-                return name, "bank"
-    # Squashed equality catches "Health Care" == "Healthcare" → "mapped".
-    squashed = squash_label(bank_category)
-    if squashed:
-        for name in sorted(categories):
-            if compatible(name) and squash_label(name) == squashed:
-                return name, "mapped"
-
-    # Step 3: token-subset close match (either direction) among the
-    # compatible categories; fewest extra tokens wins, ties alphabetical.
-    bank_tokens = set(normalized.split()) if normalized else set()
-    best: Optional[Tuple[int, str, str]] = None
-    for name in sorted(categories):
-        if not compatible(name) or not bank_tokens:
-            continue
-        name_tokens = set(normalize_category_label(name).split())
-        if not name_tokens:
-            continue
-        extra = len(name_tokens - bank_tokens)
-        if bank_tokens <= name_tokens or name_tokens <= bank_tokens:
-            candidate = (extra, name, name)
-            if best is None or candidate[:2] < best[:2]:
-                best = candidate
-    if best is not None:
-        return best[1], "mapped"
-
-    # §12.7c: no sign-compatible counterpart existed, but the label DOES
-    # match an opposite-sign category — the sink wins over a duplicate
-    # proposal (the caller's refund check covers the alias/rule paths).
-    if refund_match is not None:
-        return refund_match, "mapped"
-
-    # Step 5: propose a new category named after the bank label.
-    proposed = _collapse(bank_category)[:CATEGORY_NAME_MAX_LENGTH]
-    return proposed, "new"
 
 
 def import_hash(
@@ -1253,9 +754,8 @@ def _transaction_bucket(
     return derive.bucket_for(account, amount, category_bucket)
 
 
-def _collapse_label(value: str) -> str:
-    """Collapse internal whitespace runs to single spaces and strip ends."""
-    return pipeline_identity.collapse_label(value)
+
+
 
 
 @dataclass
@@ -1958,173 +1458,6 @@ def purge_orphan_transfers(db: Session) -> int:
     return len(orphan_ids)
 
 
-# ---------------------------------------------------------------------------
-# Merchant rules
-# ---------------------------------------------------------------------------
-
-
-def _normalize_pattern(pattern: str) -> str:
-    normalized = _collapse(pattern.lower())
-    if not normalized:
-        raise ValueError("Rule pattern must not be blank")
-    if len(normalized) > 120:
-        raise ValueError("Rule pattern must be at most 120 characters")
-    return normalized
-
-
-def _rule_pattern_taken(
-    db: Session, pattern: str, exclude_id: Optional[int] = None
-) -> bool:
-    stmt = select(MerchantRule.id).where(MerchantRule.pattern == pattern)
-    if exclude_id is not None:
-        stmt = stmt.where(MerchantRule.id != exclude_id)
-    return db.scalars(stmt).first() is not None
-
-
-def _validate_rule_category(db: Session, category: str) -> str:
-    name = category.strip()
-    if _category_map(db).get(name) is None:
-        raise ValueError(f"Unknown category: {name}")
-    return name
-
-
-def list_rules(db: Session) -> List[MerchantRule]:
-    stmt = select(MerchantRule).order_by(
-        MerchantRule.priority.desc(),
-        MerchantRule.pattern.asc(),
-        MerchantRule.id.asc(),
-    )
-    return list(db.scalars(stmt).all())
-
-
-def create_rule(db: Session, payload: MerchantRuleCreate) -> MerchantRule:
-    pattern = _normalize_pattern(payload.pattern)
-    category = _validate_rule_category(db, payload.category)
-    if _rule_pattern_taken(db, pattern):
-        raise RuleConflictError(f"A rule for '{pattern}' already exists")
-    rule = MerchantRule(
-        pattern=pattern, category=category, priority=payload.priority
-    )
-    db.add(rule)
-    db.commit()
-    db.refresh(rule)
-    return rule
-
-
-def update_rule(
-    db: Session, rule_id: int, payload: MerchantRuleUpdate
-) -> Optional[MerchantRule]:
-    rule = db.get(MerchantRule, rule_id)
-    if rule is None:
-        return None
-    if payload.pattern is None and payload.category is None and payload.priority is None:
-        raise ValueError("Provide at least one of pattern, category, priority")
-    if payload.pattern is not None:
-        pattern = _normalize_pattern(payload.pattern)
-        if _rule_pattern_taken(db, pattern, exclude_id=rule.id):
-            raise RuleConflictError(f"A rule for '{pattern}' already exists")
-        rule.pattern = pattern
-    if payload.category is not None:
-        rule.category = _validate_rule_category(db, payload.category)
-    if payload.priority is not None:
-        rule.priority = payload.priority
-    rule.updated_at = datetime.now(UTC)
-    db.commit()
-    db.refresh(rule)
-    return rule
-
-
-def delete_rule(db: Session, rule_id: int) -> bool:
-    rule = db.get(MerchantRule, rule_id)
-    if rule is None:
-        return False
-    db.delete(rule)
-    db.commit()
-    return True
-
-
-def rerun_rule_engine(
-    db: Session, *, only_rule_id: Optional[int] = None
-) -> RerunRuleEngineResult:
-    """Re-apply the merchant-rule engine to every existing transaction (§12.7y).
-
-    The Banking-settings "Re-run rules" action: when the rule set changes
-    (new seeded families, an edited/created rule, a new category), the
-    user should not have to re-import statements to see existing rows
-    re-categorize.
-
-    Guard contract (no provenance column exists, so the engine never
-    overwrites a substantive choice): a row is re-categorized when a rule
-    matches AND the row currently sits in a fallback catchall
-    (``Other Expenses`` / ``Uncategorized`` — where undecided rows land
-    from the sign fallback, or after their category was deleted). Any
-    other current category — a manual edit, a per-row override, a bank
-    label, a previous rule target — is a deliberate choice the engine
-    keeps. A rule-matched row outside a catchall is counted as ``skipped``
-    so the UI can show what the run saw.
-
-    ``only_rule_id`` narrows the re-run to rows matching that one rule's
-    pattern (the per-rule "re-apply" path); ``None`` runs over every row.
-    The result carries the counts for the toast/summary UI.
-    """
-    categories = _category_map(db)
-    rules = list(db.scalars(select(MerchantRule)).all())
-    if only_rule_id is not None:
-        rules = [rule for rule in rules if rule.id == only_rule_id]
-    aliases = get_category_aliases(db)
-    transfers = _transfer_categories(db)
-    sign_agnostic_names = _sign_agnostic_names(db)
-    #: The catchall categories a rule-matched row may be re-tagged out of.
-    #: Rows land here from the sign fallback (imports) or a deleted
-    #: category (delete-without-replacement); both are "undecided" rows
-    #: the engine is allowed to refine.
-    catchalls = {"Other Expenses", "Uncategorized"}
-    rows = db.scalars(select(Transaction)).all()
-    updated = 0
-    skipped = 0
-    for transaction in rows:
-        # The bank channel is unavailable here (transactions store no
-        # bank label), so this runs the import chain minus the bank step:
-        # merchant rules first, then the built-in transfer patterns, then
-        # the sign fallback.
-        suggestion, source = _suggest_category(
-            db,
-            categories,
-            transaction.description,
-            "",
-            transaction.amount,
-            rules=rules,
-            aliases=aliases,
-            transfer_names=transfers,
-            sign_agnostic_names=sign_agnostic_names,
-        )
-        if suggestion is None or suggestion == transaction.category:
-            skipped += 1
-            continue
-        in_catchall = transaction.category in catchalls
-        orphaned = transaction.category not in categories
-        if source == "rule" and (in_catchall or orphaned):
-            # A rule claims an undecided row (catchall) or repairs an
-            # orphan (its category was deleted) — re-tag it.
-            transaction.category = suggestion
-            updated += 1
-        elif orphaned:
-            # No rule claimed it, but its category no longer exists — the
-            # chain's suggestion (transfer pattern / fallback) repairs it.
-            transaction.category = suggestion
-            updated += 1
-        else:
-            skipped += 1
-    db.commit()
-    return RerunRuleEngineResult(
-        updated=updated,
-        skipped=skipped,
-        rules_evaluated=len(rules),
-        message=(
-            f"{updated} transaction{'s' if updated != 1 else ''} re-categorized"
-            f" by {len(rules)} rule{'s' if len(rules) != 1 else ''}"
-        ),
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -2132,398 +1465,99 @@ def rerun_rule_engine(
 # ---------------------------------------------------------------------------
 
 
-#: The catchall categories the re-run engine re-tags out of (the same set
-#: :func:`rerun_rule_engine` uses — duplicated here because the accept path
-#: counts its own re-run delta; keep the two in sync).
-_ACCEPT_CATCHALLS = frozenset({"Other Expenses", "Uncategorized"})
 
-#: Up to this many example descriptions per proposed family (the gate's
-#: context stays small; the UI shows the same count).
-_MAX_SUGGESTION_EXAMPLES = 3
+# ---------------------------------------------------------------------------
+# §12.7zzz19: the rule family's re-export surface — the router, the
+# documents bridge and the tests keep ``process_csv_service.<name>`` working
+# unchanged; the implementations live in ``api.services.csv_rules``.
+# ---------------------------------------------------------------------------
+from api.services.csv_rules.gate import (  # noqa: E402
+    _ACCEPT_CATCHALLS,
+    _MAX_SUGGESTION_EXAMPLES,
+    _collapse_label,
+    _create_category_for_accept,
+    _propose_for_families,
+    _propose_for_rows,
+    _statement_suggestion_rows,
+    _summarize_gate_context,
+    _unruled_families,
+    _unruled_families_for_rows,
+    _validate_ai_suggestions,
+    accept_category_suggestion,
+    propose_category_suggestion,
+)
+from api.services.csv_rules.rules import (  # noqa: E402
+    ALIASES_KEY,
+    REFUND_CATEGORY_NAME,
+    TRANSFER_PATTERNS,
+    WITHDRAWAL_PATTERNS,
+    RuleConflictError,
+    _category_map,
+    _matches_transfer_pattern,
+    _matches_withdrawal_pattern,
+    _normalize_pattern,
+    _read_alias_map,
+    _refund_category,
+    _resolve_transfer_category,
+    _rule_pattern_taken,
+    _sign_agnostic_names,
+    _suggest_category,
+    _transfer_categories,
+    _validate_rule_category,
+    create_rule,
+    delete_category_alias,
+    delete_rule,
+    get_category_aliases,
+    list_category_aliases,
+    list_rules,
+    rerun_rule_engine,
+    resolve_bank_category,
+    set_category_alias,
+    update_rule,
+)
 
-
-def _unruled_families(
-    db: Session,
-    payload: AiCategorySuggestionRequest,
-) -> List[Tuple[str, Decimal, List[str]]]:
-    """Group the preview's UNRULED rows into (sign, descriptions) families.
-
-    Re-parses the CSV (the same mapping resolution as
-    :func:`preview_import`) and keeps only the rows the chain could NOT
-    claim: no merchant rule matched, no built-in transfer pattern hit, no
-    bank label resolved, and no alias mapped it — i.e. the rows that would
-    land in the sign fallback (or a proposed-new bank label with no
-    decision yet). Each family is ``(sign_key, amount_of_first_row,
-    descriptions)`` where ``sign_key`` is ``"income"``/``"payment"`` from
-    the FIRST row's sign. Rows with parse errors or duplicates are skipped
-    (the family is about merchant identity, not row validity).
-
-    Descriptions are de-duplicated and capped; a family with a single
-    description is still a family (the model decides whether it is one).
-    """
-    headers, raw_rows = _read_csv(payload.csv_text)
-    mapping = _resolve_mapping(headers, payload.mapping)
-    rows: List[Tuple[Optional[date], str, Decimal, str]] = []
-    for _line, values in raw_rows:
-        day = _parse_date(values.get(mapping["date"] or "", ""))
-        description = _collapse(values.get(mapping["description"] or "", ""))
-        if day is None or not description:
-            continue
-        amount = _row_amount(values, mapping, [])
-        if amount is None:
-            continue
-        bank_category = (
-            values.get(mapping["category"] or "", "").strip()
-            if mapping["category"]
-            else ""
-        )
-        rows.append((day, description, amount, bank_category))
-    return _unruled_families_for_rows(db, rows)
-
-
-def _unruled_families_for_rows(
-    db: Session,
-    rows: List[Tuple[Optional[date], str, Decimal, str]],
-) -> List[Tuple[str, Decimal, List[str]]]:
-    """The shared family grouping for BOTH suggest sources (§12.7zh-next).
-
-    Each input row is ``(day, description, amount, bank_category)`` where
-    ``bank_category`` is the row's bank-provided category ("" when none —
-    the CSV's Category column or the statement's per-row override). The
-    unruled test is identical for both pipelines: run the chain's
-    non-bank steps and keep the row when NOTHING claimed it (a rule, a
-    transfer pattern, a bank label or an alias would have). The CSV path
-    feeds parsed CSV rows here; the statements path feeds
-    ``BankStatementFields.rows`` directly (the same cells the commit's
-    imports bridge sees), so the proposals are consistent across pipelines.
-    """
-    categories = _category_map(db)
-    rules = list(db.scalars(select(MerchantRule)).all())
-    try:
-        aliases = get_category_aliases(db)
-    except Exception:
-        aliases = {}
-    transfers = _transfer_categories(db)
-    sign_agnostic_names = _sign_agnostic_names(db)
-
-    families: Dict[Tuple[str, str], List[str]] = {}
-    amounts: Dict[Tuple[str, str], Decimal] = {}
-    for _day, description, amount, bank_category in rows:
-        # The unruled test: run the chain's non-bank steps and keep the row
-        # when NOTHING claimed it (a rule, a transfer pattern, a bank label
-        # or an alias would have).
-        _suggestion, source = _suggest_category(
-            db,
-            categories,
-            description,
-            bank_category,
-            amount,
-            rules=rules,
-            aliases=aliases,
-            transfer_names=transfers,
-            sign_agnostic_names=sign_agnostic_names,
-        )
-        if source not in ("fallback", "new"):
-            # A rule, a bank label, a mapped alias or a transfer pattern
-            # already claimed this row — the AI does not re-propose it.
-            continue
-        sign_key = "income" if amount > ZERO else "payment"
-        key = (sign_key, _collapse_label(description).lower())
-        if key not in families:
-            families[key] = []
-            amounts[key] = amount
-        if len(families[key]) < 40:
-            families[key].append(description)
-    return [
-        (sign_key, amounts[key], descriptions)
-        for (sign_key, _description), descriptions in families.items()
-    ]
-
-
-def _summarize_gate_context(
-    families: List[Tuple[str, Decimal, List[str]]],
-    categories: Dict[str, bool],
-) -> str:
-    """The structured user-message the category gate receives."""
-    lines = [
-        "Unruled description families (no merchant rule, alias, bank label",
-        "or transfer pattern claimed these rows):",
-        "",
-    ]
-    for sign_key, amount, descriptions in families:
-        rows = [f"{description} ({amount})" for description in descriptions]
-        lines.append(
-            f"- {sign_key} family (example amount {amount}): " + "; ".join(rows)
-        )
-    lines.append("")
-    lines.append("Existing category names (prefer one of these):")
-    lines.append(", ".join(sorted(categories)))
-    return "\n".join(lines)
-
-
-def _validate_ai_suggestions(
-    db: Session,
-    raw: List[Dict[str, Any]],
-    families: List[Tuple[str, Decimal, List[str]]],
-) -> List[Dict[str, Any]]:
-    """Validate the LLM's raw suggestion dicts against the deterministic truth.
-
-    Drops a proposal when: its pattern is not a substring of ANY family's
-    descriptions (the model invented a token); its category exists but is
-    the WRONG sign (a payment rule aimed at an income category — the
-    commit path would 400 it); or its category is new but the family it
-    serves is a sign-mismatch for the proposal's ``is_income``. The
-    surviving proposals carry the family's example descriptions attached
-    (the UI shows them) and the normalized pattern.
-
-    Returns the validated proposals in the model's order (deterministic).
-    """
-    categories = _category_map(db)
-    validated: List[Dict[str, Any]] = []
-    for raw_suggestion in raw:
-        if not isinstance(raw_suggestion, dict):
-            continue
-        pattern = _collapse(str(raw_suggestion.get("pattern", ""))).lower()
-        category = _collapse(str(raw_suggestion.get("category", "")))
-        if not pattern or not category:
-            continue
-        create_category = bool(raw_suggestion.get("create_category", False))
-        is_income = bool(raw_suggestion.get("is_income", False))
-        reason = _collapse(str(raw_suggestion.get("reason", "")))
-        # The pattern must be a substring of at least one family's
-        # descriptions — the model never invents a merchant token.
-        matched_descriptions: List[str] = []
-        for _sign_key, _amount, descriptions in families:
-            for description in descriptions:
-                if pattern in _collapse(description).lower():
-                    matched_descriptions.append(_collapse(description))
-        if not matched_descriptions:
-            continue
-        # The category must exist OR be new; a new category is fine.
-        if not create_category and category not in categories:
-            continue
-        # An EXISTING category must carry the proposal's sign (the commit
-        # path 400s a cross-sign category). A transfer/sign-agnostic
-        # category is exempt — it accepts either sign.
-        category_exists = category in categories
-        if (
-            category_exists
-            and categories[category] != is_income
-            and category not in _transfer_categories(db)
-            and category not in _sign_agnostic_names(db)
-        ):
-            continue
-        # Attach the examples the pattern actually matched (capped).
-        seen: set[str] = set()
-        examples: List[str] = []
-        for description in matched_descriptions:
-            if description in seen:
-                continue
-            seen.add(description)
-            examples.append(description)
-            if len(examples) >= _MAX_SUGGESTION_EXAMPLES:
-                break
-        validated.append(
-            {
-                "pattern": pattern,
-                "category": category,
-                "create_category": create_category,
-                "is_income": is_income,
-                "examples": examples,
-                "reason": reason,
-            }
-        )
-    return validated
-
-
-def _statement_suggestion_rows(
-    payload: AiCategorySuggestionRequest,
-) -> List[Tuple[Optional[date], str, Decimal, str]]:
-    """Convert the statements-pipeline suggest rows into the family core.
-
-    Each row becomes ``(day, description, amount, bank_category)``: the
-    date/amount parse with the same helpers the CSV path uses (an
-    unparseable cell skips the row — the family is about merchant
-    identity), the description collapses, and the row's category choice
-    (the review UI's per-row override) rides as the bank category — a
-    non-empty choice claims the row at the chain's bank step, exactly like
-    a CSV's Category column, so an overridden row is never re-proposed.
-    """
-    rows: List[Tuple[Optional[date], str, Decimal, str]] = []
-    for row in payload.rows:
-        day = _parse_date(row.date)
-        description = _collapse(row.description)
-        if day is None or not description:
-            continue
-        amount = _parse_amount(row.amount)
-        if amount is None:
-            continue
-        rows.append((day, description, amount, row.category.strip()))
-    return rows
-
-
-def _propose_for_rows(
-    db: Session,
-    rows: List[Tuple[Optional[date], str, Decimal, str]],
-) -> AiCategorySuggestionResponse:
-    """The shared gate call for BOTH process-enrichment sources (§12.7zv).
-
-    Groups ``rows`` into unruled families (:func:`_unruled_families_for_rows`),
-    runs the SAME category gate + validation chain
-    :func:`propose_category_suggestion` applies, and returns the validated
-    proposals (empty + the fail-safe error on any LLM failure). The CSV
-    process path feeds its ``ProcessedInputRow``s here; the documents
-    process path feeds its per-group bridge rows. The statements suggest
-    path keeps its own ``_unruled_families`` CSV-parse entry.
-    """
-    families = _unruled_families_for_rows(db, rows)
-    if not families:
-        return AiCategorySuggestionResponse(suggestions=[], error="")
-
-    from ai import gate as ai_gate  # lazy: keeps this module LLM-free on import
-    from api.config import get_settings
-
-    settings = get_settings()
-    context = _summarize_gate_context(families, _category_map(db))
-    result = ai_gate.ask_category_gate(
-        context,
-        model=settings.llm_model,
-        timeout=settings.llm_timeout,
-    )
-    if not result.ok:
-        return AiCategorySuggestionResponse(
-            suggestions=[], error=result.error or "Category gate failed"
-        )
-    raw = [item.model_dump() for item in result.suggestions]
-    validated = _validate_ai_suggestions(db, raw, families)
-    return AiCategorySuggestionResponse(
-        suggestions=[AiCategorySuggestion(**item) for item in validated]
-    )
-
-
-def propose_category_suggestion(
-    db: Session, payload: AiCategorySuggestionRequest
-) -> AiCategorySuggestionResponse:
-    """Propose category + merchant-rule pairings for the unruled rows (§12.7y-next).
-
-    The AI-proposes half of the approval flow. Deterministic side: the
-    preview's unruled families (no rule/alias/label/transfer claimed them)
-    — from the CSV text (``csv_text``) or the statements pipeline's rows
-    (``rows``, §12.7zh-next). The LLM side: one gate call proposes a rule
-    pattern + category per family, validated against the descriptions (the
-    pattern must be a substring) and the category set (an existing
-    sign-compatible name, or a new category the accept path creates). Every
-    failure mode degrades to an empty suggestion list with the fail-safe
-    error — a missing LLM never invents a rule; the UI falls back to the
-    manual create/map path.
-    """
-    if payload.csv_text.strip() != "":
-        families = _unruled_families(db, payload)
-        if not families:
-            return AiCategorySuggestionResponse(suggestions=[], error="")
-        return _propose_for_families(db, families)
-    return _propose_for_rows(db, _statement_suggestion_rows(payload))
-
-
-def _propose_for_families(
-    db: Session,
-    families: List[Tuple[str, Decimal, List[str]]],
-) -> AiCategorySuggestionResponse:
-    """The gate-call tail of :func:`_propose_for_rows` (families already known).
-
-    Used by the CSV-text suggest path: the families come from
-    :func:`_unruled_families` (a full CSV re-parse), which the shared
-    row-based helper cannot reuse.
-    """
-    from ai import gate as ai_gate  # lazy: keeps this module LLM-free on import
-    from api.config import get_settings
-
-    settings = get_settings()
-    context = _summarize_gate_context(families, _category_map(db))
-    result = ai_gate.ask_category_gate(
-        context,
-        model=settings.llm_model,
-        timeout=settings.llm_timeout,
-    )
-    if not result.ok:
-        return AiCategorySuggestionResponse(
-            suggestions=[], error=result.error or "Category gate failed"
-        )
-    raw = [item.model_dump() for item in result.suggestions]
-    validated = _validate_ai_suggestions(db, raw, families)
-    return AiCategorySuggestionResponse(
-        suggestions=[AiCategorySuggestion(**item) for item in validated]
-    )
-
-
-def _create_category_for_accept(
-    db: Session, name: str, is_income: bool
-) -> bool:
-    """Create the category when missing; True when a NEW row was inserted.
-
-    A duplicate under the trimmed/collapsed/lowercased equality is ignored
-    (the accept is idempotent — the user may accept twice). Returns whether
-    this call created the category.
-    """
-    from api.services import tracker as tracker_service
-
-    collapsed = _collapse(name)
-    name_key = _collapse(collapsed).lower()
-    for existing in db.scalars(select(FinancialCategory)).all():
-        if _collapse(existing.name).lower() == name_key:
-            return False
-    tracker_service.create_category(
-        db,
-        CategoryCreate(name=collapsed, description="", is_income=is_income),
-    )
-    return True
-
-
-def accept_category_suggestion(
-    db: Session, payload: CategorySuggestionAcceptRequest
-) -> CategorySuggestionAcceptResult:
-    """Seed one approved proposal: the category (optional) + the rule (§12.7y-next).
-
-    The approve half of the approval flow. Order matters: the category is
-    created FIRST (idempotent — a duplicate name is ignored) so every
-    rule's target exists, then each pattern is seeded (a duplicate pattern
-    is not an error — the category is the guarantee). The rule engine then
-    re-runs ONCE with the newly created rules only (:func:`rerun_rule_engine`'s
-    catchall/orphan guard): rows already sitting in a catchall that a new
-    rule claims are re-categorized; deliberate choices are kept.
-    """
-    category_created = False
-    if payload.create_category:
-        category_created = _create_category_for_accept(
-            db, payload.category, payload.is_income
-        )
-    # The category must exist by now (created above, or already there).
-    category = _validate_rule_category(db, payload.category)
-
-    new_rule_ids: List[int] = []
-    seeded_rule: Optional[MerchantRule] = None
-    for raw_pattern in payload.patterns:
-        pattern = _normalize_pattern(raw_pattern)
-        if _rule_pattern_taken(db, pattern):
-            continue
-        rule = create_rule(db, MerchantRuleCreate(pattern=pattern, category=category))
-        new_rule_ids.append(rule.id)
-        seeded_rule = rule
-
-    rerun_updated = 0
-    if len(new_rule_ids) == 1:
-        rerun = rerun_rule_engine(db, only_rule_id=new_rule_ids[0])
-        rerun_updated = rerun.updated
-    elif new_rule_ids:
-        # Multiple patterns: re-run each in turn (the engine is idempotent
-        # and the guard contract keeps deliberate choices).
-        for rule_id in new_rule_ids:
-            rerun = rerun_rule_engine(db, only_rule_id=rule_id)
-            rerun_updated += rerun.updated
-
-    return CategorySuggestionAcceptResult(
-        category_created=category_created,
-        category=category,
-        rule=(MerchantRuleResponse.model_validate(seeded_rule) if seeded_rule is not None else None),
-        rerun_updated=rerun_updated,
-    )
+#: §12.7zzz19: the re-export surface (the ``__all__`` entries silence the
+#: F401s the same way :mod:`api.services.process_doc` does after ITS split;
+#: the order is ruff's RUF022 isort order — ASCII, ``_``-prefixed first).
+__all__ = [
+    "ALIASES_KEY",
+    "REFUND_CATEGORY_NAME",
+    "TRANSFER_PATTERNS",
+    "WITHDRAWAL_PATTERNS",
+    "_ACCEPT_CATCHALLS",
+    "_MAX_SUGGESTION_EXAMPLES",
+    "RuleConflictError",
+    "_category_map",
+    "_collapse_label",
+    "_create_category_for_accept",
+    "_matches_transfer_pattern",
+    "_matches_withdrawal_pattern",
+    "_normalize_pattern",
+    "_propose_for_families",
+    "_propose_for_rows",
+    "_read_alias_map",
+    "_refund_category",
+    "_resolve_transfer_category",
+    "_rule_pattern_taken",
+    "_sign_agnostic_names",
+    "_statement_suggestion_rows",
+    "_suggest_category",
+    "_summarize_gate_context",
+    "_transfer_categories",
+    "_unruled_families",
+    "_unruled_families_for_rows",
+    "_validate_ai_suggestions",
+    "_validate_rule_category",
+    "accept_category_suggestion",
+    "create_rule",
+    "delete_category_alias",
+    "delete_rule",
+    "get_category_aliases",
+    "list_category_aliases",
+    "list_rules",
+    "propose_category_suggestion",
+    "rerun_rule_engine",
+    "resolve_bank_category",
+    "set_category_alias",
+    "update_rule",
+]

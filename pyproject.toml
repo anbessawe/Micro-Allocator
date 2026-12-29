@@ -92,6 +92,7 @@ ignore = [
 # split moved those sites into the documents/ family modules — the ignore
 # follows them there.
 "api/services/process_csv.py" = ["SIM102"]
+"api/services/csv_rules/rules.py" = ["SIM102"]  # §12.7zzz19: the SIM102 site moved with the rules family
 "api/services/process_doc.py" = ["SIM102"]
 "api/services/documents/*.py" = ["SIM102"]
 "ai/extract.py" = ["SIM102"]
