@@ -924,6 +924,12 @@ cd frontend && npx tsc --noEmit && npx vitest run && npm run build
 - **The wider page sizes:** `DataTable`'s `pageSizes` prop (already used by `AllTransactionsTab`) rides the three import grids — `CsvImportItem` + `DocumentImportItem` preview tables + `ProcessedGrid` — as `[10, 25, 50, 100]` (the default 10/25/50 stay the base set; the footer's rows-per-page select grows the option). The initial page size stays the smallest.
 - **Tests:** +3 frontend pins (the per-column filter narrows case-insensitively and leaves the search untouched; a display column gets NO filter input; the caller's `pageSizes` appear in the rows-per-page select and a 100/page pick renders everything on one page) + the stale "ONLY filter" comment fixed. → **702 backend / 775 frontend** (+3); ruff + tsc + vitest + build clean.
 
+### 12.7zzz18 — the unused-test sweep: the superseded batch-only history card dies (slice 18) (2026-12-29)
+
+- **Why:** the "clean the app" directive's final slice — sweep the suites for dead weight. The dead code the sweeps found: the frontend's export surface (`lib/*.ts` — every export has a consumer: component, hook, or test), the orphan test files (none — `recurring.test.ts` tests its two sibling components), and ONE superseded component: `ImportHistoryCard` (§12.7zh) — the batch-only import history that `ImportsHistoryCard` REPLACED ("batches + document audit rows in ONE table" is what the History tab renders). `ImportHistoryCard` was imported by NOTHING but its own test — 268 lines of component + 9 pins of suite keeping a view the app never mounts alive.
+- **The check before deletion:** `ImportsHistoryCard` carries every behavior the dead card had — the two-step-confirm revert, the failed-revert inline alert, "Clear history" gated on reverted batches, the purge reload, the error states — all pinned in `ImportsHistoryCard.test.tsx` (11 pins). The card's five `lib/imports.ts` helpers (`batchDisplayName`/`batchSourceLabel`/`purgeToastMessage`/`revertConfirmMessage`/`revertToastMessage`) stay — each has 7–15 other consumers.
+- **Tests:** −2 files / −9 pins (the card + its suite); everything else verified live (no skips, no `only`/`todo`, no unused locals under `tsc --noUnusedLocals`). → **702 backend / 766 frontend** (−9); ruff + tsc + vitest + build clean.
+
 ---
 
 ## 12.x — where the rest lives
