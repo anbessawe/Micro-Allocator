@@ -885,6 +885,17 @@ cd frontend && npx tsc --noEmit && npx vitest run && npm run build
 
 ---
 
+### 12.7zzz13 — the clean-app run + the money-column divergence + the ledger section (2026-12-29)
+
+- **Why:** the user's two asks — "clear the ledger" then "clean the app". The ledger's four tables (`ledger`/`positions`/`wash_locks`/`ref_registry`) were already empty in prod, but `virtual_cap` still read `100.00` (a deposit was recorded, then rows cleared without zeroing the cap) and `tax_sgov_basis` was stale engine state. `scripts/prod_reset.py` (§12.7zg — the standing "clean the app" tool) had NO ledger section, so its run stopped dead at the batch revert with a 500.
+- **The 500 — the money-column divergence:** `revert_import_batch` → `delete_allocations_for_transaction` → `select(IncomeAllocation)` died with `InvalidRequestError: Unknown PG numeric type: 1043`. Root cause: `income_allocations.amount` was the ONLY divergent money column in prod — a `VARCHAR(96)` (0024's raw rebuild hardcoded the pre-Alembic shape) while `MoneyColumn`/`DecimalText(18,2)` declares `NUMERIC(18,2)`. The ORM builds its result processor from the DECLARED type (`_PsycopgNumeric`) and the cursor reports the ACTUAL column's OID 1043 (VARCHAR) → the processor dies. Every other money column in prod is NUMERIC — the ledger tables were never SELECTed on PG since 0024 shipped, so the bug stayed latent until the revert path touched it.
+- **Migration 0025 (`0025_money_column_type`):** PG-only `ALTER TABLE income_allocations ALTER COLUMN amount TYPE NUMERIC(18,2) USING amount::numeric` (+ the reverse downgrade). SQLite is a clean NO-OP — its declared shape IS `String(96)` and `test_schema_parity`'s DDL contract holds. The ALTER is data-preserving (prod's table is empty today). The two head pins re-pointed (`0024_fk_cascades` → `0025_money_column_type`) + a new pin (`test_money_column_type_migration_is_a_pg_noop_on_sqlite` — the revision advances AND `compare_metadata` stays green: the SQLite shape is unchanged).
+- **`reset_ledger` (§12.7zzz13):** now zeroes `tax_sgov_basis` alongside `virtual_cap` — the swept-escrow record is engine state; a stale basis overstates the swept half of the tax estimate forever after the ledger is gone.
+- **`scripts/prod_reset.py` — the ledger section:** `GET /api/investments/report` (the prior mode) → `PUT /api/trading-mode {"mode":"off"}` (the ONLY existing reset path — the four tables + `virtual_cap` + `tax_sgov_basis` zero; section settings/transactions/schedules ride untouched per the service's contract) → the prior mode is RESTORED so trading keeps running. The final-state printout now shows the ledger's `principal` + mode. The docstring's section list + CODEBASE §6 document it.
+- **Tests:** +1 backend (the 0025 pin) → **697 backend / 784 frontend**; ruff + tsc + build clean. The clean-app run itself: the mortgage statement (48, NewRez 2026-12-05) deletes, the batches revert (batch 353 now succeeds once 0025 lands), the ledger zeroes, the mode restores.
+
+---
+
 ## 12.x — where the rest lives
 
 - **Rehaul records (S1–S5 + the pair_legs/mortgage-sniff/CI fixes + the auto-create slice + the password/runner/bind-batch/PeriodPicker slices):** `architecturalnotes.md` §12 (the single source of truth for the rehaul narrative).

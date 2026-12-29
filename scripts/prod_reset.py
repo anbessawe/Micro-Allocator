@@ -14,6 +14,10 @@ Sections (each prints what it removed):
   transfer ghosts      DELETE /api/accounts/transfers/orphans (§12.7zk)
   document audit rows  DELETE /api/documents/{id}
   accounts             DELETE /api/accounts/{id} (unbinds; transfers kept)
+  ledger               PUT /api/trading-mode {mode:"off"} (§12.7zg's reset:
+                       the four ledger tables + virtual_cap + tax_sgov_basis
+                       zeroed), then the previous mode is restored so trading
+                       keeps running
 
 Kept by default: categories, merchant rules, aliases, transfers-with-legs.
 The legless transfer ghosts (a revert's leftover) are swept — they are
@@ -155,6 +159,26 @@ def main() -> int:
             if status != 200:
                 return 1
 
+    # --- 5b. the ledger (§12.7zg reset — the only clear path): off zeroes
+    # the four tables + virtual_cap + tax_sgov_basis, then restore the
+    # previous mode so trading keeps running. The app_settings/tracker rows
+    # ride the reset untouched (the service's documented contract).
+    section("ledger")
+    status, report = call("/api/investments/report")
+    assert status == 200, report
+    prior_mode = report["mode"]
+    status, body = call("/api/trading-mode", "PUT", {"mode": "off"})
+    if status != 200:
+        print(f"  ledger reset failed: {status} {body}")
+        return 1
+    print(f"  ledger zeroed (mode off: {body})")
+    if prior_mode != "off":
+        status, body = call("/api/trading-mode", "PUT", {"mode": prior_mode})
+        if status != 200:
+            print(f"  mode restore failed: {status} {body}")
+            return 1
+        print(f"  trading mode restored: {prior_mode}")
+
     # --- 6. final state
     section("final state")
     status, accounts = call("/api/accounts")
@@ -169,6 +193,8 @@ def main() -> int:
     print("  recurring entries:", len(rec))
     status, docs = call("/api/documents")
     print("  documents:", len(docs))
+    status, report = call("/api/investments/report")
+    print("  ledger (virtual_cap):", report["buckets"]["principal"], "mode:", report["mode"])
     status, rules = call("/api/imports/rules")
     print("  merchant rules (kept):", len(rules))
     status, cats = call("/api/tracker/categories")

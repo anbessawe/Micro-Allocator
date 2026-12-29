@@ -60,7 +60,7 @@ def test_legacy_database_is_stamped_without_losing_data(tmp_path):
                 text("SELECT value FROM kv_state WHERE key = 'marker'")
             ).scalar_one()
             tables = set(inspect(conn).get_table_names())
-        assert revision == "0024_fk_cascades"
+        assert revision == "0025_money_column_type"
         assert marker == "kept"
         assert tables == set(Base.metadata.tables) | {"alembic_version"}
     finally:
@@ -167,9 +167,38 @@ def test_settings_kv_merge_copies_app_settings_then_drops(tmp_path):
             ).scalar_one()
         # The table drops, the copied row arrives — and the PRE-EXISTING
         # kv_state row of the same key wins (the copy is insert-only).
-        assert revision == "0024_fk_cascades"
+        assert revision == "0025_money_column_type"
         assert "app_settings" not in tables
         assert incomes == '{"budget_targets": {}}'
         assert overall == '{"forecast_months": 99}'
+    finally:
+        db_engine.dispose()
+
+
+def test_money_column_type_migration_is_a_pg_noop_on_sqlite(tmp_path) -> None:
+    """§12.7zzz13: 0025 aligns the column to the ORM's declared money type.
+
+    On PostgreSQL the divergent ``income_allocations.amount`` (VARCHAR(96)
+    — 0024's raw rebuild hardcoded the pre-Alembic shape) becomes
+    NUMERIC(18,2), the type ``MoneyColumn`` declares. On SQLite the declared
+    shape IS ``String(96)`` and parity holds — the revision is a clean
+    no-op and the ORM↔migration parity (compare_metadata) stays green.
+    """
+    db_engine = build_engine(f"sqlite+pysqlite:///{tmp_path / 'money.db'}")
+    try:
+        run_migrations(db_engine)
+        with db_engine.connect() as conn:
+            revision = conn.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar_one()
+        assert revision == "0025_money_column_type"
+
+        # The migrated schema matches the models EXACTLY — including the
+        # money column's type (the declared String(96) is the SQLite shape).
+        with db_engine.connect() as conn:
+            context = MigrationContext.configure(
+                conn, opts={"compare_type": True, "render_as_batch": True}
+            )
+            assert compare_metadata(context, Base.metadata) == []
     finally:
         db_engine.dispose()

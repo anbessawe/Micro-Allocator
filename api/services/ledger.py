@@ -76,11 +76,15 @@ def reset_ledger(db: Session) -> None:
     """Zero the engine: drop ledger rows, positions, wash locks and refs.
 
     Section settings, income/payment transactions and recurring schedules are
-    intentionally preserved. `virtual_cap` resets to zero.
+    intentionally preserved. `virtual_cap` resets to zero. §12.7zzz13:
+    `tax_sgov_basis` (the swept-escrow record) resets with it — the ledger
+    the escrow was swept FROM is gone, so a stale basis would overstate the
+    swept half of the tax estimate forever.
     """
     for model in (LedgerEntry, Position, WashLock, RefRegistry):
         db.query(model).delete()
     set_state(db, "virtual_cap", str(ZERO))
+    set_state(db, "tax_sgov_basis", str(ZERO))
     db.commit()
 
 
