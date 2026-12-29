@@ -831,6 +831,16 @@ cd frontend && npx tsc --noEmit && npx vitest run && npm run build
 
 ---
 
+### 12.7zzz8 — the settings merge: ``kv_state`` becomes the ONE KV table (slice 8) (2026-12-28)
+
+- **Motivation:** the settings audit's candidate 1 (note.md §12.7zxt) — ``app_settings`` was a redundant KV-shaped table holding ONLY the four ``section:<name>`` settings rows while its twin ``kv_state`` held everything else (the password hash, the bank-category aliases, the allocation vocabulary, the watchlist state, the trading scalars). One KV table ends the duplication: every KV reader now targets ``kv_state``.
+- **Migration 0023 (the settings merge):** ``kv_state`` GAINS ``updated_at`` (the ``app_settings`` parity column — the section-settings readers stamp it; the scalars' writers leave the insert default; a ``server_default`` so RAW SQL inserts satisfy the NOT NULL without the ORM default) → the ``section:<name>`` rows COPY from ``app_settings`` into ``kv_state`` (INSERT-only — a pre-existing ``kv_state`` row of the same key wins, so the copy never overwrites a newer read) → ``app_settings`` DROPS. Data-preserving: no value moves, only the home changes. The down revision recreates the table and copies the ``section:%`` rows back.
+- **`api/models.py`:** ``KVState`` gains the ``updated_at`` column (with the ``server_default``); the ``AppSetting`` class is deleted. ``core/db.py``'s VaultDB DDL carries the same column — ``test_schema_parity.py``'s column-order pin covers both layers.
+- **`api/services/sections.py`:** ``get_section_settings``/``save_section_settings`` read/write ``KVState`` under ``section:<name>`` (the save stamps ``updated_at`` explicitly); the ``AppSetting`` import dies. ``AppSetting`` had EXACTLY one consumer, so no other service re-points; the watchlist's ``_read_kv_json``/``_write_kv_json`` already targeted ``KVState``. The settings round-trip pins (``test_runner.py``, ``test_scanner.py``, ``test_api_sections.py``) pass unchanged.
+- **Tests:** NEW `test_migrations.py::test_settings_kv_merge_copies_app_settings_then_drops` — the REAL production upgrade path (a DB tracked at 0022 with ``app_settings`` present): the copied row arrives, the pre-existing same-key ``kv_state`` row wins, the table drops, head → 0023. The stamp-at-head pin's head re-points to 0023. → **696 backend / 784 frontend**; ruff + tsc + build clean. The migration head is now **0023**.
+
+---
+
 ## 12.x — where the rest lives
 
 - **Rehaul records (S1–S5 + the pair_legs/mortgage-sniff/CI fixes + the auto-create slice + the password/runner/bind-batch/PeriodPicker slices):** `architecturalnotes.md` §12 (the single source of truth for the rehaul narrative).

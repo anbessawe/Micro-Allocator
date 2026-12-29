@@ -118,7 +118,8 @@ class VaultDB:
             """
             CREATE TABLE IF NOT EXISTS kv_state (
                 key TEXT PRIMARY KEY,
-                value TEXT
+                value TEXT,
+                updated_at TIMESTAMP
             )
             """
         )

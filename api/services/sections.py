@@ -14,7 +14,7 @@ import io
 import json
 import logging
 from collections import defaultdict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, UTC
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Type
 
@@ -25,9 +25,9 @@ from sqlalchemy.orm import Session
 from api.database import money, parse_decimal
 from api.models import (
     Account,
-    AppSetting,
     FinancialCategory,
     ForecastSnapshot,
+    KVState,
     LedgerEntry,
     Transaction,
 )
@@ -128,7 +128,9 @@ def get_section_settings(db: Session, section: str) -> Any:
     model_cls = SECTION_MODELS.get(section)
     if model_cls is None:
         raise ValueError(f"Unknown section: {section}")
-    row = db.get(AppSetting, _setting_key(section))
+    # §12.7zzz8: the section settings live in ``kv_state`` now (the
+    # redundant ``app_settings`` table is retired — one KV table).
+    row = db.get(KVState, _setting_key(section))
     if row is None or not row.value:
         return model_cls()
     try:
@@ -147,12 +149,15 @@ def save_section_settings(db: Session, section: str, payload: BaseModel) -> Any:
     if not isinstance(payload, model_cls):
         raise TypeError(f"Expected {model_cls.__name__} for section {section}")
     key = _setting_key(section)
-    row = db.get(AppSetting, key)
+    # §12.7zzz8: the section settings write to ``kv_state`` (the retired
+    # ``app_settings`` table's rows were copied here by migration 0023).
+    row = db.get(KVState, key)
     serialized = payload.model_dump_json()
     if row is None:
-        db.add(AppSetting(key=key, value=serialized))
+        db.add(KVState(key=key, value=serialized))
     else:
         row.value = serialized
+        row.updated_at = datetime.now(UTC)
     db.commit()
     # Calibration: refresh this section's forecast snapshots so the
     # forecast-vs-actual comparison always reflects the latest saved plan.

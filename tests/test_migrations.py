@@ -60,8 +60,86 @@ def test_legacy_database_is_stamped_without_losing_data(tmp_path):
                 text("SELECT value FROM kv_state WHERE key = 'marker'")
             ).scalar_one()
             tables = set(inspect(conn).get_table_names())
-        assert revision == "0022_payment_history_interest_legs"
+        assert revision == "0023_settings_kv_merge"
         assert marker == "kept"
         assert tables == set(Base.metadata.tables) | {"alembic_version"}
+    finally:
+        db_engine.dispose()
+
+
+def test_settings_kv_merge_copies_app_settings_then_drops(tmp_path):
+    """§12.7zzz8: a production DB at 0022 migrates the section settings.
+
+    The stamped-at-head path above simulates a PRE-Alembic database; this
+    pin simulates the real production upgrade path — a database whose
+    alembic_version sits at 0022 (the baseline-era schema with
+    ``app_settings`` present). It carries a section-settings row plus a
+    pre-existing ``kv_state`` row of the SAME key (the copy must not
+    overwrite it), then migrates and checks both contracts.
+    """
+    db_engine = build_engine(f"sqlite+pysqlite:///{tmp_path / 'prod-0022.db'}")
+    try:
+        # The 0022-era schema: kv_state + app_settings, tracked at 0022.
+        with db_engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE kv_state ("
+                    "key TEXT PRIMARY KEY, value TEXT)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE TABLE app_settings ("
+                    "key TEXT PRIMARY KEY, value TEXT NOT NULL, "
+                    "updated_at TIMESTAMP NOT NULL)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE TABLE alembic_version (version_num VARCHAR(32) "
+                    "NOT NULL PRIMARY KEY)"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO alembic_version (version_num) "
+                    "VALUES ('0022_payment_history_interest_legs')"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO kv_state (key, value) "
+                    "VALUES ('section:overall', '{\"forecast_months\": 99}')"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO app_settings (key, value, updated_at) "
+                    "VALUES ('section:overall', "
+                    "'{\"forecast_months\": 12}', '2026-01-01 00:00:00'), "
+                    "('section:incomes', '{\"budget_targets\": {}}', "
+                    "'2026-01-01 00:00:00')"
+                )
+            )
+
+        run_migrations(db_engine)
+
+        with db_engine.connect() as conn:
+            tables = set(inspect(conn).get_table_names())
+            revision = conn.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar_one()
+            overall = conn.execute(
+                text("SELECT value FROM kv_state WHERE key = 'section:overall'")
+            ).scalar_one()
+            incomes = conn.execute(
+                text("SELECT value FROM kv_state WHERE key = 'section:incomes'")
+            ).scalar_one()
+        # The table drops, the copied row arrives — and the PRE-EXISTING
+        # kv_state row of the same key wins (the copy is insert-only).
+        assert revision == "0023_settings_kv_merge"
+        assert "app_settings" not in tables
+        assert incomes == '{"budget_targets": {}}'
+        assert overall == '{"forecast_months": 99}'
     finally:
         db_engine.dispose()

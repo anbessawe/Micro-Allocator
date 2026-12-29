@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy import func as sa_func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from api.database import Base, DecimalText, MoneyColumn, SharesColumn
@@ -30,6 +31,18 @@ class KVState(Base):
 
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    #: §12.7zzz8: the merge's parity column — the retired ``app_settings``
+    #: table's ``updated_at``. Only the section-settings readers stamp it
+    #: today; the scalars' writers leave it at the insert default. The
+    #: server_default lets RAW SQL inserts (the migration tests') satisfy
+    #: the NOT NULL without going through the ORM default.
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        onupdate=_utcnow,
+        server_default=sa_func.current_timestamp(),
+    )
 
 
 class RefRegistry(Base):
@@ -440,16 +453,6 @@ class MerchantRule(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
-    )
-
-
-class AppSetting(Base):
-    __tablename__ = "app_settings"
-
-    key: Mapped[str] = mapped_column(String(64), primary_key=True)
-    value: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
     )
