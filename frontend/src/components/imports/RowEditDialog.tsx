@@ -10,6 +10,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { Account, IncomeSource, ProcessedRow } from "@/types";
+import { BUCKET_OPTIONS } from "@/lib/imports";
 
 /** The "no change" sentinel for the dialog's selects. */
 const KEEP_VALUE = "__keep__";
@@ -25,6 +26,9 @@ export interface RowEditChoice {
   /** The transfer leg the row takes (null = keep its own — the plan's
    *  auto-pair derivation applies). */
   leg: "outflow" | "inflow" | "transfer" | null;
+  /** §12.7zzz16: the bucket the row takes ("none" = untagged, overriding
+   *  the derivation; null = keep the derived bucket). */
+  bucket: "deposit" | "payment" | "loan" | "none" | null;
 }
 
 /**
@@ -32,10 +36,13 @@ export interface RowEditChoice {
  * processed row (the row-end Edit action). Unlike the bulk "Edit Selected"
  * dialog (which applies one common choice to many rows), this shows the row's
  * own current values as the Selects' pre-selections and lets the user change
- * any field in one place: Category, Account (re-link), Source and the
- * transfer Leg. The bucket stays READ-ONLY — the plan derives it from the
- * account kind + the row's sign, so the dialog states what the row will
- * derive ("will derive: X") instead of offering a second control.
+ * any field in one place: Category, Account (re-link), Source, the transfer
+ * Leg and the Bucket.
+ *
+ * §12.7zzz16: the Bucket select WINS the derive stage's sign/kind
+ * derivation — the row's current bucket pre-fills the select, "— none —
+ * (untagged)" clears the tag, and keeping the row's own leaves the
+ * derivation in charge.
  *
  * The dialog never commits on its own — "Apply" hands the choice back to the
  * parent (per-row overrides), which re-sends the rows to processing so the
@@ -75,6 +82,14 @@ export function RowEditDialog({
   const [leg, setLeg] = useState<"outflow" | "inflow" | "transfer" | "keep">(
     row.leg ?? "keep",
   );
+  // §12.7zzz16: the bucket pre-fills the row's current bucket — "none"
+  // means UNTAGGED (an untagged row keeps "none" = the derivation stays
+  // out of the way; a tagged row shows its tag). A row whose tag came from
+  // the derivation pre-fills that tag, so the user sees what the plan will
+  // stamp and can override it.
+  const [bucket, setBucket] = useState<"deposit" | "payment" | "loan" | "none">(
+    row.bucket ?? "none",
+  );
   const [busy, setBusy] = useState(false);
 
   const sortedSources = [...sources].sort((left, right) =>
@@ -88,6 +103,9 @@ export function RowEditDialog({
       accountId: accountId === "keep" ? null : accountId,
       sourceId: sourceId === "keep" ? null : sourceId,
       leg: leg === "keep" ? null : leg,
+      // §12.7zzz16: the explicit "none" clears the tag; any other choice
+      // (including the row's own pre-filled tag) overrides the derivation.
+      bucket: bucket === "none" ? "none" : bucket,
     });
   }
 
@@ -213,13 +231,34 @@ export function RowEditDialog({
           </Select>
         </Field>
 
-        <p className="text-xs text-muted-foreground">
-          Bucket:{" "}
-          <span className="font-medium text-foreground">
-            {row.bucket === null ? "untagged" : `will derive: ${row.bucket}`}
-          </span>
-          {" (derived from the account/category — read-only)."}
-        </p>
+        {/* §12.7zzz16: the bucket override — the plan derives it from the
+            account kind + the row's sign; the explicit choice (including
+            "— none —") WINS over that derivation. */}
+        <Field
+          label="Bucket"
+          htmlFor="row-edit-bucket"
+          hint="Which world this row belongs to — the plan derives it; override here to win."
+        >
+          <Select
+            value={bucket}
+            onValueChange={(value) =>
+              setBucket(value as "deposit" | "payment" | "loan" | "none")
+            }
+            disabled={busy}
+          >
+            <SelectTrigger id="row-edit-bucket" aria-label="Bucket for this row">
+              <SelectValue placeholder="Bucket" />
+            </SelectTrigger>
+            <SelectContent>
+              {BUCKET_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+              <SelectItem value="none">— none — (untagged)</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
 
         <div className="flex flex-wrap items-center justify-end gap-2">
           <Button

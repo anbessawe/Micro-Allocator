@@ -207,6 +207,16 @@ describe("buildCommitRows", () => {
     const committed = buildCommitRows(preview(rows), {});
     expect(committed.map((row) => row.amount)).toEqual(["-45.67", "1200.00"]);
   });
+
+  it("carries the bucket override onto the commit row only when set (§12.7zzz16)", () => {
+    const rows = [previewRow({ line: 7 }), previewRow({ line: 8 })];
+    const committed = buildCommitRows(preview(rows), {}, {}, {}, { 7: "loan" });
+    expect(committed).toHaveLength(2);
+    // The override rides row 7; row 8 keeps NO bucket key (the commit
+    // derives its bucket as before).
+    expect(committed[0]?.bucket).toBe("loan");
+    expect(committed[1]?.bucket).toBeUndefined();
+  });
 });
 
 describe("buildProcessRows (§12.7zp)", () => {
@@ -224,6 +234,7 @@ describe("buildProcessRows (§12.7zp)", () => {
         source_id: 7,
         account_id: 3,
         leg: null,
+        bucket: null,
       },
     ]);
   });

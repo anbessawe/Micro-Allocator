@@ -247,6 +247,12 @@ export interface CsvImportItemProps {
     line: number,
     leg: "outflow" | "inflow" | "transfer" | null,
   ) => void;
+  /** §12.7zzz16: the edit dialogs' per-line bucket override (the explicit
+   *  bucket wins the derive stage's sign/kind derivation). */
+  onBucketOverride?: (
+    line: number,
+    bucket: "deposit" | "payment" | "loan" | null,
+  ) => void;
   /** Commits the resolved rows via the parent's runner. */
   onCommit: () => void;
   /** §12.7zv: seed one accepted AI proposal from the processed stage — the
@@ -287,6 +293,7 @@ export function CsvImportItem({
   onAccountCreated,
   onAccountOverride,
   onLegOverride,
+  onBucketOverride,
   onCommit,
   onAcceptSuggestion,
   onRemove,
@@ -430,6 +437,16 @@ export function CsvImportItem({
     if (choice.sourceId !== null) onSourceOverride?.(row.line, choice.sourceId);
     if (choice.accountId !== null) onAccountOverride?.(row.line, choice.accountId);
     if (choice.leg !== null) onLegOverride?.(row.line, choice.leg);
+    if (choice.bucket !== null) {
+      // §12.7zzz16: "none" is the explicit untagged — it rides as null
+      // (the plan's bucket derivation stays out; the commit stamps null).
+      onBucketOverride?.(
+        row.line,
+        choice.bucket === "none" || choice.bucket === null
+          ? null
+          : choice.bucket,
+      );
+    }
     setEditingRow(null);
   }
 
@@ -448,6 +465,17 @@ export function CsvImportItem({
       row.line in (item.accountOverrides ?? {})
         ? item.accountOverrides?.[row.line]
         : item.accountId ?? preview?.account_match?.id ?? null;
+    // §12.7zzz16: the bucket override wins over the derived tag — the
+    // dialog pre-fills the row's OWN effective bucket ("none" = the row
+    // is untagged, or the user cleared it).
+    const derivedBucket =
+      row.bucket === "deposit" || row.bucket === "payment" || row.bucket === "loan"
+        ? row.bucket
+        : null;
+    const bucket: "deposit" | "payment" | "loan" | null =
+      row.line in (item.bucketOverrides ?? {})
+        ? item.bucketOverrides?.[row.line] ?? null
+        : derivedBucket;
     return {
       category: category ?? null,
       sourceId: sourceId ?? null,
@@ -458,6 +486,7 @@ export function CsvImportItem({
         row.line in (item.legOverrides ?? {})
           ? item.legOverrides?.[row.line] ?? null
           : row.leg ?? null,
+      bucket: bucket ?? "none",
     };
   }
 
@@ -471,6 +500,7 @@ export function CsvImportItem({
       accountId: number | null;
       sourceId: number | null;
       leg: "outflow" | "inflow" | "transfer" | null;
+      bucket: "deposit" | "payment" | "loan" | "none" | null;
     },
   ) {
     for (const line of lines) {
@@ -482,6 +512,10 @@ export function CsvImportItem({
       // §12.7zr: the leg override rides the same path (null = keep each
       // row's own derived leg).
       if (choice.leg !== undefined) onLegOverride?.(line, choice.leg);
+      // §12.7zzz16: the bucket override rides the same path ("none" =
+      // the explicit untagged; null = keep each row's own derived bucket).
+      if (choice.bucket !== undefined && choice.bucket !== null)
+        onBucketOverride?.(line, choice.bucket === "none" ? null : choice.bucket);
     }
   }
 

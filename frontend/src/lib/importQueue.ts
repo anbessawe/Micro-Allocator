@@ -132,6 +132,11 @@ export interface DocumentQueueItem extends QueueItemBase {
    *  plan's auto-pair derivation applies). Optional so local test fixtures
    *  stay valid; the queue always initializes it. */
   rowLegOverrides?: Record<string, "outflow" | "inflow" | "transfer" | null>;
+  /** §12.7zzz16: per-row bucket overrides from the edit dialogs (row key
+   *  ``date|description`` → the bucket; absent or null = the derive stage's
+   *  sign/kind derivation applies). Optional so local test fixtures stay
+   *  valid; the queue always initializes it. */
+  rowBucketOverrides?: Record<string, "deposit" | "payment" | "loan" | null>;
   /** §12.7zp: the processed plan (the POST /api/imports/process result) —
    *  the per-row bucket/account/leg derivations the commit will apply.
    *  null until the user sends the item to processing; the processed grid
@@ -179,6 +184,11 @@ export interface CsvQueueItem extends QueueItemBase {
    *  derivation applies). Optional so local test fixtures stay valid; the
    *  queue always initializes it. */
   legOverrides?: Record<number, "outflow" | "inflow" | "transfer" | null>;
+  /** §12.7zzz16: per-line bucket overrides from the edit dialogs (line →
+   *  the bucket; absent or null = the derive stage's sign/kind derivation
+   *  applies). Optional so local test fixtures stay valid; the queue always
+   *  initializes it. */
+  bucketOverrides?: Record<number, "deposit" | "payment" | "loan" | null>;
   /** §12.7zp: the processed plan (the POST /api/imports/process result) —
    *  the per-row bucket/account/leg derivations the commit will apply.
    *  null until the user sends the item to processing; the processed grid

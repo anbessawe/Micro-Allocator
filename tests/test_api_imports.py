@@ -2648,6 +2648,87 @@ def test_commit_writes_review_selected_source_id(client: TestClient) -> None:
     assert by_description["COFFEE SHOP"]["source_id"] is None
 
 
+def test_commit_respects_the_row_level_bucket_override(client: TestClient) -> None:
+    """§12.7zzz16: ``ImportCommitRow.bucket`` (the edit dialogs' Bucket
+    select) WINS the derive stage's sign/kind derivation — a checking-bound
+    negative (sign-derived "payment") row stamps the user's "loan" instead,
+    and a row WITHOUT the override keeps the derived tag."""
+    _login(client)
+    checking = _create_account(client, "checking", "Bucket Checking")
+    preview = _preview(
+        client,
+        "Date,Description,Amount,Category\n"
+        "2026-03-10,COFFEE SHOP,-4.50,Food & Dining\n"
+        "2026-03-11,GAS STATION,-40.00,Food & Dining\n",
+        account="checking",
+    )
+    rows = []
+    for row in preview["rows"]:
+        entry = {
+            "line": row["line"],
+            "date": row["date"],
+            "description": row["description"],
+            "amount": row["amount"],
+            "category": row["category"],
+        }
+        if row["description"] == "COFFEE SHOP":
+            # The user's explicit override wins the sign-derived payment.
+            entry["bucket"] = "loan"
+        rows.append(entry)
+    response = client.post(
+        "/api/imports/commit",
+        json={
+            "account": "checking",
+            "account_id": checking["id"],
+            "filename": "bucket-override.csv",
+            "rows": rows,
+        },
+    )
+    assert response.status_code == 201, response.text
+    by_description = _transactions_by_description(client)
+    assert by_description["COFFEE SHOP"]["bucket"] == "loan"
+    # The row WITHOUT the override keeps the sign-derived tag.
+    assert by_description["GAS STATION"]["bucket"] == "payment"
+
+
+def test_process_respects_the_row_level_bucket_override(
+    client: TestClient,
+) -> None:
+    """§12.7zzz16: the PROCESSING stage's dry run carries a row's explicit
+    ``bucket`` (the edit dialogs' Bucket select) onto the planned row —
+    the plan shows exactly what the commit will stamp; a row without the
+    override keeps the derived bucket."""
+    _login(client)
+    body = _process_rows(
+        client,
+        [
+            {
+                "line": 2,
+                "date": "2026-03-10",
+                "description": "COFFEE SHOP",
+                "amount": "-4.50",
+                "category": "Food & Dining",
+                # The user's explicit override wins the sign-derived tag.
+                "bucket": "loan",
+            },
+            {
+                "line": 3,
+                "date": "2026-03-11",
+                "description": "GAS STATION",
+                "amount": "-40.00",
+                "category": "Food & Dining",
+            },
+        ],
+    )
+    assert body["importable"] == 2
+    first, second = body["rows"]
+    assert first["bucket"] == "loan"
+    # Unbound checking-free rows: the derive stage's sign fallback still
+    # tags the row without an override (the unbound sign bucket is
+    # "payment" for a negative row).
+    assert second["bucket"] is not None
+
+
 def test_commit_respects_the_row_level_leg_override(client: TestClient) -> None:
     """§12.7zr: ``ImportCommitRow.leg`` (the Edit Selected dialog's Leg
     select) wins the committed transaction's ``direction`` — the pairing

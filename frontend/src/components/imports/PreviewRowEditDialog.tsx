@@ -10,7 +10,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { accountDisplayName } from "@/lib/accounts";
-import { isPairedLeg } from "@/lib/imports";
+import { isPairedLeg, BUCKET_OPTIONS } from "@/lib/imports";
 import type { Account, IncomeSource } from "@/types";
 
 /** The "keep this row's own" sentinel for the dialog's selects. */
@@ -28,6 +28,9 @@ export interface PreviewRowEditChoice {
   accountId: number | null;
   /** The transfer leg the row takes (null = keep its own/derived). */
   leg: "outflow" | "inflow" | "transfer" | null;
+  /** §12.7zzz16: the bucket the row takes ("none" = untagged, overriding
+   *  the derivation; null = keep its own/derived bucket). */
+  bucket: "deposit" | "payment" | "loan" | "none" | null;
 }
 
 /**
@@ -81,6 +84,11 @@ export function PreviewRowEditDialog({
   const [leg, setLeg] = useState<"outflow" | "inflow" | "transfer" | "keep">(
     initial.leg ?? "keep",
   );
+  // §12.7zzz16: the bucket pre-fills the row's OWN effective bucket —
+  // "none" = untagged (the derivation stays out; the commit stamps null).
+  const [bucket, setBucket] = useState<"deposit" | "payment" | "loan" | "none">(
+    initial.bucket ?? "none",
+  );
 
   const sortedSources = [...sources].sort((left, right) =>
     left.name.localeCompare(right.name),
@@ -98,6 +106,10 @@ export function PreviewRowEditDialog({
       sourceId: sourceId === "keep" ? null : sourceId,
       accountId: accountId === "keep" ? null : accountId,
       leg: leg === "keep" ? null : leg,
+      // §12.7zzz16: the bucket pre-fills the row's own tag ("none" =
+      // untagged) — the choice routes as-is (never "keep": the bucket
+      // select always carries an explicit value).
+      bucket,
     });
   }
 
@@ -212,6 +224,37 @@ export function PreviewRowEditDialog({
               <SelectItem value="outflow">Outflow</SelectItem>
               <SelectItem value="inflow">Inflow</SelectItem>
               <SelectItem value="transfer">Transfer</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+
+        {/* §12.7zzz16: the bucket override — the derive stage tags it from
+            the account kind + the row's sign; the explicit choice (including
+            "— none —") WINS over that derivation. */}
+        <Field
+          label="Bucket"
+          htmlFor="preview-row-edit-bucket"
+          hint="Which world this row belongs to — the plan derives it; override here to win."
+        >
+          <Select
+            value={bucket}
+            onValueChange={(value) =>
+              setBucket(value as "deposit" | "payment" | "loan" | "none")
+            }
+          >
+            <SelectTrigger
+              id="preview-row-edit-bucket"
+              aria-label="Bucket for this row"
+            >
+              <SelectValue placeholder="Bucket" />
+            </SelectTrigger>
+            <SelectContent>
+              {BUCKET_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+              <SelectItem value="none">— none — (untagged)</SelectItem>
             </SelectContent>
           </Select>
         </Field>

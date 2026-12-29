@@ -28,6 +28,7 @@ export function buildCommitRows(
   overrides: Record<number, string>,
   sourceOverrides: Record<number, number | null> = {},
   legOverrides: Record<number, "outflow" | "inflow" | "transfer" | null> = {},
+  bucketOverrides: Record<number, "deposit" | "payment" | "loan" | null> = {},
 ): ImportCommitRow[] {
   const rows: ImportCommitRow[] = [];
   for (const row of preview.rows) {
@@ -38,6 +39,7 @@ export function buildCommitRows(
     if (category === "") continue;
     const sourceId = sourceOverrides[row.line] ?? null;
     const leg = legOverrides[row.line] ?? null;
+    const bucket = bucketOverrides[row.line] ?? null;
     rows.push({
       line: row.line,
       date: row.date,
@@ -46,6 +48,9 @@ export function buildCommitRows(
       category,
       ...(sourceId !== null ? { source_id: sourceId } : {}),
       ...(leg !== null ? { leg } : {}),
+      // §12.7zzz16: the bucket override rides the commit row only when set
+      // (absent = the commit derives the bucket as before).
+      ...(bucket !== null ? { bucket } : {}),
     });
   }
   return rows;
@@ -78,6 +83,7 @@ export function buildProcessRows(
   sourceOverrides: Record<number, number | null> = {},
   accountOverrides: Record<number, number | null> = {},
   legOverrides: Record<number, "outflow" | "inflow" | "transfer" | null> = {},
+  bucketOverrides: Record<number, "deposit" | "payment" | "loan" | null> = {},
 ): ProcessedInputRow[] {
   const rows: ProcessedInputRow[] = [];
   for (const row of preview.rows) {
@@ -89,6 +95,7 @@ export function buildProcessRows(
     const sourceId = sourceOverrides[row.line] ?? null;
     const accountId = accountOverrides[row.line] ?? null;
     const leg = legOverrides[row.line] ?? null;
+    const bucket = bucketOverrides[row.line] ?? null;
     rows.push({
       line: row.line,
       date: row.date,
@@ -99,6 +106,7 @@ export function buildProcessRows(
       source_id: sourceId,
       account_id: accountId,
       leg,
+      bucket,
     });
   }
   return rows;
@@ -212,6 +220,19 @@ export function rowStatusLabel(status: RowStatus): string {
   if (status === "needs_category") return "Needs category";
   return status;
 }
+
+/** §12.7zzz16: the bucket vocabulary the edit dialogs' Bucket selects offer
+ *  — the ONE source for the import dialogs (the transaction editor keeps
+ *  its own copy). The "none" option (untagged) is the dialogs' explicit
+ *  clear; KEEP_VALUE (the per-row dialogs) means "the derivation applies". */
+export const BUCKET_OPTIONS: ReadonlyArray<{
+  value: "deposit" | "payment" | "loan";
+  label: string;
+}> = [
+  { value: "deposit", label: "Deposit" },
+  { value: "payment", label: "Payment" },
+  { value: "loan", label: "Loan" },
+];
 
 /** The leg column's display rule: a row is Paired when its EFFECTIVE leg is
  *  one half of a completed transfer pair — outflow or inflow (the backend

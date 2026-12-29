@@ -52,6 +52,7 @@ export interface ProcessedGridProps {
       accountId: number | null;
       sourceId: number | null;
       leg: "outflow" | "inflow" | "transfer" | null;
+      bucket: "deposit" | "payment" | "loan" | "none" | null;
     },
   ) => void;
   /** The per-row keys the grid's row checkboxes key on (the parent's

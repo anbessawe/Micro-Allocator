@@ -341,6 +341,7 @@ export function ImportsInbox() {
           sourceOverrides: {},
           accountOverrides: {},
           legOverrides: {},
+          bucketOverrides: {},
           processed: null,
           commitResult: null,
         });
@@ -362,6 +363,7 @@ export function ImportsInbox() {
           rowSourceOverrides: {},
           rowAccountOverrides: {},
           rowLegOverrides: {},
+          rowBucketOverrides: {},
           processed: null,
           duplicateInfo: null,
           tinRevealed: false,
@@ -621,6 +623,7 @@ export function ImportsInbox() {
         // preview). §12.7zr: the per-row leg overrides reset too.
         rowAccountOverrides: {},
         rowLegOverrides: {},
+        rowBucketOverrides: {},
         processed: null,
         commitResult: null,
         seedBusy: false,
@@ -696,6 +699,7 @@ export function ImportsInbox() {
       // §12.7zp: a kind change resets the processed plan + re-links too.
       rowAccountOverrides: {},
       rowLegOverrides: {},
+      rowBucketOverrides: {},
       processed: null,
       commitResult: null,
       seedBusy: false,
@@ -771,6 +775,7 @@ export function ImportsInbox() {
         // preview). §12.7zr: the per-line leg overrides reset too.
         accountOverrides: {},
         legOverrides: {},
+        bucketOverrides: {},
         processed: null,
         error: null,
       }));
@@ -783,6 +788,7 @@ export function ImportsInbox() {
         sourceOverrides: {},
         accountOverrides: {},
         legOverrides: {},
+        bucketOverrides: {},
         processed: null,
         error: safeErrorMessage(err),
       }));
@@ -847,6 +853,20 @@ export function ImportsInbox() {
     }));
   }
 
+  /** §12.7zzz16: a CSV row's per-line bucket override (null = the derive
+   *  stage's sign/kind derivation applies — the commit stamps the derived
+   *  bucket). */
+  function handleCsvBucketOverride(
+    key: string,
+    line: number,
+    bucket: "deposit" | "payment" | "loan" | null,
+  ): void {
+    patchCsvItem(key, (item) => ({
+      ...item,
+      bucketOverrides: { ...(item.bucketOverrides ?? {}), [line]: bucket },
+    }));
+  }
+
   function handleEditedFieldChange(key: string, field: string, value: string): void {
     patchDocumentItem(key, (item) => ({
       ...item,
@@ -908,6 +928,23 @@ export function ImportsInbox() {
       rowLegOverrides: {
         ...(item.rowLegOverrides ?? {}),
         [rowKey]: leg,
+      },
+    }));
+  }
+
+  /** §12.7zzz16: a bank statement's per-row bucket override (null = the
+   *  derive stage's sign/kind derivation applies — the commit stamps the
+   *  derived bucket). */
+  function handleRowBucketOverride(
+    key: string,
+    rowKey: string,
+    bucket: "deposit" | "payment" | "loan" | null,
+  ): void {
+    patchDocumentItem(key, (item) => ({
+      ...item,
+      rowBucketOverrides: {
+        ...(item.rowBucketOverrides ?? {}),
+        [rowKey]: bucket,
       },
     }));
   }
@@ -1033,6 +1070,7 @@ export function ImportsInbox() {
       item.rowSourceOverrides,
       item.rowAccountOverrides ?? {},
       item.rowLegOverrides ?? {},
+      item.rowBucketOverrides ?? {},
     );
     if (fields === null) {
       patchDocumentItem(item.key, (entry) => ({
@@ -1106,6 +1144,7 @@ export function ImportsInbox() {
         entry.sourceOverrides ?? {},
         entry.accountOverrides ?? {},
         entry.legOverrides ?? {},
+        entry.bucketOverrides ?? {},
       );
       const result = await api.post<ImportProcessResult>(
         "/api/imports/process",
@@ -1188,6 +1227,7 @@ export function ImportsInbox() {
       item.rowSourceOverrides,
       item.rowAccountOverrides ?? {},
       item.rowLegOverrides ?? {},
+      item.rowBucketOverrides ?? {},
     );
     if (fields === null) {
       patchDocumentItem(item.key, (entry) => ({
@@ -1244,6 +1284,7 @@ export function ImportsInbox() {
         item.overrides,
         item.sourceOverrides ?? {},
         item.legOverrides ?? {},
+        item.bucketOverrides ?? {},
       );
       const result = await api.post<ImportCommitResult>("/api/imports/commit", {
         account: item.account.trim(),
@@ -1572,6 +1613,9 @@ export function ImportsInbox() {
                   onLegOverride={(line, leg) =>
                     handleCsvLegOverride(item.key, line, leg)
                   }
+                  onBucketOverride={(line, bucket) =>
+                    handleCsvBucketOverride(item.key, line, bucket)
+                  }
                   onCommit={() => void commitCsv(csvItem)}
                   onProcess={() => void processCsv(csvItem)}
                   onAcceptSuggestion={(suggestion) =>
@@ -1608,6 +1652,9 @@ export function ImportsInbox() {
                 }
                 onRowLegOverride={(rowKey, leg) =>
                   handleRowLegOverride(item.key, rowKey, leg)
+                }
+                onRowBucketOverride={(rowKey, bucket) =>
+                  handleRowBucketOverride(item.key, rowKey, bucket)
                 }
                 onAcceptSuggestion={
                   documentItem.kind === "bank_statement"

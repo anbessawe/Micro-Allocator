@@ -585,6 +585,11 @@ def _commit_bank(
                     # dialog) wins the stamped direction — the pairing math
                     # still runs; only this row's direction is the user's.
                     leg=source_row.leg if source_row is not None else None,
+                    # §12.7zzz16: the row-level bucket override (the
+                    # dialogs' Bucket select) — the bridge's commit rows
+                    # carry it so the plan and the commit stamp the same
+                    # user-chosen bucket.
+                    bucket=source_row.bucket if source_row is not None else None,
                 )
             )
         if not commit_rows:

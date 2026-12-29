@@ -747,6 +747,11 @@ class ImportCommitRow(BaseModel):
     #: from the pair); the explicit leg decides this row's stamped
     #: direction. ``None`` = the plan's derived leg applies.
     leg: Optional[Literal["outflow", "inflow", "transfer"]] = None
+    #: §12.7zzz16: the row-level bucket override (the dialogs' Bucket
+    #: select). When set it WINS over the derive stage's sign/kind
+    #: derivation — the plan's bucket pre-computation AND the commit's
+    #: stamp both read it. ``None`` = the derived bucket applies.
+    bucket: Optional[Literal["deposit", "payment", "loan"]] = None
 
     @field_validator("amount", mode="before")
     @classmethod
@@ -867,6 +872,9 @@ class ProcessedInputRow(BaseModel):
     #: §12.7zr: the row-level transfer-leg override (Edit Selected
     #: dialog); None = the plan's auto-pair derivation applies.
     leg: Optional[Literal["outflow", "inflow", "transfer"]] = None
+    #: §12.7zzz16: the row-level bucket override (the edit dialogs' Bucket
+    #: select); None = the derive stage's sign/kind derivation applies.
+    bucket: Optional[Literal["deposit", "payment", "loan"]] = None
 
     @field_validator("amount", mode="before")
     @classmethod

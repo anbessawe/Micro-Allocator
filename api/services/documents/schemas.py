@@ -528,6 +528,9 @@ class BankRow(BaseModel):
     #: §12.7zr: the row-level transfer-leg override (Edit Selected dialog).
     #: Null = the plan's auto-pair derivation applies.
     leg: Optional[Literal["outflow", "inflow", "transfer"]] = None
+    #: §12.7zzz16: the row-level bucket override (the dialogs' Bucket
+    #: select). Null = the derive stage's sign/kind derivation applies.
+    bucket: Optional[Literal["deposit", "payment", "loan"]] = None
 
     @field_validator(
         "date", "description", "amount", "account", "category", mode="before"

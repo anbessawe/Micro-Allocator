@@ -813,6 +813,10 @@ describe("ImportsInbox — bank statement commit payload", () => {
         description: "PUBLIX 1234",
         amount: "-42.10",
         category: "Food & Dining",
+        // §12.7zzz16: the edit dialogs' bucket override rides the commit
+        // row — untouched here, it patches the explicit "keep" (null =
+        // the derive stage's sign/kind derivation applies).
+        bucket: null,
       },
       { date: "2026-01-16", description: "DILLARDS", amount: "-88.00" },
     ]);
@@ -1432,6 +1436,7 @@ describe("ImportsInbox — CSV processing (§12.7zp)", () => {
         source_id: null,
         account_id: null,
         leg: null,
+        bucket: null,
       },
     ]);
   });
@@ -1521,6 +1526,9 @@ describe("ImportsInbox — CSV processing (§12.7zp)", () => {
         source_id: null,
         account_id: 11,
         leg: null,
+        // §12.7zzz16: the bucket select pre-fills the row's derived bucket
+        // — untouched, it carries the same value.
+        bucket: "payment",
       },
     ]);
   });

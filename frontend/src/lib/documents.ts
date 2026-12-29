@@ -784,6 +784,7 @@ export function commitFieldsFor(
   sourceOverrides: Record<string, number | null> = {},
   accountOverrides: Record<string, number | null> = {},
   legOverrides: Record<string, "outflow" | "inflow" | "transfer" | null> = {},
+  bucketOverrides: Record<string, "deposit" | "payment" | "loan" | null> = {},
 ): Record<string, unknown> | null {
   const out: Record<string, unknown> = {};
   const integerKeys = new Set(["tax_year", "due_day"]);
@@ -846,6 +847,12 @@ export function commitFieldsFor(
         // §12.7zr: the Edit Selected dialog's per-row transfer-leg override.
         if (Object.prototype.hasOwnProperty.call(legOverrides, key)) {
           patched = { ...patched, leg: legOverrides[key] };
+        }
+        // §12.7zzz16: the edit dialogs' per-row bucket override — the
+        // bridge's commit rows carry it so the plan and the commit stamp
+        // the same user-chosen bucket.
+        if (Object.prototype.hasOwnProperty.call(bucketOverrides, key)) {
+          patched = { ...patched, bucket: bucketOverrides[key] };
         }
         return patched;
       });

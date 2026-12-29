@@ -513,6 +513,12 @@ export interface DocumentImportItemProps {
     rowKey: string,
     leg: "outflow" | "inflow" | "transfer" | null,
   ) => void;
+  /** §12.7zzz16: the edit dialogs' per-row bucket override (row key → the
+   *  bucket; null = the derive stage's sign/kind derivation applies). */
+  onRowBucketOverride?: (
+    rowKey: string,
+    bucket: "deposit" | "payment" | "loan" | null,
+  ) => void;
   /** §12.7zv: seed one accepted AI proposal from the processed stage — the
    *  parent POSTs the accept endpoint, refetches the category list when the
    *  accept created one, then re-processes so the plan reflects the new
@@ -574,6 +580,7 @@ export function DocumentImportItem({
   onRowSourceOverride,
   onRowAccountOverride,
   onRowLegOverride,
+  onRowBucketOverride,
   onAcceptSuggestion,
   createBusy = false,
   onChangeKind,
@@ -636,6 +643,7 @@ export function DocumentImportItem({
   /** §12.7zxh: the per-row leg overrides (same row-key contract) — the
    *  Leg column renders the user's choice, not just the derived stamp. */
   const rowLegOverrides = item.rowLegOverrides ?? {};
+  const rowBucketOverrides = item.rowBucketOverrides ?? {};
   /** §12.7zw-next: the row-end Edit dialog's state (§12.7zxc: the
    *  duplicate ask's answer routes through the parent's handlers — the
    *  ``checking`` status IS the answer gate). */
@@ -696,6 +704,11 @@ export function DocumentImportItem({
     if (choice.sourceId !== null) onRowSourceOverride?.(rowKey, choice.sourceId);
     if (choice.accountId !== null) onRowAccountOverride?.(rowKey, choice.accountId);
     if (choice.leg !== null) onRowLegOverride?.(rowKey, choice.leg);
+    if (choice.bucket !== null) {
+      // §12.7zzz16: "none" is the explicit untagged — it rides as null
+      // (the plan's bucket derivation stays out; the commit stamps null).
+      onRowBucketOverride?.(rowKey, choice.bucket === "none" ? null : choice.bucket);
+    }
     setEditingRow(null);
   }
 
@@ -735,6 +748,13 @@ export function DocumentImportItem({
         key in rowLegOverrides
           ? rowLegOverrides[key]
           : row.leg ?? null,
+      // §12.7zzz16: the bucket override wins over the derived tag — the
+      // dialog pre-fills the row's OWN effective bucket ("none" = the
+      // row is untagged, or the user cleared it).
+      bucket:
+        key in rowBucketOverrides
+          ? rowBucketOverrides[key] ?? "none"
+          : (row.bucket as "deposit" | "payment" | "loan" | null) ?? "none",
     };
   }
 
@@ -1153,6 +1173,14 @@ export function DocumentImportItem({
                     // (null = keep each row's own derived leg).
                     if (choice.leg !== undefined)
                       onRowLegOverride?.(rowKey, choice.leg);
+                    // §12.7zzz16: the bucket override rides the same path
+                    // ("none" = the explicit untagged; null = keep each
+                    // row's own derived bucket).
+                    if (choice.bucket !== undefined && choice.bucket !== null)
+                      onRowBucketOverride?.(
+                        rowKey,
+                        choice.bucket === "none" ? null : choice.bucket,
+                      );
                   }
                   onProcess?.();
                 }}

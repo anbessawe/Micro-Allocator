@@ -1468,10 +1468,18 @@ def _plan_import(
             # The process path carries the source on the input row; the
             # commit path's rows never had one (the plan defaults it).
             category_source=getattr(row, "category_source", "fallback"),
-            bucket=_transaction_bucket(
-                row_account,
-                amount,
-                category_buckets.get(row.category.strip()),
+            bucket=(
+                # §12.7zzz16: the row's OWN bucket override (the dialogs'
+                # Bucket select) wins the derive stage's sign/kind
+                # derivation — the plan pre-computes it and the commit
+                # stamps the same value.
+                row.bucket
+                if row.bucket is not None
+                else _transaction_bucket(
+                    row_account,
+                    amount,
+                    category_buckets.get(row.category.strip()),
+                )
             ),
             # §12.7zr: the row-level leg override (the Edit Selected
             # dialog) seeds the row's leg BEFORE the pairing stamp — the
@@ -1567,6 +1575,10 @@ def process_import(
                     # §12.7zr: the row-level leg override rides the plan
                     # so the process response echoes the explicit leg.
                     leg=row.leg,
+                    # §12.7zzz16: the row-level bucket override rides the
+                    # plan so the process response echoes the explicit
+                    # bucket (the commit stamps the same value).
+                    bucket=row.bucket,
                 )
                 for row in payload.rows
             ],

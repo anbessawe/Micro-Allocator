@@ -161,9 +161,10 @@ describe("ProcessedGrid (§12.7zp)", () => {
     const editButton = screen.getByRole("button", { name: /Edit selected \(2\)/ });
     expect(editButton).toBeEnabled();
     fireEvent.click(editButton);
-    // The dialog shows the common bucket (both rows derive deposit).
+    // The dialog shows the common bucket (both rows derive deposit) —
+    // the possible-changes review block + the select's pre-filled option.
     expect(screen.getByRole("dialog")).toBeInTheDocument();
-    expect(screen.getByText("will derive: deposit")).toBeInTheDocument();
+    expect(screen.getAllByText("deposit").length).toBeGreaterThan(0);
     // Apply a category choice through the dialog's Category select.
     fireEvent.click(screen.getByLabelText("Category to apply"));
     fireEvent.click(screen.getByRole("option", { name: "Food & Dining" }));
@@ -173,6 +174,9 @@ describe("ProcessedGrid (§12.7zp)", () => {
       accountId: null,
       sourceId: null,
       leg: null,
+      // §12.7zzz16: the bucket select pre-fills the rows' common derived
+      // value (deposit) — applying it as-is carries the same value.
+      bucket: "deposit",
     });
   });
 
@@ -193,6 +197,29 @@ describe("ProcessedGrid (§12.7zp)", () => {
       accountId: null,
       sourceId: null,
       leg: "inflow",
+      // §12.7zzz16: the bucket select pre-fills the rows' common derived
+      // value — untouched, it carries the same value.
+      bucket: "deposit",
+    });
+  });
+
+  it("applies a bucket override through the dialog's Bucket select (§12.7zzz16)", () => {
+    const { onEdit } = renderGrid([row(), row({ line: 3, description: "COFFEE" })]);
+    const checkboxes = screen.getAllByLabelText(/Select row/);
+    fireEvent.click(checkboxes[0] as HTMLElement);
+    fireEvent.click(checkboxes[1] as HTMLElement);
+    fireEvent.click(screen.getByRole("button", { name: /Edit selected \(2\)/ }));
+    // §12.7zzz16: the Bucket select WINS the derive stage's sign/kind
+    // derivation — the explicit choice rides the choice.
+    fireEvent.click(screen.getByLabelText("Bucket to apply"));
+    fireEvent.click(screen.getByRole("option", { name: "Loan" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(onEdit).toHaveBeenCalledWith([2, 3], {
+      category: "Salary",
+      accountId: null,
+      sourceId: null,
+      leg: null,
+      bucket: "loan",
     });
   });
 
@@ -290,6 +317,9 @@ describe("ProcessedGrid — the Enrich panel + markers (§12.7zv)", () => {
       accountId: null,
       sourceId: null,
       leg: null,
+      // §12.7zzz16: the bucket select pre-fills the row's own derived
+      // value — untouched, it carries the same value.
+      bucket: "deposit",
     });
   });
 

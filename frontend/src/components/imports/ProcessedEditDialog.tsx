@@ -10,7 +10,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { categorySourceLabel } from "@/lib/imports";
+import { categorySourceLabel, BUCKET_OPTIONS } from "@/lib/imports";
 import type { Account, IncomeSource, ProcessedRow } from "@/types";
 
 /** The "no change" sentinel for the dialog's selects. */
@@ -27,6 +27,9 @@ export interface ProcessedEditChoice {
   /** §12.7zr: the transfer leg the rows take (null = keep each row's own
    *  — the plan's auto-pair derivation applies). */
   leg: "outflow" | "inflow" | "transfer" | null;
+  /** §12.7zzz16: the bucket the rows take ("none" = untagged, overriding
+   *  the derivation; null = keep each row's own derived bucket). */
+  bucket: "deposit" | "payment" | "loan" | "none" | null;
 }
 
 /** The most common non-null value among the selected rows — the dialog's
@@ -84,12 +87,15 @@ function PossibleChange({
 
 /**
  * §12.7zp: the "Edit Selected" dialog — one form applied to every selected
- * row of the processed grid (Category / Account / Source). The bucket is
- * READ-ONLY: the plan derives it (account kind → statement label →
- * category bucket), so the dialog shows what the selected rows will derive
- * ("will derive: X") instead of offering a second control. Applying the
- * choice re-previews the plan server-side (the parent re-runs the process
- * POST) and the grid refreshes.
+ * row of the processed grid (Category / Account / Source / Bucket).
+ *
+ * §12.7zzz16: the Bucket select WINS the derive stage's sign/kind
+ * derivation — the dialog still shows what the selected rows will derive
+ * (the possible-changes review block), but the explicit choice (including
+ * "— none —") overrides it.
+ *
+ * Applying the choice re-previews the plan server-side (the parent re-runs
+ * the process POST) and the grid refreshes.
  *
  * The dialog never commits on its own — "Apply" hands the choice back to
  * the parent (per-row overrides), which re-sends the rows to processing.
@@ -119,6 +125,9 @@ export function ProcessedEditDialog({
   const initialAccountId = commonValue(rows, (row) => row.account_id);
   const initialSourceId = commonValue(rows, (row) => row.source_id);
   const initialLeg = commonValue(rows, (row) => row.leg);
+  // §12.7zzz16: the selection's common derived bucket — the select's
+  // initial value (the derivation review still shows it).
+  const initialBucket = commonValue(rows, (row) => row.bucket);
   const [category, setCategory] = useState<string>(
     initialCategory ?? KEEP_VALUE,
   );
@@ -131,6 +140,11 @@ export function ProcessedEditDialog({
   const [leg, setLeg] = useState<"outflow" | "inflow" | "transfer" | "keep">(
     initialLeg ?? "keep",
   );
+  // §12.7zzz16: the bucket starts as the selection's common derived value
+  // ("keep" = the derivation applies; "none" = the explicit untagged).
+  const [bucket, setBucket] = useState<"deposit" | "payment" | "loan" | "keep" | "none">(
+    initialBucket ?? "keep",
+  );
   const [busy, setBusy] = useState(false);
 
   // Pre-fill on every open (the selection changes while the dialog is
@@ -140,6 +154,7 @@ export function ProcessedEditDialog({
     setAccountId(initialAccountId ?? "keep");
     setSourceId(initialSourceId ?? "keep");
     setLeg(initialLeg ?? "keep");
+    setBucket(initialBucket ?? "keep");
     setBusy(false);
     // The rows' common values are the form's seed; re-run when the rows
     // identity changes (the parent re-renders the dialog per selection).
@@ -180,6 +195,9 @@ export function ProcessedEditDialog({
       accountId: accountId === "keep" ? null : accountId,
       sourceId: sourceId === "keep" ? null : sourceId,
       leg: leg === "keep" ? null : leg,
+      // §12.7zzz16: the explicit "none" clears the tag; any other choice
+      // overrides the derivation.
+      bucket: bucket === "keep" ? null : bucket,
     });
   }
 
@@ -265,7 +283,7 @@ export function ProcessedEditDialog({
             label="Bucket"
             value={derivedBucket === null ? "untagged" : derivedBucket}
             provenance={null}
-            hint="Derived from the account kind + the row's sign — read-only."
+            hint="Derived from the account kind + the row's sign — the Bucket select overrides it."
           />
         </div>
 
@@ -368,13 +386,39 @@ export function ProcessedEditDialog({
           </Select>
         </Field>
 
-        <p className="text-xs text-muted-foreground">
-          Bucket:{" "}
-          <span className="font-medium text-foreground">
-            {derivedBucket === null ? "untagged" : `will derive: ${derivedBucket}`}
-          </span>
-          {" (derived from the account/category — read-only)."}
-        </p>
+        {/* §12.7zzz16: the bucket override — the plan derives it from the
+            account kind + the row's sign; the explicit choice (including
+            "— none —") WINS over that derivation. */}
+        <Field
+          label="Bucket"
+          htmlFor="process-edit-bucket"
+          hint="Which world the rows belong to — the plan derives it; override here to win."
+        >
+          <Select
+            value={bucket}
+            onValueChange={(value) =>
+              setBucket(
+                value === KEEP_VALUE
+                  ? "keep"
+                  : (value as "deposit" | "payment" | "loan" | "none"),
+              )
+            }
+            disabled={busy}
+          >
+            <SelectTrigger id="process-edit-bucket" aria-label="Bucket to apply">
+              <SelectValue placeholder="Keep each row's own" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={KEEP_VALUE}>Keep each row's own</SelectItem>
+              {BUCKET_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+              <SelectItem value="none">— none — (untagged)</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
 
         <div className="flex flex-wrap items-center justify-end gap-2">
           <Button
