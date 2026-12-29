@@ -393,6 +393,36 @@ def _existing_source_echo(
     return echo
 
 
+def _existing_leg_echo(
+    db: Session, hashes: Sequence[str]
+) -> Dict[str, Optional[str]]:
+    """§12.7zzz20: the recorded direction of the row behind each hash.
+
+    The duplicate-echo gap's LEG half (the source half shipped §12.7zu):
+    a re-imported duplicate skips the pairing pass (the commit skips the
+    row — its counterpart already carries the pair), so without this echo
+    the preview/process grids would show "Unpaired" for a row the
+    ORIGINAL commit paired. One query over the matching rows; the first
+    recorded row's ``direction`` wins (a hash maps to one account+date+
+    amount+description, so the recorded row IS the counterpart's twin);
+    a hash whose recorded row carries no direction echoes ``None``.
+    """
+    unique = sorted({value for value in hashes if value})
+    if not unique:
+        return {}
+    rows = db.execute(
+        select(Transaction.import_hash, Transaction.direction)
+        .where(Transaction.import_hash.in_(unique))
+        .order_by(Transaction.id.asc())
+    ).all()
+    echo: Dict[str, Optional[str]] = {}
+    for hash_value, direction in rows:
+        key = str(hash_value)
+        if key not in echo:
+            echo[key] = direction
+    return echo
+
+
 def _row_amount(
     values: Dict[str, str],
     mapping: Dict[str, Optional[str]],
@@ -553,6 +583,12 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
     # that source; everything else stays Unassigned.
     income_sources = list(db.scalars(select(IncomeSource)).all())
     source_echo = _existing_source_echo(db, hashes)
+    # §12.7zzz20: the duplicate-echo gap's LEG half — the recorded
+    # direction of the row behind each hash (the source half is the
+    # query above). A duplicate skips the pairing pass below, so without
+    # this echo the grids would show "Unpaired" for a row the ORIGINAL
+    # commit paired.
+    leg_echo = _existing_leg_echo(db, hashes)
     for draft in drafts:
         if draft.errors or draft.row_hash is None:
             continue
@@ -572,6 +608,19 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
             draft.source_id = derive.source_for(
                 draft.description, draft.category, amount, transfers, income_sources
             )
+        # §12.7zzz20: the duplicate-echo gap's LEG half — a duplicate row
+        # echoes the ORIGINAL commit's recorded direction. The duplicate
+        # never pairs (the commit skips it — its counterpart already
+        # carries the pair), so without this stamp the grid would show
+        # "Unpaired" for a row the commit DID pair. Only a PAIRED
+        # direction (outflow/inflow) is echoed — the neutral "transfer"
+        # surplus stamp renders "Unpaired" anyway (``isPairedLeg``), so
+        # the echo leaves it alone (the surplus row keeps its own
+        # neutral derivation). The flag gate's ``paired`` reads the echo
+        # below.
+        echoed_leg = leg_echo.get(draft.row_hash)
+        if echoed_leg in ("outflow", "inflow"):
+            draft.leg = echoed_leg
     # The pairing runs over the valid rows only (a row with errors or a
     # missing amount never pairs).
     # §12.7zxh: a DUPLICATE occurrence never pairs — the commit skips the
@@ -611,7 +660,17 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
         # pairing's partner lines are stamped above, so the leg flag's
         # pairing gate reads the FINAL state (an unpaired transfer row
         # flags; a paired leg does not).
-        paired = draft.leg_partner_line is not None
+        # §12.7zzz20: a DUPLICATE row echoes the original commit's leg
+        # (the leg echo stamped it above) — it never pairs (the commit
+        # skips it), yet when the echo carries a PAIRED direction
+        # (outflow/inflow) its counterpart already carries the pair, so
+        # the "Unpaired" leg flag must not fire. A surplus duplicate
+        # whose recorded leg is the NEUTRAL "transfer" stamp stays
+        # unpaired — the flag fires (the echo itself is the signal).
+        paired = (
+            draft.leg_partner_line is not None
+            or (draft.duplicate and draft.leg in ("outflow", "inflow"))
+        )
         flags = pipeline_classify.staged_flags(
             pipeline_classify.StagedRow(
                 line=draft.line,
@@ -936,11 +995,37 @@ def _plan_import(
     # family-label match runs against the existing sources (the same
     # normalization the suggestions panel uses).
     income_sources = list(db.scalars(select(IncomeSource)).all())
+    # §12.7zzz20: the duplicate-echo gap's LEG half — the recorded
+    # direction behind each hash (the source echo is ``derive.source_for``
+    # per row below). A skipped duplicate never pairs, so without this
+    # echo the processed grid would show "Unpaired" for a row the
+    # ORIGINAL commit paired.
+    leg_echo = _existing_leg_echo(db, [h for _, _, h in validated])
+    # §12.7zzz20: the multiset's skipped lines, precomputed — a hash's
+    # FIRST ``existing`` occurrences are the duplicates (the commit skips
+    # them; a later in-file repeat of the same hash stays pairable). The
+    # per-row duplicate flag AND the leg echo below both read this set, so
+    # the two can never disagree.
     seen: Counter[str] = Counter()
+    skipped_set: set[int] = set()
+    for row, _amount, row_hash in validated:
+        if seen[row_hash] < existing.get(row_hash, 0):
+            seen[row_hash] += 1
+            skipped_set.add(row.line)
+    seen = Counter()
     skipped_lines: List[int] = []
     planned: List[_PlannedRow] = []
     insertable: List[_PlannedRow] = []
     for row, amount, row_hash in validated:
+        # §12.7zzz20: the duplicate-echo gap's LEG half — a skipped
+        # duplicate never reaches the pair pass, so it carries the
+        # ORIGINAL commit's recorded direction as its echo (the processed
+        # grid shows "Paired" for a row the commit paired). Only a PAIRED
+        # direction (outflow/inflow) is echoed — the neutral "transfer"
+        # surplus stamp renders "Unpaired" anyway.
+        echoed_leg = leg_echo.get(row_hash)
+        if row.line not in skipped_set or echoed_leg not in ("outflow", "inflow"):
+            echoed_leg = None
         # §12.7zp: the row-level re-link wins over the request-level bind.
         # §12.7zxy: the auto-created label account IS the request-level
         # fallback for rows without their own ``account_id``.
@@ -987,7 +1072,13 @@ def _plan_import(
             # pass below stamps it. ``leg_seeded`` records that the value
             # is the USER's (not a later pairing stamp), so the
             # cross-group pairing pass can tell the two apart.
-            leg=row.leg,
+            # §12.7zzz20: an unset leg on a SKIPPED duplicate falls back
+            # to the ORIGINAL commit's recorded direction (``echoed_leg``
+            # above) — the processed grid shows "Paired" for a row the
+            # commit paired. The echo is a record, not the user's choice:
+            # ``leg_seeded`` stays False, so a later in-file pair of the
+            # same key can still re-derive it.
+            leg=row.leg if row.leg is not None else echoed_leg,
             leg_seeded=row.leg is not None,
             leg_partner_line=None,
             # §12.7zu: the user's review pick wins; otherwise the derive

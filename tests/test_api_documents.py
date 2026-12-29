@@ -4273,6 +4273,83 @@ def test_process_bank_pairs_cross_account_transfer_legs(
         assert db.query(models.Transaction).count() == 0
 
 
+def test_process_bank_duplicate_transfer_echoes_the_original_leg(
+    client: TestClient, monkeypatch
+) -> None:
+    """§12.7zzz20 (the duplicate-echo gap's LEG half, the statement
+    path): a re-committed statement's transfer legs are duplicates — they
+    skip the pairing pass (their counterpart already carries the pair),
+    so the process response ECHOES each leg's recorded direction (the
+    original commit paired them) instead of leaving the legs blank."""
+    from api.database import SessionLocal
+
+    _login(client)
+    checking = "EveryDay Checking - 7077096985"
+    savings = "Membership Savings - 3097190072"
+    bank = BankStatementFields(
+        account="Navy Federal Checking + Savings",
+        rows=[
+            BankRow(
+                date="2025-12-15",
+                description="Transfer From Shares",
+                amount="6087.02",
+                account=checking,
+            ),
+            BankRow(
+                date="2025-12-15",
+                description="Transfer To Checking",
+                amount="-6087.02",
+                account=savings,
+            ),
+        ],
+    )
+    monkeypatch.setattr(ai_extract, "extract_structured", _fake_extract(bank))
+    committed = client.post("/api/documents/commit", json=_bank_preview_body(bank))
+    assert committed.status_code == 201, committed.text
+    # The commit recorded the pair's legs: the checking inflow (money
+    # arrives) and the savings outflow (money leaves).
+    with SessionLocal() as db:
+        legs = {
+            tx.description: tx.direction
+            for tx in db.query(models.Transaction).all()
+        }
+    assert legs["Transfer From Shares"] == "inflow"
+    assert legs["Transfer To Checking"] == "outflow"
+
+    # The re-committed statement: both rows are duplicates — the process
+    # response ECHOES the recorded legs (the commit paired them).
+    response = _process_bank(
+        client,
+        fields={
+            "account": "Navy Federal Checking + Savings",
+            "rows": [
+                {
+                    "date": "2025-12-15",
+                    "description": "Transfer From Shares",
+                    "amount": "6087.02",
+                    "account": checking,
+                },
+                {
+                    "date": "2025-12-15",
+                    "description": "Transfer To Checking",
+                    "amount": "-6087.02",
+                    "account": savings,
+                },
+            ],
+        },
+        enrich=False,
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["duplicates"] == 2
+    assert body["importable"] == 0
+    first, second = body["rows"]
+    assert first["duplicate"] is True
+    assert first["leg"] == "inflow"
+    assert second["duplicate"] is True
+    assert second["leg"] == "outflow"
+
+
 def test_process_bank_missing_fields_is_422(client: TestClient) -> None:
     """The process payload requires the edited fields object — a missing
     ``fields`` fails like the commit's edited-fields validation."""

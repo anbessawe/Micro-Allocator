@@ -2945,6 +2945,129 @@ def test_preview_duplicate_row_echoes_the_original_source(
     assert re_preview["rows"][0]["source_id"] == employer_id
 
 
+#: §12.7zzz20: the transfer pair the leg-echo pins commit (opposite signs,
+#: same date — the pairing's sign-driven key).
+LEG_ECHO_PAIR_CSV = (
+    "Date,Description,Amount,Category\n"
+    "2026-03-10,Transfer From Shares,6087.02,Transfers\n"
+    "2026-03-10,Transfer To Checking,-6087.02,Transfers\n"
+)
+
+
+def _commit_leg_echo_pair(client: TestClient) -> None:
+    """Commit the pair — the recorded transactions carry the pair legs."""
+    preview = _preview(client, LEG_ECHO_PAIR_CSV, account="checking")
+    commit = client.post(
+        "/api/imports/commit",
+        json={
+            "account": "checking",
+            "filename": "leg-echo.csv",
+            "rows": [
+                {
+                    "line": row["line"],
+                    "date": row["date"],
+                    "description": row["description"],
+                    "amount": row["amount"],
+                    "category": row["category"],
+                }
+                for row in preview["rows"]
+                if not row["errors"]
+            ],
+        },
+    )
+    assert commit.status_code == 201, commit.text
+
+
+def test_preview_duplicate_transfer_echoes_the_original_leg(
+    client: TestClient,
+) -> None:
+    """§12.7zzz20 (the duplicate-echo gap's LEG half): a re-imported
+    duplicate transfer row shows the ORIGINAL commit's leg — the duplicate
+    skips the pairing pass (its counterpart already carries the pair), so
+    without the echo the grid would show "Unpaired" for a row the commit
+    DID pair. The leg flag never fires on the echoed row either."""
+    _login(client)
+    _commit_leg_echo_pair(client)
+
+    # Second pass: both rows are now duplicates — the preview ECHOES the
+    # original commit's legs (the positive row was the pair's inflow, the
+    # negative its outflow) and neither fires the "Unpaired" flag.
+    re_preview = _preview(client, LEG_ECHO_PAIR_CSV, account="checking")
+    positive, negative = re_preview["rows"]
+    assert positive["duplicate"] is True
+    assert negative["duplicate"] is True
+    assert positive["leg"] == "inflow"
+    assert negative["leg"] == "outflow"
+    assert "leg" not in positive["flags"]
+    assert "leg" not in negative["flags"]
+
+
+def test_process_rows_echo_the_leg_on_a_skipped_duplicate(
+    client: TestClient,
+) -> None:
+    """§12.7zzz20: the PROCESS stage (the planned rows) echoes the leg on
+    a skipped duplicate exactly like the preview — the processed grid shows
+    "Paired" for a row the original commit paired, while a NEW in-file
+    transfer row still pairs normally (the echo is a record, never a
+    replacement for the pairing)."""
+    _login(client)
+    _commit_leg_echo_pair(client)
+
+    # The process run re-sends the pair plus a NEW transfer row — the
+    # duplicates echo their recorded legs; the new row is untouched by the
+    # echo (the sign-driven pairing derives its leg).
+    body = _process_rows(
+        client,
+        [
+            {
+                "line": 2,
+                "date": "2026-03-10",
+                "description": "Transfer From Shares",
+                "amount": "6087.02",
+                "category": "Transfers",
+            },
+            {
+                "line": 3,
+                "date": "2026-03-10",
+                "description": "Transfer To Checking",
+                "amount": "-6087.02",
+                "category": "Transfers",
+            },
+            {
+                "line": 4,
+                "date": "2026-03-11",
+                "description": "Transfer To Savings",
+                "amount": "100.00",
+                "category": "Transfers",
+            },
+            {
+                "line": 5,
+                "date": "2026-03-11",
+                "description": "Transfer From Savings",
+                "amount": "-100.00",
+                "category": "Transfers",
+            },
+        ],
+    )
+    echo_positive, echo_negative, new_positive, new_negative = body["rows"]
+    assert echo_positive["duplicate"] is True
+    assert echo_negative["duplicate"] is True
+    assert echo_positive["leg"] == "inflow"
+    assert echo_negative["leg"] == "outflow"
+    # The echo is a RECORD, not the user's choice: leg_seeded stays false
+    # (a later in-file pair of the same key can still re-derive it).
+    assert echo_positive["leg_partner_line"] is None
+    assert echo_negative["leg_partner_line"] is None
+    # The NEW pair pairs normally — the sign-driven pairing stamps the
+    # negative leg the outflow (the plan's own behavior, untouched).
+    assert new_positive["duplicate"] is False
+    assert new_negative["duplicate"] is False
+    assert new_positive["leg"] == "inflow"
+    assert new_negative["leg"] == "outflow"
+    assert new_positive["leg_partner_line"] == 5
+    assert new_negative["leg_partner_line"] == 4
+
+
 def test_process_rows_carry_the_derived_source_name(
     client: TestClient,
 ) -> None:
