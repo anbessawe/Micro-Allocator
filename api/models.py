@@ -652,6 +652,23 @@ class MortgageStatement(Base):
     updated_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True, onupdate=_utcnow
     )
+    #: §12.7zzz11: the payment-history children (statement order) — the
+    #: N+1 the mortgage-statements LIST endpoint + the debt summary used
+    #: to run per statement. ``lazy="select"`` (the default) keeps every
+    #: existing ``model_validate`` path working; the readers that want
+    #: ONE query use ``selectinload`` instead of touching the attribute.
+    payments: Mapped[list[MortgageStatementPayment]] = relationship(
+        back_populates="statement",
+        order_by="MortgageStatementPayment.payment_date.asc(), MortgageStatementPayment.id.asc()",
+        cascade="all, delete-orphan",
+    )
+    #: §12.7zzz11: the Transaction Activity lines (date order) — same
+    #: contract as ``payments``.
+    activity: Mapped[list[MortgageStatementActivity]] = relationship(
+        back_populates="statement",
+        order_by="MortgageStatementActivity.activity_date.asc(), MortgageStatementActivity.id.asc()",
+        cascade="all, delete-orphan",
+    )
 
 
 class MortgageStatementPayment(Base):
@@ -674,6 +691,9 @@ class MortgageStatementPayment(Base):
         nullable=False,
         index=True,
     )
+    #: §12.7zzz11: the parent statement (the back-reference of the
+    #: ``MortgageStatement.payments`` relationship).
+    statement: Mapped[MortgageStatement] = relationship(back_populates="payments")
     #: The payment date (nullable — the statement may print none).
     payment_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     #: §12.7zvw: the last-month Principal leg (MoneyColumn, nullable —
@@ -733,6 +753,9 @@ class MortgageStatementActivity(Base):
         nullable=False,
         index=True,
     )
+    #: §12.7zzz11: the parent statement (the back-reference of the
+    #: ``MortgageStatement.activity`` relationship).
+    statement: Mapped[MortgageStatement] = relationship(back_populates="activity")
     #: The activity line's date (nullable — the line may print none).
     activity_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     #: The line's description as printed on the statement.

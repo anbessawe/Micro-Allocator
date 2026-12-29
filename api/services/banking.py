@@ -196,41 +196,31 @@ def _debt_plan(
 def _statement_payments(db: Session, statement_id: int) -> List[MortgageStatementPayment]:
     """§12.7zxl: one statement's past-payment children, statement order.
 
-    The same query the mortgage-statements LIST endpoint runs (the models
-    carry no ORM relationship by convention) — the debt summary's statement
-    payloads used to ship ``payments: []`` (the ORM row's schema default),
-    so the DebtSummaryCard had no history to render.
+    §12.7zzz11: the same query the mortgage-statements LIST endpoint
+    runs — now through the ORM relationship (``MortgageStatement
+    .payments``, ordered by the relationship's own ``order_by``), so the
+    debt summary's statement payloads carry the history through the
+    parent row instead of a second per-statement query.
     """
-    return list(
-        db.scalars(
-            select(MortgageStatementPayment)
-            .where(MortgageStatementPayment.statement_id == statement_id)
-            .order_by(
-                MortgageStatementPayment.payment_date.asc(),
-                MortgageStatementPayment.id.asc(),
-            )
-        ).all()
-    )
+    statement = db.get(MortgageStatement, statement_id)
+    if statement is None:
+        return []
+    return list(statement.payments)
 
 
 def _statement_activity(db: Session, statement_id: int) -> List[MortgageStatementActivity]:
     """§12.7zxn: one statement's Transaction Activity lines, date order.
 
-    The same per-statement child-query contract as
-    :func:`_statement_payments` (the models carry no ORM relationship by
-    convention) — the debt summary's loan dict carries them so the
-    DebtSummaryCard's expanded detail can render the activity ledger.
+    §12.7zzz11: the same per-statement child contract as
+    :func:`_statement_payments`, now through the ORM relationship
+    (``MortgageStatement.activity``) — the debt summary's loan dict
+    carries them so the DebtSummaryCard's expanded detail can render
+    the activity ledger.
     """
-    return list(
-        db.scalars(
-            select(MortgageStatementActivity)
-            .where(MortgageStatementActivity.statement_id == statement_id)
-            .order_by(
-                MortgageStatementActivity.activity_date.asc(),
-                MortgageStatementActivity.id.asc(),
-            )
-        ).all()
-    )
+    statement = db.get(MortgageStatement, statement_id)
+    if statement is None:
+        return []
+    return list(statement.activity)
 
 
 def debt_summary(db: Session) -> Dict[str, Any]:

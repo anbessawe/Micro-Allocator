@@ -858,6 +858,15 @@ cd frontend && npx tsc --noEmit && npx vitest run && npm run build
 
 ---
 
+### 12.7zzz11 — the ORM statement-child relationships (slice 11) (2026-12-28)
+
+- **Motivation:** the optimization audit's candidate 6 (note.md §12.7zxt) — the mortgage-statement children were queried PER ROW (the no-relationship convention): the mortgage-statements LIST endpoint ran two child queries per statement and the debt summary's helpers ran one per loan. The relationships collapse the N+1.
+- **`api/models.py`** — ``MortgageStatement`` gains ``payments`` + ``activity`` relationships (``back_populates`` the children's new ``statement`` back-references; ``order_by`` the statement-order/date-order the old queries pinned; ``cascade="all, delete-orphan"`` — the parent's fingerprint-upsert REPLACE contract and the statement DELETE now cascade through the ORM too, alongside the FK's ``ON DELETE CASCADE`` from 0018/0019). The children are pure mapped columns otherwise — no behavior moves.
+- **Call sites collapsed:** the mortgage-statements LIST endpoint reads ``row.payments`` / ``row.activity`` (the two per-statement child queries die); ``banking._statement_payments`` / ``_statement_activity`` resolve the statement through ``db.get`` + the relationship (the per-loan child queries die). ``MortgageStatementResponse``'s shape is unchanged (the router still attaches the validated children).
+- **Tests:** one pin re-pointed — the debt-summary's "the ORM row ships ``payments: []``" assertion becomes "the statement's ``payments`` equals the loan's ``payments``" (the relationship now carries the history through the parent row). → **696 backend / 784 frontend**; ruff + tsc + build clean. No migration (the FKs + their cascades shipped in 0018/0019/0024).
+
+---
+
 ## 12.x — where the rest lives
 
 - **Rehaul records (S1–S5 + the pair_legs/mortgage-sniff/CI fixes + the auto-create slice + the password/runner/bind-batch/PeriodPicker slices):** `architecturalnotes.md` §12 (the single source of truth for the rehaul narrative).

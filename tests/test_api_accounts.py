@@ -2281,7 +2281,10 @@ def test_debt_summary_loans_carry_the_statement_payment_history(
 
     data = client.get("/api/accounts/debt-summary").json()
     loan = data["loans"][0]
-    assert loan["statement"]["payments"] == []  # the ORM row ships none
+    # §12.7zzz11: the statement ORM row now carries its children through
+    # the relationship — the pin re-points from "the ORM row ships none"
+    # to the same history the loan dict carries.
+    assert loan["statement"]["payments"] == loan["payments"]
     assert loan["payments"] == [
         {
             "payment_date": "2026-11-01",
