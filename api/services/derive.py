@@ -22,9 +22,10 @@ transfer-leg algorithm instead of carrying three hand-synced copies:
 
 Pure and deterministic — no session, no DB writes. The callers pass the
 already-resolved inputs (the account row, the amount, the category-bucket
-map). ``sign_bucket`` is imported lazily inside :func:`bucket_for`:
-``api.seed`` imports :mod:`api.services.process_csv` (``category_alias_key``),
-so a top-level import here would cycle.
+map). §12.7zzz5: ``sign_bucket`` is a DIRECT pure import from
+:mod:`api.vocabulary` — the vocabulary moved out of ``api.seed`` (which
+imports :mod:`api.services.process_csv` at module level), so the old
+lazy-import cycle is gone.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Dict, List, Optional, Protocol, Sequence, Tuple
 
+from api import vocabulary
 from api.database import money, parse_decimal
 from api.models import Account, IncomeSource, Transfer, Transaction
 
@@ -90,7 +92,7 @@ def bucket_for(
     Deterministic and fail-safe:
 
     1. A bound account: its kind's world + the row's sign decide the
-       bucket through :func:`api.seed.sign_bucket` (``SIGN_BUCKET`` —
+       bucket through :func:`api.vocabulary.sign_bucket` (``SIGN_BUCKET`` —
        deposit = money coming in, payment = money going out, loan = the
        mortgage world; the tag is direction-truthful, the account binding
        is the world identification).
@@ -99,14 +101,13 @@ def bucket_for(
 
     Pure — no session: the two inputs the derivation needs (the resolved
     account row + the committed amount) arrive already resolved by the
-    caller. ``sign_bucket`` is imported lazily — ``api.seed`` imports the
-    CSV pipeline module (``category_alias_key``), so a top-level import
-    would cycle.
+    caller. §12.7zzz5: ``sign_bucket`` is a DIRECT pure import from
+    ``api.vocabulary`` now — the vocabulary moved out of ``api.seed``,
+    so the old lazy ``api.seed`` import (which cycled through
+    ``process_csv``) is gone.
     """
-    from api.seed import sign_bucket
-
     if account is not None:
-        bucket = sign_bucket(account.kind, amount)
+        bucket = vocabulary.sign_bucket(account.kind, amount)
         if bucket is not None:
             return bucket
     return category_bucket

@@ -23,28 +23,13 @@ cycle).
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Sequence
+from typing import List, Optional, Sequence
 
 from sqlalchemy.orm import Session
 
 from api.models import Account
 from api.schemas import AccountCreate, AccountResponse
-
-#: The label forms that mean "an account of this kind" — the generic
-#: export labels a user types when the file carries no account identity
-#: (``Credit Card``, ``Debit``, ``Mortgage`` …). Matched against an
-#: account's ``kind`` (first match wins; unnumbered accounts first so the
-#: generic label never binds to a specific numbered card).
-KIND_LABELS: Dict[str, str] = {
-    "credit card": "credit_card",
-    "credit": "credit_card",
-    "debit": "checking",
-    "checking": "checking",
-    "savings": "savings",
-    "mortgage": "mortgage",
-    "investment": "investment",
-    "employer": "employer",
-}
+from api.vocabulary import KIND_LABELS  # §12.7zzz5: the pure home; re-exported.
 
 #: The auto-create notes each path stamps on the account it creates.
 CSV_IMPORT_NOTES = "Auto-created from an imported CSV/statement label."

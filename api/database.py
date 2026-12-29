@@ -134,6 +134,7 @@ def init_db(target_engine: Optional[Engine] = None) -> None:
     """
     # Import models lazily to avoid circular imports during module loading.
     from api import models  # noqa: F401
+    from api.backfills import run_backfills
     from api.migrations import run_migrations
     from api.seed import seed_defaults
 
@@ -147,4 +148,5 @@ def init_db(target_engine: Optional[Engine] = None) -> None:
     )
     with factory() as db:
         seed_defaults(db)
+        run_backfills(db)
         db.commit()

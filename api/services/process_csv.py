@@ -56,6 +56,7 @@ from api.schemas import (
     ProcessedRow,
     RerunRuleEngineResult,
 )
+from api import vocabulary
 from api.services import derive
 from api.services import accounts as accounts_service
 from api.services import category_policy as policy_module
@@ -85,11 +86,6 @@ _DATE_FORMATS: Tuple[str, ...] = (
     "%m-%d-%Y",
 )
 _HASH_WHITESPACE = re.compile(r"\s+")
-_NON_ALNUM = re.compile(r"[^a-z0-9]+")
-
-#: Stopwords dropped during category-label normalization so "Payments and
-#: Credits" and "Payment/Credit" normalize identically.
-CATEGORY_STOPWORDS = frozenset({"and", "the", "of", "a", "an"})
 
 #: KVState key holding the bank-category alias map: a JSON object mapping
 #: alias keys (``category_alias_key`` slugs) to
@@ -334,35 +330,14 @@ def _supplied_value(supplied: Optional[ImportMapping], field: str) -> Optional[s
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-def normalize_category_label(value: str) -> str:
-    """Normalize a bank/app category label into a comparison token string.
-
-    Lowercase → every non-alphanumeric run becomes one space → drop the
-    stopwords ``{and, the, of, a, an}`` → collapse/strip spaces. Pure and
-    deterministic: ``"Food & Dining"`` and ``"food dining"`` both normalize
-    to ``"food dining"``.
-    """
-    lowered = value.lower()
-    tokens = [token for token in _NON_ALNUM.sub(" ", lowered).split() if token]
-    kept = [token for token in tokens if token not in CATEGORY_STOPWORDS]
-    return " ".join(kept)
-
-
-def squash_label(value: str) -> str:
-    """Join the normalized tokens of a label with no spaces.
-
-    Lets squashed equality catch ``"Health Care" == "Healthcare"``.
-    """
-    return "".join(normalize_category_label(value).split())
-
-
-def category_alias_key(value: str) -> str:
-    """Deterministic alias slug: normalized tokens joined with ``"-"``.
-
-    ``"Payment/Credit"`` becomes ``"payment-credit"``. The same label always
-    produces the same key, so the alias store upserts by this slug.
-    """
-    return "-".join(normalize_category_label(value).split())
+# §12.7zzz5: the label-normalization family (``normalize_category_label`` /
+# ``squash_label`` / ``category_alias_key`` + ``CATEGORY_STOPWORDS``) moved
+# to :mod:`api.vocabulary` — the pure home. This module re-exports them so
+# the category chain's call sites and the tests' imports stay valid.
+normalize_category_label = vocabulary.normalize_category_label
+squash_label = vocabulary.squash_label
+category_alias_key = vocabulary.category_alias_key
+CATEGORY_STOPWORDS = vocabulary.CATEGORY_STOPWORDS
 
 
 def _read_alias_map(db: Session) -> Dict[str, Dict[str, str]]:

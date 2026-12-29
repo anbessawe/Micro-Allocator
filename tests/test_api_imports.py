@@ -1570,6 +1570,7 @@ def test_seed_gpc_priority_repoint_is_idempotent(client: TestClient) -> None:
     still carries the OLD seeded shape (category Utilities at priority 0)
     gets its priority bumped to 1 on the next ``seed_defaults`` run — but
     a USER-EDITED row (any other priority) is kept as-is."""
+    from api.backfills import run_backfills
     from api.seed import seed_defaults
     from api.database import SessionLocal
 
@@ -1593,6 +1594,7 @@ def test_seed_gpc_priority_repoint_is_idempotent(client: TestClient) -> None:
     assert _gpc_rule()["priority"] == 0
     with SessionLocal() as db:
         seed_defaults(db)
+        run_backfills(db)
         db.commit()
     assert _gpc_rule()["priority"] == 1
 
@@ -1605,6 +1607,7 @@ def test_seed_gpc_priority_repoint_is_idempotent(client: TestClient) -> None:
     assert edited.status_code == 200, edited.text
     with SessionLocal() as db:
         seed_defaults(db)
+        run_backfills(db)
         db.commit()
     assert _gpc_rule()["priority"] == 2
     assert _gpc_rule()["category"] == "Utilities"
@@ -3004,16 +3007,19 @@ def test_seed_defaults_binds_legacy_refund_rows(client: TestClient) -> None:
         tx.source_id = None
         db.commit()
 
+    from api.backfills import run_backfills
     from api.seed import seed_defaults
 
     with SessionLocal() as db:
         seed_defaults(db)
+        run_backfills(db)
         db.commit()
         refund_source = db.query(models.IncomeSource).filter_by(name="Refund").one()
         tx = db.query(models.Transaction).filter_by(description="PURCHASE ADJUSTMENT").one()
         assert tx.source_id == refund_source.id
         # Idempotent: a second run never rewrites the binding.
         seed_defaults(db)
+        run_backfills(db)
         db.commit()
         assert tx.source_id == refund_source.id
 
@@ -3079,6 +3085,7 @@ def test_seed_defaults_keeps_unpaired_transfer_rows_bound(client: TestClient) ->
     )
 
     from api.database import SessionLocal
+    from api.backfills import run_backfills
     from api.seed import seed_defaults
 
     # The still-UNPAIRED row keeps its binding through TWO seed runs —
@@ -3086,6 +3093,7 @@ def test_seed_defaults_keeps_unpaired_transfer_rows_bound(client: TestClient) ->
     for _ in range(2):
         with SessionLocal() as db:
             seed_defaults(db)
+            run_backfills(db)
             db.commit()
         account_id_kept, _ = _seed_transaction_state("CAPITAL ONE MOBILE PYMT")
         assert account_id_kept == account_id
@@ -3131,10 +3139,12 @@ def test_seed_defaults_rebinds_the_unpaired_rows_by_institution(
     assert row["account_id"] is None
 
     from api.database import SessionLocal
+    from api.backfills import run_backfills
     from api.seed import seed_defaults
 
     with SessionLocal() as db:
         seed_defaults(db)
+        run_backfills(db)
         db.commit()
 
     account_id_rebound, bucket = _seed_transaction_state("CAPITAL ONE MOBILE PYMT")
@@ -3147,6 +3157,7 @@ def test_seed_defaults_rebinds_the_unpaired_rows_by_institution(
     # Idempotent: a second run keeps the binding.
     with SessionLocal() as db:
         seed_defaults(db)
+        run_backfills(db)
         db.commit()
     account_id_again, _ = _seed_transaction_state("CAPITAL ONE MOBILE PYMT")
     assert account_id_again == account.json()["id"]
@@ -3196,10 +3207,12 @@ def test_seed_defaults_leaves_an_ambiguous_institution_unbound(
     )
 
     from api.database import SessionLocal
+    from api.backfills import run_backfills
     from api.seed import seed_defaults
 
     with SessionLocal() as db:
         seed_defaults(db)
+        run_backfills(db)
         db.commit()
 
     account_id_left, _ = _seed_transaction_state("CAPITAL ONE MOBILE PYMT")

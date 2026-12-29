@@ -1079,10 +1079,12 @@ def test_seed_defaults_backfills_legacy_transaction_buckets(client: TestClient) 
         db.commit()
 
     # Re-run the seed pass — the backfill re-tags it.
+    from api.backfills import run_backfills
     from api.seed import seed_defaults
 
     with SessionLocal() as db:
         seed_defaults(db)
+        run_backfills(db)
         db.commit()
         tx = db.query(models.Transaction).filter_by(description="Manual grocery run").one()
         # §12.7zq: the savings account + the row's SIGN — a negative row
@@ -1090,6 +1092,7 @@ def test_seed_defaults_backfills_legacy_transaction_buckets(client: TestClient) 
         assert tx.bucket == "payment"
         # Idempotent: a second run never rewrites the tag.
         seed_defaults(db)
+        run_backfills(db)
         db.commit()
         assert tx.bucket == "payment"
 

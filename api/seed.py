@@ -1,30 +1,28 @@
-"""Seed defaults for ledger state and financial tracker categories."""
+"""Seed defaults for ledger state and financial tracker categories.
+
+§12.7zzz5: pure IDEMPOTENT VOCABULARY only — the state KV rows, the
+categories, the aliases, the merchant-rule INSERTS. The one-shot data
+backfills (the refund-source bind, the legacy bucket backfill, the
+institution re-bind, the legacy-rule re-point) live in
+:mod:`api.backfills` (``run_backfills`` runs after ``seed_defaults`` in
+``init_db``), and the pure constants (``CATEGORY_BUCKETS``, ``SIGN_BUCKET``,
+``KIND_LABELS``, the label normalizer) live in :mod:`api.vocabulary` —
+this module imports FROM both.
+"""
 
 from __future__ import annotations
 
-from decimal import Decimal
-from typing import Dict, Optional
-
 from sqlalchemy.orm import Session
 
-from api.models import (
-    Account,
-    FinancialCategory,
-    FinancialInstitution,
-    IncomeSource,
-    KVState,
-    MerchantRule,
-    Transaction,
-)
-from api.services.process_csv import category_alias_key
+from api import vocabulary
+from api.models import FinancialCategory, KVState, MerchantRule
 
-#: §12.7zzz slice 4: the seed backfills re-run the pipeline's CLASSIFY
-#: stage (step 6) over the legacy rows — the bucket derivation the import
-#: paths use has ONE entry point (``api/pipeline/classify``), so the
-#: backfill and the commit can never drift. Lazy-friendly: the spine
-#: imports nothing from ``api.seed`` at module level (the ``sign_bucket``
-#: import inside ``derive.bucket_for`` stays lazy for the same reason).
-from api.pipeline import classify as pipeline_classify
+#: §12.7zzz5: the pure vocabulary (``CATEGORY_BUCKETS`` + the label
+#: normalizer) moved to ``api.vocabulary`` — the seed imports FROM it
+#: instead of owning it, and the last seed→service dependency
+#: (``category_alias_key``) is gone. The ONE-SHOT DATA backfills moved to
+#: ``api.backfills`` (``run_backfills`` runs after ``seed_defaults`` in
+#: ``init_db``), so ``seed_defaults`` is pure idempotent vocabulary.
 
 #: KVState key holding the bank-category alias map (shared with the
 #: imports service so the seed and the resolution table agree).
@@ -118,17 +116,6 @@ REFUND_CATEGORY = (
     "Refunds, credits and reversals (money back into the card)",
 )
 
-#: §12.7zxm: the seeded "Refund" income source — the user's 2026-12-26
-#: ask ("transactions that are deposits and category refund" get the
-#: income source Refund). No family-label match claims a refund row (the
-#: descriptions are merchant strings like "PURCHASE ADJUSTMENT"), so the
-#: source is seeded here and the ``seed_defaults`` backfill binds every
-#: UNBOUND Refund-category row to it (idempotent — a bound row keeps the
-#: user's binding). The kind is ``refund`` (a first-class kind in the
-#: sources taxonomy, same as ``_source_kind_for`` proposes).
-REFUND_SOURCE_NAME = "Refund"
-REFUND_SOURCE_NOTES = "Refunds, credits and reversals (seeded)"
-
 #: Seeded bank-category alias: the card issuer's ``Payment/Credit`` label
 #: resolves to the transfer category (alias-keyed ``payment-credit``).
 #: Idempotent — the seed overwrites it when the target changes.
@@ -145,126 +132,11 @@ WITHDRAWALS_CATEGORY = (
     "ATM and debit-card cash withdrawals",
 )
 
-#: §12.7zo: the main-category bucket assignment — the three buckets the
-#: import pipeline tags transactions with (deposit / payment / loan),
-#: keyed by category NAME. The buckets sit beside the sign classes
-#: (``is_income``/``is_transfer``/``sign_agnostic`` keep the sign
-#: validation); this table groups the vocabulary by relatedness so no
-#: category appears in two buckets:
-#:
-#: - ``deposit`` — money coming in: the income categories plus the seeded
-#:   ``Refund`` sink (a refund is money back INTO the card, income-side).
-#: - ``loan`` — debt servicing: the seeded mortgage category and the
-#:   debt-payments category (the two categories a loan account's rows
-#:   file under).
-#: - ``payment`` — everything else: the spend families, the catchalls,
-#:   the sign-agnostic ``Transfers`` category (money moved between the
-#:   user's own accounts is not a deposit) and the cash withdrawals.
-#:
-#: Idempotent: ``seed_defaults`` writes the value onto every category it
-#: knows and leaves user-created categories at their derived default.
-CATEGORY_BUCKETS = {
-    # --- deposit (income side) -----------------------------------------
-    "Salary": "deposit",
-    "Retirement": "deposit",
-    "Bonus": "deposit",
-    "Freelance / Contract": "deposit",
-    "Rental Income": "deposit",
-    "Dividends & Interest": "deposit",
-    "Side Business": "deposit",
-    "Gifts & Inheritance": "deposit",
-    "Other Income": "deposit",
-    # The refund sink is income-side by design (§12.7c) — a deposit.
-    "Refund": "deposit",
-    # --- loan (debt servicing) ------------------------------------------
-    "Mortgage": "loan",
-    "Debt Payments": "loan",
-    # --- payment (everything else) --------------------------------------
-    "Housing": "payment",
-    "Child Support": "payment",
-    "Groceries": "payment",
-    "Clothing": "payment",
-    "Kids": "payment",
-    "Shopping": "payment",
-    "Subscriptions": "payment",
-    "Travel": "payment",
-    "Bank Fees": "payment",
-    "Food & Dining": "payment",
-    "Transportation": "payment",
-    "Insurance": "payment",
-    "Entertainment": "payment",
-    "Utilities": "payment",
-    "Personal Care": "payment",
-    "Healthcare": "payment",
-    "Taxes": "payment",
-    "Other Expenses": "payment",
-    "Merchandise": "payment",
-    "Gas/Automotive": "payment",
-    "Fee/Interest Charge": "payment",
-    "Other Services": "payment",
-    "Phone/Cable": "payment",
-    "Internet": "payment",
-    "Uncategorized": "payment",
-    "Withdrawals": "payment",
-    # Sign-agnostic internal movement — not a deposit.
-    "Transfers": "payment",
-}
-
-#: §12.7zo + §12.7zq: the account-kind → SIGN-AWARE transaction-bucket
-#: mapping — the bucket tags the row's DIRECTION inside the account world
-#: (the column's own definition: deposit = money coming in, payment = money
-#: going out, loan = mortgage-world servicing). One table replaces the old
-#: sign-blind ``KIND_BUCKETS`` + the generic-label ``_LABEL_BUCKETS``
-#: crutch: the bound account answers "which world", the row's sign answers
-#: "which direction". Unbound rows fall back to their category's bucket
-#: (the only data-driven layer left).
-#:
-#: Transfers are the one double-tagged event (a checking outflow leg tags
-#: ``payment`` while the savings inflow leg tags ``deposit``) — correct
-#: per-leg; the Transfer ROW carries the pairing, so nobody sums the legs.
-SIGN_BUCKET: Dict[str, Dict[str, str]] = {
-    "checking": {"+": "deposit", "-": "payment"},
-    "savings": {"+": "deposit", "-": "payment"},
-    "credit_card": {"+": "deposit", "-": "payment"},
-    "mortgage": {"+": "deposit", "-": "loan"},
-    "investment": {"+": "deposit", "-": "payment"},
-    "employer": {"+": "deposit", "-": "payment"},
-    "other": {"+": "deposit", "-": "payment"},
-}
-
-
-def sign_bucket(kind: str, amount: Decimal) -> Optional[str]:
-    """The direction-truthful bucket tag for one row (§12.7zq).
-
-    Pure and deterministic: the account kind's world + the row's sign
-    decide the bucket (``SIGN_BUCKET``); an unknown kind falls through to
-    ``None`` (the caller applies its own fallback — the category's bucket
-    for unbound rows, null when nothing identifies a bucket). Shared by the
-    import-time tag (:func:`api.services.derive.bucket_for` — the spine's
-    classify stage delegates to it) and the ``seed_defaults`` legacy-row
-    backfill (which re-runs it through
-    :func:`api.pipeline.classify.bucket_for`, §12.7zzz slice 4) so the
-    three can never drift.
-    """
-    world = SIGN_BUCKET.get(kind)
-    if world is None:
-        return None
-    return world["+" if amount > 0 else "-"]
-
-
 #: §12.7zd: the seeded rule pattern that claims Zelle deposits (money
 #: arriving via Zelle — rent, gifts) as income. It must stay longer than
 #: the bare ``"zelle"`` pattern (rules match by specificity first, so the
 #: longer pattern wins on deposit rows) — see ``DEFAULT_MERCHANT_RULES``.
 ZELLE_INCOME_PATTERN = "zelle payment from"
-
-#: Idempotent priority re-point (§12.7zxi): a production DB seeded before
-#: the priority was introduced still carries the row at priority 0 —
-#: bump it to the seeded priority ONLY while the row matches the old
-#: seeded shape (category Utilities + priority 0); a user-edited row
-#: (different category OR a manually-set priority) is kept as-is.
-_LEGACY_RULE_REPOINT_PRIORITY = {"gpc": 1}
-
 
 #: Seeded merchant rules. The descriptions live in the bank statements the
 #: user imports, so the rules make the category deterministic for each
@@ -559,7 +431,7 @@ def seed_defaults(db: Session) -> None:
                     name=name,
                     description=description,
                     is_income=is_income,
-                    bucket=CATEGORY_BUCKETS.get(name, "payment"),
+                    bucket=vocabulary.CATEGORY_BUCKETS.get(name, "payment"),
                 )
             )
         else:
@@ -578,13 +450,13 @@ def seed_defaults(db: Session) -> None:
                 description=transfer_description,
                 is_income=False,
                 is_transfer=True,
-                bucket=CATEGORY_BUCKETS.get(transfer_name, "payment"),
+                bucket=vocabulary.CATEGORY_BUCKETS.get(transfer_name, "payment"),
             )
         )
     else:
         transfer.description = transfer_description
         transfer.is_transfer = True
-        transfer.bucket = CATEGORY_BUCKETS.get(transfer_name, "payment")
+        transfer.bucket = vocabulary.CATEGORY_BUCKETS.get(transfer_name, "payment")
     # §12.7c: the Refund sink is sign-agnostic but income-side — a refund
     # is money coming back INTO the card, so it counts as income even when
     # the export signs it negative (unlike transfers it stays in the
@@ -598,14 +470,14 @@ def seed_defaults(db: Session) -> None:
                 description=refund_description,
                 is_income=True,
                 sign_agnostic=True,
-                bucket=CATEGORY_BUCKETS.get(refund_name, "deposit"),
+                bucket=vocabulary.CATEGORY_BUCKETS.get(refund_name, "deposit"),
             )
         )
     else:
         refund.description = refund_description
         refund.is_income = True
         refund.sign_agnostic = True
-        refund.bucket = CATEGORY_BUCKETS.get(refund_name, "deposit")
+        refund.bucket = vocabulary.CATEGORY_BUCKETS.get(refund_name, "deposit")
     # §12.7zd: the Withdrawals category is payment-side (cash ATM/debit
     # withdrawals file here instead of Transfers). Idempotent insert +
     # keep the description current, same as the other sign classes.
@@ -617,18 +489,18 @@ def seed_defaults(db: Session) -> None:
                 name=withdrawals_name,
                 description=withdrawals_description,
                 is_income=False,
-                bucket=CATEGORY_BUCKETS.get(withdrawals_name, "payment"),
+                bucket=vocabulary.CATEGORY_BUCKETS.get(withdrawals_name, "payment"),
             )
         )
     else:
         withdrawals.description = withdrawals_description
-        withdrawals.bucket = CATEGORY_BUCKETS.get(withdrawals_name, "payment")
+        withdrawals.bucket = vocabulary.CATEGORY_BUCKETS.get(withdrawals_name, "payment")
     # §12.7zo: every category the seed knows carries its bucket. A category
     # the user created keeps whatever bucket it has (or the derived default
     # ``create_category`` gives it); a seeded name always lands on the
     # assignment table's bucket — idempotent, last-writer-wins.
     for row in db.query(FinancialCategory).all():
-        bucket = CATEGORY_BUCKETS.get(row.name)
+        bucket = vocabulary.CATEGORY_BUCKETS.get(row.name)
         if bucket is not None:
             row.bucket = bucket
     # Flush so the alias seed below can resolve the freshly inserted
@@ -648,7 +520,7 @@ def seed_defaults(db: Session) -> None:
         except Exception:
             raw_map = {}
     for bank_label, target in TRANSFER_ALIASES:
-        key = category_alias_key(bank_label)
+        key = vocabulary.category_alias_key(bank_label)
         if db.query(FinancialCategory.id).filter_by(name=target).first() is not None:
             raw_map[key] = {"bank_category": bank_label, "category": target}
     serialized = json.dumps(raw_map, sort_keys=True)
@@ -657,130 +529,11 @@ def seed_defaults(db: Session) -> None:
     else:
         alias_row.value = serialized
 
-    # §12.7zxm: seed the "Refund" income source (idempotent — a name the
-    # user already created, in any case, keeps its row; the case-insensitive
-    # check mirrors the service's unique-name rule) and bind every UNBOUND
-    # Refund-category transaction to it. The refund rows predate the source
-    # (derivation only runs at commit), so the backfill is the only way
-    # they get a source without a re-import. Idempotent: a bound row keeps
-    # the user's binding.
-    refund_source = None
-    for source in db.query(IncomeSource).all():
-        if source.name.strip().casefold() == REFUND_SOURCE_NAME.casefold():
-            refund_source = source
-            break
-    if refund_source is None:
-        refund_source = IncomeSource(
-            name=REFUND_SOURCE_NAME, kind="refund", notes=REFUND_SOURCE_NOTES
-        )
-        db.add(refund_source)
-        db.flush()
-    refund_txs = [
-        tx
-        for tx in db.query(Transaction).all()
-        if tx.category.strip().casefold() == "refund" and tx.source_id is None
-    ]
-    for tx in refund_txs:
-        tx.source_id = refund_source.id
-
-    # §12.7zo + §12.7zq: backfill the legacy rows' bucket tag. The column
-    # was added AFTER the first prod import, so every pre-existing
-    # transaction still carries NULL. A row's bucket is deterministic from
-    # its bound account's kind + the row's SIGN (:func:`sign_bucket` — the
-    # same derivation the import-time tag uses, so the backfill and the
-    # commit can never drift); unbound rows fall back to their category's
-    # bucket. Manual entries stay null (nothing identified a bucket at
-    # insert). Idempotent: a tagged row is never rewritten, so a user's
-    # later re-tag survives.
-    # §12.7zzz slice 4: the backfill re-runs the CLASSIFY stage (step 6 —
-    # ``pipeline_classify.bucket_for``) over the legacy rows instead of
-    # calling ``sign_bucket`` directly, so the seed's derivation and the
-    # import paths' share ONE entry point. ``bucket_for``'s contract: the
-    # bound account's kind + the row's sign (via ``SIGN_BUCKET``), else
-    # the category's own bucket, else None.
-    accounts_by_id = {row.id: row for row in db.query(Account).all()}
-    category_buckets = {
-        row.name: row.bucket for row in db.query(FinancialCategory).all()
-    }
-    for tx in db.query(Transaction).all():
-        if tx.bucket is not None:
-            continue
-        account = accounts_by_id.get(tx.account_id) if tx.account_id else None
-        category_bucket = category_buckets.get(tx.category)
-        # MoneyColumn already parses to Decimal on load; the backfill
-        # only needs the sign. The classify stage never returns a value
-        # for a None amount (a tagged-amount row always resolves).
-        tx.bucket = pipeline_classify.bucket_for(
-            account, tx.amount, category_bucket
-        )
-
-    # §12.7zxo → §12.7zzy: the unpaired transfer rows KEEP their account.
-    # §12.7zxo had cleared every still-unpaired transfer row's binding
-    # ("all transfers that are unpaired should be unbound" — the binding
-    # carried no cross-account meaning), but the 2026-12-27 user ask
-    # reversed it: "I was expecting to always have an account no matter
-    # what" — a deposit into the credit card is true on its own (the card
-    # received money), so the import's resolved account stays. The binding
-    # is now RETAINED and the row's transfer status reads off the STRUCTURE
-    # (``transfer_pair_id`` null → the Unpaired Leg/Bound labels); the user
-    # re-binds through the Banking-settings card only when they want a
-    # different account. Prod's 20 unpaired Capital One rows predate the
-    # reversal — the re-bind backfill below restores them (idempotent: a
-    # row already bound keeps its binding; the institution FK is the
-    # unambiguous source — the card-payment family's rows all carry the
-    # Capital One institution id).
-    transfer_names = {
-        row.name
-        for row in db.query(FinancialCategory).all()
-        if row.is_transfer
-    }
-    accounts = db.query(Account).all()
-    for tx in db.query(Transaction).all():
-        if (
-            tx.category.strip() not in transfer_names
-            or tx.transfer_pair_id is not None
-            or tx.account_id is not None
-        ):
-            continue
-        # The re-bind: the row's stamped institution resolves to the ONE
-        # account of that institution (the card-payment family's rows all
-        # carry the Capital One institution id; when the institution is
-        # missing or matches several accounts, the row stays unbound — the
-        # Banking-settings card is the escape hatch, never a guess).
-        institution = (
-            db.get(FinancialInstitution, tx.financial_institution_id)
-            if tx.financial_institution_id is not None
-            else None
-        )
-        if institution is None:
-            continue
-        candidates = [
-            account
-            for account in accounts
-            if account.institution.strip().casefold()
-            == institution.canonical_name.strip().casefold()
-        ]
-        if len(candidates) == 1:
-            tx.account_id = candidates[0].id
-            # The bucket re-tags against the NEW binding's kind + sign
-            # (the same ``sign_bucket`` derivation the commit uses): the
-            # unbind-era backfill already tagged these rows from their
-            # CATEGORY (Transfers → payment), and that tag described the
-            # unpaired state — the card-payment family's +2000 inflows
-            # belong to the card's world (deposit), so the re-bind
-            # re-tags them whenever the kind+sign derivation has an
-            # answer. Only the account's own SIGN_BUCKET table can
-            # re-tag; a kind outside it leaves the row's bucket alone.
-            # §12.7zzz slice 4: the re-tag re-runs the CLASSIFY stage
-            # (step 6 — ``pipeline_classify.bucket_for``) over the NEW
-            # binding, so the seed's derivation shares ONE entry point
-            # with the import paths (the kind+sign answer is identical —
-            # ``bucket_for``'s bound-account branch IS ``sign_bucket``).
-            rebucketed = pipeline_classify.bucket_for(
-                candidates[0], tx.amount, None
-            )
-            if rebucketed is not None:
-                tx.bucket = rebucketed
+    # §12.7zzz5: the four ONE-SHOT data backfills moved to
+    # ``api.backfills.run_backfills`` (it runs after ``seed_defaults`` in
+    # ``init_db``) — the refund-source bind, the legacy bucket backfill, the
+    # institution re-bind and the legacy-rule re-point. ``seed_defaults``
+    # stays pure idempotent vocabulary.
 
     # D10: seed the transfer-family merchant rules (mobile pmt / paid to →
     # Transfers) + the §12.7zd withdrawal family (withdrwl / atm →
@@ -788,26 +541,15 @@ def seed_defaults(db: Session) -> None:
     # user already created (or edited) keeps its row; only missing patterns
     # insert — EXCEPT the two legacy re-pointed patterns below, whose
     # production rows still carry the old "Transfers" target.
+    # §12.7zd/zi/zxi: the legacy re-points (the category target + the gpc
+    # priority) moved to ``api.backfills.repoint_legacy_rules`` — it runs
+    # AFTER this insert pass, so a legacy row still carrying the OLD
+    # seeded target converges on the NEW one there. The insert loop keeps
+    # only the INSERT path: a rule the user already created (or edited)
+    # keeps its row.
     existing_rules = {
         row.pattern: row
         for row in db.query(MerchantRule).all()
-    }
-    # §12.7zd: the legacy re-point — a rule whose row still carries the
-    # OLD seeded target gets moved to the NEW seeded one (the user only
-    # keeps a manual edit when the row's category differs from BOTH the
-    # old and the new target). The "zelle payment from" income rule is a
-    # fresh insert; the bare "zelle" → Transfers row stays untouched.
-    _LEGACY_RULE_REPOINT = {
-        "withdrwl": ("Transfers", "Withdrawals"),
-        "atm": ("Transfers", "Withdrawals"),
-        # §12.7zi: "mobil" was retired from the seed (a substring of
-        # "MOBILE PYMT"/"MOBILE RECURRING FROM CHK"/"MARTA- BREEZE MOBILE"),
-        # but a DB seeded before the retirement still carries the row and it
-        # hijacks the recurring-payment rows. Re-point it to Shopping: the
-        # sign-aware chain (§12.7zi) demotes the mismatched positive rows
-        # anyway, and a real gas row ("MOBIL OIL") keeps Transportation via
-        # the other seeded gas patterns when one matches.
-        "mobil": ("Transportation", "Shopping"),
     }
     for entry in DEFAULT_MERCHANT_RULES:
         pattern, category = entry[0], entry[1]
@@ -816,29 +558,7 @@ def seed_defaults(db: Session) -> None:
         # (least invasive: the loop reads it explicitly instead of widening
         # every pair to a triple).
         priority = int(entry[2]) if len(entry) > 2 else 0
-        # The OLD seeded shape a legacy row must still carry for the
-        # priority re-point below to touch it: the seeded category at
-        # priority 0. ``_LEGACY_RULE_REPOINT`` already migrated its row's
-        # category, so a pattern present there checks the NEW category.
-        old_shape_category = category
-        repoint = _LEGACY_RULE_REPOINT.get(pattern)
-        if repoint is not None:
-            old_shape_category = repoint[1]
-        existing = existing_rules.get(pattern)
-        if existing is not None:
-            if repoint is not None and existing.category == repoint[0]:
-                existing.category = repoint[1]
-            # §12.7zxi: the idempotent priority re-point — a legacy DB row
-            # still carrying the OLD seeded shape (the seeded category at
-            # priority 0) converges on the seeded priority; a user-edited
-            # row (a different category OR a manually-set priority) is kept.
-            repoint_priority = _LEGACY_RULE_REPOINT_PRIORITY.get(pattern)
-            if (
-                repoint_priority is not None
-                and existing.priority == 0
-                and existing.category == old_shape_category
-            ):
-                existing.priority = repoint_priority
+        if pattern in existing_rules:
             continue
         if db.query(FinancialCategory.id).filter_by(name=category).first() is None:
             continue
