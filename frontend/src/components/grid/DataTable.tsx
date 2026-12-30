@@ -393,19 +393,29 @@ function SortableHeader<T extends RowData>({
         sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : "none"
       }
     >
+      {/* §12.7zoo-next (the 2026-12-30 follow-up): the HEADER clamps to
+          ONE line like the data cells — a long label ("Financial
+          institution", "Imported from") wrapped onto 2 lines inside the
+          max-w-28 sm band, and a header without a filter has no
+          min-w-0 clamp at all. The sort button + its arrow icon are
+          shrink-0 (the arrow never gets squashed); the label truncates
+          with the full text in its title attribute. */}
       {canSort && handler !== undefined ? (
         <button
           type="button"
-          className="inline-flex items-center gap-1 hover:text-foreground"
+          className="flex w-full items-center gap-1 hover:text-foreground"
           onClick={handler}
+          title={column.header}
         >
-          {column.header}
-          <span aria-hidden className="text-[10px]">
+          <span className="min-w-0 flex-1 truncate">{column.header}</span>
+          <span aria-hidden className="shrink-0 text-[10px]">
             {sorted === "asc" ? "▲" : sorted === "desc" ? "▼" : "⇅"}
           </span>
         </button>
       ) : (
-        column.header
+        <span className="block truncate" title={column.header}>
+          {column.header}
+        </span>
       )}
       {filterInput !== null && (
         <div className={cn("mt-1", widthClass)}>{filterInput}</div>
