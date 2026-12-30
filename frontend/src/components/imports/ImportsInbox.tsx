@@ -29,7 +29,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { api } from "@/lib/api";
-import { bankCommitAccountIds, defaultBankSelections } from "@/lib/accounts";
+import { defaultBankSelections } from "@/lib/accounts";
 import type { AccountDraft } from "@/components/forms/AccountCreateForm";
 import { bumpImportsRevision } from "@/pages/imports/importsRevision";
 import {
@@ -891,16 +891,21 @@ export function ImportsInbox() {
     }));
   }
 
-  /** §12.7zzz22 (slice 22): the statement account label's edit — the
-   *  re-resolution fires from ``handleDocumentLabelEdit`` (below); the
-   *  plain field edit covers every other editable field. */
+  /** §12.7zzz22 (slice 22): the account-label edit — the re-resolution
+   *  fires from ``handleDocumentLabelEdit`` (below); the plain field edit
+   *  covers every other editable field. ``label`` is the preview's OWN
+   *  account label the edit replaces (a single-label statement's label is
+   *  its first group; the combined statement's per-row section headings
+   *  are not the edit's target) — the answer lands on ``matchSuggestions``
+   *  under that label so the bind panel's badge + pre-selection read it. */
   function handleDocumentFieldEdit(
     key: string,
     field: string,
     value: string,
+    label: string,
   ): void {
     if (field === "account") {
-      handleDocumentLabelEdit(key, "account", value);
+      handleDocumentLabelEdit(key, label, value);
       return;
     }
     handleEditedFieldChange(key, field, value);
@@ -1065,15 +1070,33 @@ export function ImportsInbox() {
   /* -------------------------------- commits ---------------------------------- */
 
   /** S1: the account ids to send on a bank-statement commit — the user's
-   *  selections over the preview's label order. Empty for non-bank kinds
-   *  (the backend ignores it there). */
+   *  selections over the preview's label order, with §12.7zzz22's
+   *  re-resolution answer layered in: an explicitly hand-chosen binding
+   *  wins; otherwise the re-resolved ``matchSuggestions`` answer pre-selects
+   *  (the edited label's new match follows — the user just typed it); the
+   *  preview's own extraction match is the last resort. Empty for non-bank
+   *  kinds (the backend ignores it there). */
   function commitAccountIdsFor(item: DocumentQueueItem): number[] | undefined {
     if (item.kind !== "bank_statement" || item.preview === null) return undefined;
-    const ids = bankCommitAccountIds(
-      item.preview.account_labels ?? [],
-      item.preview.account_matches ?? [],
-      item.accountSelections,
-    );
+    const preview = item.preview;
+    const labels = preview.account_labels ?? [];
+    const ids: number[] = [];
+    labels.forEach((label, index) => {
+      if (label in item.accountSelections) {
+        const chosen = item.accountSelections[label];
+        if (chosen !== null) ids.push(chosen);
+        return;
+      }
+      const suggestion = item.matchSuggestions?.[label];
+      if (suggestion !== undefined && suggestion !== null) {
+        ids.push(suggestion.id);
+        return;
+      }
+      const match = preview.account_matches?.[index];
+      if (match !== undefined && match !== null) {
+        ids.push(match.id);
+      }
+    });
     return ids.length > 0 ? ids : undefined;
   }
 
@@ -1758,7 +1781,12 @@ export function ImportsInbox() {
                 onRetry={() => handleRetry(item.key)}
                 onRemove={() => handleRemove(item.key)}
                 onEditedFieldChange={(field, value) =>
-                  handleDocumentFieldEdit(item.key, field, value)
+                  handleDocumentFieldEdit(
+                    item.key,
+                    field,
+                    value,
+                    documentItem.preview?.account_labels?.[0] ?? "account",
+                  )
                 }
                 onToggleTin={() => handleToggleTin(item.key)}
                 onCommit={() => void commitDocument(documentItem)}

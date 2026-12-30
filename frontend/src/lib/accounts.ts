@@ -69,7 +69,13 @@ export function groupAccountsByKind(
 
 /**
  * Resolve the account ids to send on a bank-statement commit from the
- * preview's ``account_labels``/``account_matches`` and the user's selections.
+ * preview's ``account_labels``/``account_matches`` and the user's
+ * selections — the fallback chain. §12.7zzz22 (slice 22): the re-resolution
+ * answer (``matchSuggestions`` — the label the EDIT re-resolved to) layers
+ * in ahead of the preview match: an explicitly hand-chosen binding wins;
+ * otherwise the re-resolved match pre-selects; the preview's own extraction
+ * match is the last resort. The caller (ImportsInbox) carries the chain
+ * inline — this helper stays for the label-only fallback.
  *
  * ``selections`` maps a label → chosen account id (or null for "leave
  * unbound"). A label with no selection and no preview match yields no entry
