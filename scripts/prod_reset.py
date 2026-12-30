@@ -30,13 +30,14 @@ Exit 0 = every call succeeded. Pure stdlib urllib (session cookie auth).
 from __future__ import annotations
 
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
 
 BASE = "http://localhost:8000"
-USERNAME = "Michaelhaile83@gmail.com"
-PASSWORD = "h6aX6EPcGMZyDnk"
+USERNAME = os.environ.get("MA_USER", "Michaelhaile83@gmail.com")
+PASSWORD = os.environ.get("MA_PASSWORD", "h6aX6EPcGMZyDnk")
 
 session: str | None = None
 

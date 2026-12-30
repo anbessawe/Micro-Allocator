@@ -13,8 +13,8 @@ PDF_CANDIDATES = [
     "/Users/meeks/Downloads/Financial Statements/BankOfAmerica Statement/eStmt_2026-01-06.pdf",
     "/home/meeks/Downloads/Financial Statements/BankOfAmerica Statement/eStmt_2026-01-06.pdf",
 ]
-USERNAME = "Michaelhaile83@gmail.com"
-PASSWORD = "h6aX6EPcGMZyDnk"
+USERNAME = os.environ.get("MA_USER", "Michaelhaile83@gmail.com")
+PASSWORD = os.environ.get("MA_PASSWORD", "h6aX6EPcGMZyDnk")
 
 session = None
 

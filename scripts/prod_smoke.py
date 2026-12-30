@@ -26,8 +26,8 @@ import urllib.error
 import urllib.request
 
 DEFAULT_BASE = "http://localhost:8000"
-DEFAULT_USER = "Michaelhaile83@gmail.com"
-DEFAULT_PASSWORD = "h6aX6EPcGMZyDnk"
+DEFAULT_USER = os.environ.get("MA_USER", "Michaelhaile83@gmail.com")
+DEFAULT_PASSWORD = os.environ.get("MA_PASSWORD", "h6aX6EPcGMZyDnk")
 
 #: The unruled merchant the smoke CSV carries (no seeded rule claims it).
 SMOKE_MERCHANT = "SOME UNRULLED MERCHANT LLC"

@@ -230,12 +230,15 @@ def change_password(
 
 
 @router.post("/logout", response_model=UserResponse)
-def logout(request: Request) -> UserResponse:
+def logout(request: Request, db: Session = Depends(get_db)) -> UserResponse:
     settings = get_settings()
     request.session.clear()
     return UserResponse(
         authenticated=False,
-        configured=bool(settings.app_password_hash.strip()),
+        # The EFFECTIVE hash (the kv_state UI override wins over the env one)
+        # — the same `configured` semantics GET /api/auth/me reports, so a
+        # logout never claims sign-in is unconfigured after a UI rotation.
+        configured=bool(_effective_password_hash(settings, db).strip()),
     )
 
 

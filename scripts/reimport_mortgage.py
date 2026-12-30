@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import urllib.error
 import urllib.request
 
 BASE = "http://localhost:8000"
-USERNAME = "Michaelhaile83@gmail.com"
-PASSWORD = "h6aX6EPcGMZyDnk"
+USERNAME = os.environ.get("MA_USER", "Michaelhaile83@gmail.com")
+PASSWORD = os.environ.get("MA_PASSWORD", "h6aX6EPcGMZyDnk")
 
 PDF_PATHS = [
     "/tmp/2025-10-11_STMSSBM.pdf",

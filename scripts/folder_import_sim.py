@@ -56,8 +56,8 @@ import urllib.error
 import urllib.request
 
 BASE = "http://localhost:8000"
-USERNAME = "Michaelhaile83@gmail.com"
-PASSWORD = "h6aX6EPcGMZyDnk"
+USERNAME = os.environ.get("MA_USER", "Michaelhaile83@gmail.com")
+PASSWORD = os.environ.get("MA_PASSWORD", "h6aX6EPcGMZyDnk")
 MAX_SCAN_FILES = 40
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_CSV_CHARS = 2_000_000
@@ -414,7 +414,7 @@ def process_csv(rel: str, full: str, state, errors):
                 state["categories"].sort(key=lambda c: c["name"])
 
     # The AI suggestion ask (the panel's button) — CSV variant.
-    run_csv_suggestions(payload["text"], label, state["categories"], errors, tag)
+    run_csv_suggestions(payload["text"], label, state, errors, tag)
 
     # Re-preview after the category/rule changes so every row resolves.
     status, preview = call("/api/imports/preview", "POST", {
@@ -496,7 +496,7 @@ def process_csv(rel: str, full: str, state, errors):
     )
 
 
-def run_csv_suggestions(csv_text: str, account: str, categories, errors, tag):
+def run_csv_suggestions(csv_text: str, account: str, state, errors, tag):
     status, result = call("/api/imports/rules/suggest", "POST", {
         "csv_text": csv_text, "account": account,
     })
@@ -553,7 +553,7 @@ def main() -> int:
         # (transient) — a retry of the whole file mirrors the user
         # clicking the card's button again.
         attempt_errors: list = []
-        for attempt in (1, 2):
+        for _attempt in (1, 2):
             try:
                 if pipeline == "document":
                     process_document(rel, full, state, attempt_errors)

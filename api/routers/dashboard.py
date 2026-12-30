@@ -9,6 +9,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from api import auth
 from api.auth import require_user
 from api.config import get_settings
 from api.database import get_db
@@ -66,8 +67,10 @@ def update_trading_mode(
     _user: str = Depends(require_user),
 ) -> TradingModeResponse:
     """Switch paper/live/off. Live requires the app password; off zeroes the ledger."""
-    settings = get_settings()
-    encoded = settings.app_password_hash.strip()
+    # The EFFECTIVE hash (the kv_state UI override wins over the env one) —
+    # the same password the login gate verifies, so rotating the password
+    # through the UI never locks the live switch behind the stale env hash.
+    encoded = auth._effective_password_hash(get_settings(), db).strip()
     if payload.mode == "live":
         if not encoded:
             raise HTTPException(
