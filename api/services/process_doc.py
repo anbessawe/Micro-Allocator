@@ -65,6 +65,7 @@ from api.services.documents.core import (
     duplicate_check,
     list_documents,
     list_tax_documents,
+    match_label,
     preview_document,
 )
 from api.services.documents.mortgage import (
@@ -224,6 +225,7 @@ __all__ = [
     "list_mortgage_statements",
     "list_tax_documents",
     "llm_host_is_local",
+    "match_label",
     "mortgage_payoff_plan",
     "mortgage_prompt",
     "mortgage_schedule_suggestion",

@@ -2737,6 +2737,37 @@ class DocumentPreviewRequest(BaseModel):
         return value.strip()
 
 
+class MatchLabelRequest(BaseModel):
+    """§12.7zzz22 (slice 22): the label-edit re-resolution request.
+
+    No-LLM: the review UI posts the EDITED account label here and receives
+    the existing-account match the deterministic chain resolves, so a label
+    edit never pays for a re-extraction.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(min_length=1, max_length=200)
+
+    @field_validator("label")
+    @classmethod
+    def _strip_label(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("label must not be blank")
+        return stripped
+
+
+class MatchLabelResponse(BaseModel):
+    """§12.7zzz22 (slice 22): the re-resolution answer — the matched
+    existing account, or null when the (possibly edited) label matches
+    nothing and the user must create/choose one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    account: Optional[AccountResponse] = None
+
+
 class DocumentDuplicateInfo(BaseModel):
     """§12.7zxc: the duplicate check's answer, BEFORE the LLM extraction runs.
 
@@ -2783,6 +2814,12 @@ class DocumentPreview(BaseModel):
     #: deterministic label/number resolution (D11), or null when the label
     #: matches nothing and the user must create/choose one.
     account_matches: List[Optional[AccountResponse]] = []
+    #: §12.7zzz22 (slice 22): the STRIPPED source lines the extraction
+    #: actually saw (the boilerplate-stripper's output — one page per
+    #: blank-line block). A page that strips to nothing keeps its original
+    #: text (the fail-safe). Read-only echo under the review edit form so
+    #: the user can verify the extracted values against what the model read.
+    stripped_text: str = ""
     #: §12.7zf: for each account label, the SUGGESTED account kind when the
     #: statement's own text identifies one and the deterministic label
     #: parser did not (``suggested_kind[index]``), else null. The create

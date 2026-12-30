@@ -11,6 +11,7 @@ import { bankRows } from "@/lib/documents";
 import { buildCommitRows, fallbackRows, invalidRows } from "@/lib/imports";
 import type { AccountDraft } from "@/components/forms/AccountCreateForm";
 import type {
+  Account,
   Category,
   DocumentCommitResult,
   DocumentDuplicateInfo,
@@ -151,6 +152,13 @@ export interface DocumentQueueItem extends QueueItemBase {
   commitResult: DocumentCommitResult | null;
   /** §12.7f follow-up: whether the mortgage schedule-seed POST is in flight. */
   seedBusy: boolean;
+  /** §12.7zzz22 (slice 22): the bank-statement label-edit re-resolution —
+   *  label → the account ``POST /api/documents/match-label`` resolved the
+   *  EDITED label to (``null`` = the label matches nothing; absent = never
+   *  re-resolved, the preview's own ``account_matches`` answer applies).
+   *  Drives the Matched badge; the pre-selection follows it unless the
+   *  user hand-chose a binding. */
+  matchSuggestions?: Record<string, Account | null>;
 }
 
 /**

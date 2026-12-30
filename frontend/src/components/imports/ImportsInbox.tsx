@@ -78,6 +78,7 @@ import type {
   ImportPreview,
   ImportProcessResult,
   IncomeSourcesResponse,
+  MatchLabelResponse,
   MortgageSuggestion,
   RecurringEntry,
 } from "@/types";
@@ -193,6 +194,13 @@ export function ImportsInbox() {
   const clearTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
     new Map(),
   );
+  /** §12.7zzz22 (slice 22): the label-edit re-resolution guards — the
+   *  per-item POST sequence (a stale answer must never overwrite a newer
+   *  one) + the debounce timer, keyed by ``key::label``. */
+  const matchSeqRef = useRef<Map<string, number>>(new Map());
+  const matchTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map(),
+  );
   const [commitAllBusy, setCommitAllBusy] = useState(false);
   const [commitAllProgress, setCommitAllProgress] = useState<{
     done: number;
@@ -211,6 +219,15 @@ export function ImportsInbox() {
   // The committed-item linger timers must not fire after unmount.
   useEffect(() => {
     const timers = clearTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
+
+  // §12.7zzz22 (slice 22): the label-edit re-resolution debounce timers.
+  useEffect(() => {
+    const timers = matchTimersRef.current;
     return () => {
       for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();
@@ -874,6 +891,21 @@ export function ImportsInbox() {
     }));
   }
 
+  /** §12.7zzz22 (slice 22): the statement account label's edit — the
+   *  re-resolution fires from ``handleDocumentLabelEdit`` (below); the
+   *  plain field edit covers every other editable field. */
+  function handleDocumentFieldEdit(
+    key: string,
+    field: string,
+    value: string,
+  ): void {
+    if (field === "account") {
+      handleDocumentLabelEdit(key, "account", value);
+      return;
+    }
+    handleEditedFieldChange(key, field, value);
+  }
+
   /** §12.7v: a bank statement's per-row category override ("" clears back
    *  to the suggested category — the entry stays so a re-override works). */
   function handleRowCategoryOverride(
@@ -969,6 +1001,65 @@ export function ImportsInbox() {
       ...item,
       accountSelections: { ...item.accountSelections, [label]: accountId },
     }));
+  }
+
+  /** §12.7zzz22 (slice 22): the account-label edit — re-resolve the match
+   *  through ``POST /api/documents/match-label`` (debounced; the D11 chain
+   *  has ONE home, backend-side). The answer lands on the item's
+   *  ``matchSuggestions``; the review card's Matched badge surfaces it and
+   *  the pre-selection follows it UNLESS the user hand-chose a binding
+   *  (``accountSelections``' own entry — the explicit choice survives, the
+   *  badge still shows the suggestion). */
+  function handleDocumentLabelEdit(
+    key: string,
+    label: string,
+    value: string,
+  ): void {
+    handleEditedFieldChange(key, "account", value);
+    const existing = matchTimersRef.current.get(key);
+    if (existing !== undefined) clearTimeout(existing);
+    const trimmed = value.trim();
+    if (trimmed === "") {
+      // Blank: nothing to resolve — the badge falls back to the preview's
+      // own match and the pre-selection stays untouched.
+      const timer = setTimeout(() => {
+        matchTimersRef.current.delete(key);
+      }, 0);
+      matchTimersRef.current.set(key, timer);
+      return;
+    }
+    const timer = setTimeout(() => {
+      matchTimersRef.current.delete(key);
+      const seq = (matchSeqRef.current.get(key) ?? 0) + 1;
+      matchSeqRef.current.set(key, seq);
+      void api
+        .post<MatchLabelResponse>("/api/documents/match-label", {
+          label: trimmed,
+        })
+        .then((result) => {
+          if (matchSeqRef.current.get(key) !== seq) return;
+          patchDocumentItem(key, (item) => ({
+            ...item,
+            matchSuggestions: {
+              ...(item.matchSuggestions ?? {}),
+              [label]: result.account,
+            },
+          }));
+        })
+        .catch(() => {
+          // Fail-safe: the re-resolution is decorative — the badge keeps
+          // the preview's match; the commit never depends on it.
+          if (matchSeqRef.current.get(key) !== seq) return;
+          patchDocumentItem(key, (item) => ({
+            ...item,
+            matchSuggestions: {
+              ...(item.matchSuggestions ?? {}),
+              [label]: null,
+            },
+          }));
+        });
+    }, 250);
+    matchTimersRef.current.set(key, timer);
   }
 
   /* -------------------------------- commits ---------------------------------- */
@@ -1667,7 +1758,7 @@ export function ImportsInbox() {
                 onRetry={() => handleRetry(item.key)}
                 onRemove={() => handleRemove(item.key)}
                 onEditedFieldChange={(field, value) =>
-                  handleEditedFieldChange(item.key, field, value)
+                  handleDocumentFieldEdit(item.key, field, value)
                 }
                 onToggleTin={() => handleToggleTin(item.key)}
                 onCommit={() => void commitDocument(documentItem)}

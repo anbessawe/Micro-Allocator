@@ -1304,6 +1304,19 @@ export interface DocumentPreview {
    * the create form pre-fills its Type select from this. Aligned 1:1
    * with ``account_labels``; absent for non-bank kinds. */
   suggested_kinds?: (AccountKind | null)[];
+  /** §12.7zzz22 (slice 22): the STRIPPED source lines the extraction
+   * actually saw (the boilerplate-stripper's output — a page that strips
+   * to nothing keeps its original text). Read-only echo under the review
+   * edit form so the user verifies the values against what the model
+   * read. Empty when the document carried no text. */
+  stripped_text?: string;
+}
+
+/** §12.7zzz22 (slice 22): the ``POST /api/documents/match-label`` answer —
+ * the existing account an (edited) statement label re-resolves to, or null
+ * when the label matches nothing and the user must create/choose one. */
+export interface MatchLabelResponse {
+  account: Account | null;
 }
 
 /** One statement label's parsed account identity (the backend's D11

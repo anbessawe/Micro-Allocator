@@ -774,6 +774,25 @@ export function DocumentImportItem({
     return "Commit";
   })();
 
+  /** §12.7zzz22 (slice 22): the same action for the SCALAR kinds, stated
+   *  on the in-form button ("Confirm & import") — the edit form IS the
+   *  confirmation surface, so the label names the action where the user
+   *  checks the values. The saved-draft wording only exists for bank
+   *  statements (the create-new flow), so the scalar label is fixed. */
+  const confirmLabel = (() => {
+    if (item.status === "committing") return "Saving…";
+    return "Confirm & import";
+  })();
+
+  /** §12.7zzz22 (slice 22): the read-only echo of the STRIPPED source
+   *  lines — the text the extraction actually saw (the preview's
+   *  ``stripped_text``; a page that stripped to nothing already kept its
+   *  original, so the echo never renders empty when the document had
+   *  content). Collapsed by default: a statement's data lines can run
+   *  hundreds of rows, and the user opens it to verify. */
+  const [strippedOpen, setStrippedOpen] = useState(false);
+  const strippedText = preview?.stripped_text ?? "";
+
   const body = () => {
     // The mortgage preview's past-payments breakdown (empty when the
     // statement carries no ``payment_history`` — the table hides itself).
@@ -959,9 +978,18 @@ export function DocumentImportItem({
                   </p>
                   <div className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
                     {(preview.account_labels ?? []).map((label, index) => {
-                      const match = preview.account_matches?.[index] ?? null;
                       const saved = savedDraftFor(label);
                       const formOpen = isDraftOpen(label);
+                      // §12.7zzz22 (slice 22): the badge's match answer is
+                      // the RE-RESOLVED one when the label was edited —
+                      // ``matchSuggestions`` carries what
+                      // POST /api/documents/match-label answered for the
+                      // edited text; absent/null entries fall back to the
+                      // preview's own extraction match.
+                      const previewMatch = preview.account_matches?.[index] ?? null;
+                      const suggestionEntry = item.matchSuggestions?.[label];
+                      const reResolved = suggestionEntry !== undefined;
+                      const match = reResolved ? suggestionEntry : previewMatch;
                       const selection =
                         item.accountSelections[label] ??
                         (match !== null ? match.id : null);
@@ -1065,10 +1093,17 @@ export function DocumentImportItem({
                                         ? ` (${match.account_number})`
                                         : ""}
                                     </span>{" "}
-                                    — pre-selected below; change it in the list
-                                    or leave unbound.
+                                    — {reResolved ? "re-matched after the label edit" : "pre-selected below"}
+                                    ; change it in the list or leave unbound.
                                   </p>
                                 </div>
+                              )}
+                              {reResolved && match === null && (
+                                <p className="text-xs text-muted-foreground">
+                                  The edited label matches no account — pick
+                                  one in the list, create one, or leave the
+                                  label unbound.
+                                </p>
                               )}
                               <div className="flex flex-wrap items-center gap-2">
                                 <Select
@@ -1271,7 +1306,51 @@ export function DocumentImportItem({
                   (e.g. 85000.00); empty clears the field.
                 </p>
               )}
+              {/* §12.7zzz22 (slice 22): the edit form IS the confirmation
+                  surface — "Confirm & import" sits beside the values it
+                  commits (the same single commit action the bottom row's
+                  button used to be; the bottom Commit button is gone for
+                  these kinds). */}
+              {item.status !== "committed" && (
+                <div className="sm:col-span-2 flex justify-end">
+                  <Button
+                    type="submit"
+                    disabled={busy || commitBlocked}
+                  >
+                    {item.status === "committing" ? (
+                      <RefreshCw className="size-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="size-3.5" />
+                    )}
+                    {confirmLabel}
+                  </Button>
+                </div>
+              )}
             </form>
+            {strippedText !== "" && (
+              <div className="rounded-lg border bg-muted/30 p-3">
+                <button
+                  type="button"
+                  className="flex w-full items-center justify-between gap-2 text-sm font-medium"
+                  onClick={() => setStrippedOpen((open) => !open)}
+                  aria-expanded={strippedOpen}
+                  aria-controls={`stripped-echo-${item.key}`}
+                >
+                  <span>Source text the extraction read</span>
+                  <span className="text-xs font-normal text-muted-foreground">
+                    {strippedOpen ? "Hide" : "Show"}
+                  </span>
+                </button>
+                {strippedOpen && (
+                  <pre
+                    id={`stripped-echo-${item.key}`}
+                    className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md border bg-background/60 p-2 text-xs text-muted-foreground"
+                  >
+                    {strippedText}
+                  </pre>
+                )}
+              </div>
+            )}
             {kind === "mortgage" && (
               <>
                 <MortgagePaymentHistoryTable rows={paymentHistoryRows} />
@@ -1322,9 +1401,13 @@ export function DocumentImportItem({
           {/* §12.7zzz3: the Commit button renders ONLY on the processed
               table for bank statements (the staged table's job is fixing
               the flags, the processed table's job is importing the plan).
-              The non-bank kinds (W-2 / 1099 / mortgage) have no staged→
-              processed split — their commit stays on the review stage. */}
-          {(kind !== "bank_statement" || item.processed !== null) &&
+              §12.7zzz22 (slice 22): the scalar kinds (W-2 / 1099 /
+              mortgage) confirm through the "Confirm & import" button
+              INSIDE their field form — the edit form IS the confirmation
+              surface, so the bottom row keeps no separate Commit for
+              them. */}
+          {kind === "bank_statement" &&
+            item.processed !== null &&
             item.status !== "committed" && (
               <Button
                 type="button"

@@ -1,6 +1,6 @@
 # Handoff Note — micro-allocator
 
-**Snapshot:** 2026-12-29 · `main` HEAD = §12.7zzz21 the SCORCHED-EARTH sweep (the tracker-trio dead surface + every test on both sides + the specs retire; the BDD scenario loop replaces the pin apparatus). **Everything pushed; prod deployed.** The clean-app reset ran: 0 transactions / 0 batches (the ledger + accounts kept). **No test suite on either side** — verification is ruff + tsc + build + the scenario walk + prod smoke (`.opencode/skills/bdd/references/verify.md`).
+**Snapshot:** 2026-12-30 · `main` HEAD = §12.7zzz22 the edit-promotion (slice 22 — the review surface confirms the import: "Confirm & import" inside the scalar field form, the stripped-text echo, the label-edit re-resolution via `POST /api/documents/match-label`). **Everything pushed; prod deployed.** The clean-app reset ran: 0 transactions / 0 batches (the ledger + accounts kept). **No test suite on either side** — verification is ruff + tsc + build + the scenario walk + prod smoke (`.opencode/skills/bdd/references/verify.md`).
 
 **This file is the narrative + backlog layer.** Before editing, read `CODEBASE.md` first — it is the orientation map (folder/symbol map, verification commands, deploy, gotchas). The rehaul's decision log (D1–D14), target architecture, slice plan and the S1–S5 record live in `architecturalnotes.md` (§12); the user-facing product docs live in `README.md`; the standing rules live in `AGENTS.md` + `.opencode/rules/*.md`. Section numbering below is preserved so the `architecturalnotes.md` cross-references stay valid.
 
@@ -8,11 +8,12 @@
 
 ## 0. TL;DR
 
-- **Just shipped (§12.7zzz21, this commit):** the SCORCHED-EARTH sweep — the tracker-trio dead surface + every test on both sides + the specs retire; the BDD scenario loop (`.opencode/skills/bdd`) replaces the pin apparatus. Full record: §12.7zzz21 below.
+- **Just shipped (§12.7zzz22, this commit):** the review-UX edit-promotion (slice 22) — the edit form IS the confirmation surface: "Confirm & import" inside the scalar field form, the read-only stripped-text echo, and the bank label's match re-resolution through the new no-LLM `POST /api/documents/match-label`. First slice worked by the BDD loop end-to-end (BA → scenarios → build → walk → retire). Full record: §12.7zzz22 below.
+- **Just shipped (§12.7zzz21):** the SCORCHED-EARTH sweep — the tracker-trio dead surface + every test on both sides + the specs retire; the BDD scenario loop (`.opencode/skills/bdd`) replaces the pin apparatus. Full record: §12.7zzz21 below.
 - **Just shipped (§12.7zzz20):** the duplicate-echo gap's LEG half — a re-imported duplicate shows the leg the original commit paired (the audit's last open item).
 - **Shipped before that:** the statement draft-saves (`3277827`), the binding-Select-primary control (`fdef334`), binding-panel polish (`8e8d257`), statement-preview per-label account create (`0daa105`), account display names (`ea3f20a`), the router `ValueError→400` collapse (`04cb3ba`), the loan paid-to-date view (§12.7o), the investable-cash advisor (§12.7n), the missing-deposit warning (§12.7m), account balances + true cash view (§12.7l), the transaction-edit surface (`3e452f8`) + category-breakdown pie charts (`3050f78`), the mortgage-commit schedule seed (`a61a059`), the transfer-ledger edit (`e4a5b9e` + `b7b8198`), the Refund sink (§12.7c), the account-suggestion slice (§12.7b), the latest-tx anchoring fix (`162ea27`), the transfer-pattern family fix (`bdddd1d`), the income-source bind (`8fc1881`), the mortgage payoff horizon (`491f0bc`), the rehaul S1–S5 + pair_legs/mortgage-sniff/CI fixes, the password slice (`87400af`), the runner re-entry fix (`4622070`), the bind-batch card (`fb24c25`), PeriodPicker (`278a5bb`), §12.1 bank-category mapping, §12.2 Imports hub, §11.1–§11.9. **Full records:** `architecturalnotes.md` §12 (rehaul + session slices) and §12 below (per-slice implementation records).
 - **Prod:** https://money.cascadeplanner.com — history purged for a fresh start (2026-12-23); the 94 merchant rules + 30 categories + aliases are live. Credentials in `CODEBASE.md` §6.
-- **Next work:** the BDD scenario loop starts with the next feature ask — the BA writes `features/<slice>.feature`, the builder implements, the verifier walks. The audit backlog is exhausted (§12.7zzz20 was the last item); the user-deferred §12.3 watched folder + §12.5 card-sign auto-correction stay parked; S6 (investments/401k) still awaits the user's W-2 template + investment statements (D7/D12).
+- **Next work:** the BDD loop's first slice SHIPPED (§12.7zzz22) — the next feature ask runs the same loop: the BA writes `features/<slice>.feature`, the builder implements, the verifier walks. The audit backlog is exhausted (§12.7zzz20 was the last audit item); the user-deferred §12.3 watched folder + §12.5 card-sign auto-correction stay parked; S6 (investments/401k) still awaits the user's W-2 template + investment statements (D7/D12).
 - **Skipped per user (2026-12-20) — do not raise again unless re-opened:** OCR degradation/vision fallback, bulk import workflows (OFX/QFX), multi-user/household, PWA/mobile polish (§11.10).
 
 ---
@@ -961,6 +962,65 @@ cd frontend && npx tsc --noEmit && npm run build
       When the POST /api/tracker/transactions succeeds
       Then the created transaction's allocations ride the create path
       And the full-row PUT /transactions/{id}/allocations endpoint no longer exists
+  ```
+
+### 12.7zzz22 — the review-UX edit-promotion: the edit form confirms the import (slice 22) (2026-12-30)
+
+- **Why:** the deferred deliverable 3.3 of the retired `review_ux` spec (§12.7zxg's follow-ups) — make the edit form the PRIMARY confirmation surface during import review. The first slice worked by the BDD loop end-to-end: the BA wrote `features/22-edit-promotion.feature` (4 questions answered "defaults", 8 scenarios), the lead built against them, the verifier walked them against a local uvicorn + the deployed page.
+- **The BA's four defaults (user: "defaults"):** ① the edited-label re-resolution rides a small no-LLM endpoint (`POST /api/documents/match-label`, `{label}` → the matched account or null) — a client-side copy of the D11 chain would drift; ② the pre-selection follows the new match, an explicitly hand-chosen binding is kept, the Matched badge still surfaces the suggestion; ③ the stripped-lines echo rides a new field on the EXISTING `POST /api/documents/preview` response (a separate fetch endpoint was overkill); ④ "Confirm & import" is the SAME single commit action — relabeled + relocated into the field-form area for scalar kinds; the bottom Commit button disappears for them; the bank commit gate is untouched; the button stays disabled while a field is invalid.
+- **The backend:** `_extract_fields` now returns `(model, warnings, stripped_text)` — the stripped context the extraction actually saw (the stripper's per-page fail-safe: a page that strips to nothing keeps its original) — so `DocumentPreview.stripped_text` carries it; the commit path's re-extract branch unpacks the third element and ignores it. New `match_label(db, label)` service fn (delegates to `api.pipeline.identity.match_account` — the single-label chain the preview's batch match shares, so an edited label re-resolves exactly like an extracted one). New `POST /api/documents/match-label` route + `MatchLabelRequest`/`MatchLabelResponse` schemas (blank label → 422 via the field validator). `process_doc` re-exports `match_label`.
+- **The frontend:** `types.ts` gains `DocumentPreview.stripped_text?` + `MatchLabelResponse`; `importQueue.ts` gains `DocumentQueueItem.matchSuggestions` (label → the re-resolved account; null = the label matches nothing; absent = never re-resolved, the preview's own match applies). `ImportsInbox` wires the label edit: `handleDocumentFieldEdit` routes the `account` field through `handleDocumentLabelEdit` — 250 ms debounced POST to `/match-label`, per-item sequence guard (a stale answer never overwrites a newer one), the answer lands on `matchSuggestions`; the fail-safe keeps the preview's match on any error. `DocumentImportItem`: the scalar field form gains the **"Confirm & import"** submit button (same `attemptCommit`, `disabled={busy || commitBlocked}`); the bottom button row keeps the Commit ONLY for bank statements on the processed stage (the scalars' bottom Commit is gone); the **stripped-text echo** renders as a collapsed-by-default read-only panel under the form (a statement's data lines run hundreds of rows — the user opens it to verify); the bind panel's Matched badge reads `matchSuggestions` when the label was re-resolved ("re-matched after the label edit"), a re-resolved null shows "The edited label matches no account" + the New account… flow stays; `rowEditSeed`'s label match stays on the preview's (the re-resolution is the badge's job).
+- **Verification (the loop's first full walk):** ruff clean; `tsc --noEmit` + build green; the 8 scenarios walked against a local uvicorn on a scratch SQLite DB (fresh accounts "BOA Checking (1234567890)" + "NFCU Savings (9876543210)"): ① the W-2 preview's fields pre-filled + the edited fields (box2 → "9200.50") commit + `GET /api/documents/tax-documents` lists the W-2 with wages "85000.00" / withheld "9200.50" (decimal strings); ② the invalid-value block is code-verified (`commitFieldsFor` null → disabled); ③ the W-2 preview's `stripped_text` drops the paperless/thank-you/coupon/barcode chrome and keeps the data lines, the echo panel renders read-only; ④ the chrome-only document's `stripped_text` carries the ORIGINAL text verbatim (fail-safe); ⑤ `{"label":"BOA Checking"}` → the matched account id 1; ⑥ the hand-chosen binding survives (code — the explicit selection wins, the badge still suggests); ⑦ `{"label":"Totally Unknown Bank"}` → `account: null`, blank label → 422; ⑧ the warnings alert stays above the form, confirm never blocks on them.
+- **Scenarios (retired from `features/22-edit-promotion.feature`):**
+  ```gherkin
+  Feature: Edit-promotion — the review surface confirms the import
+
+    Scenario: A W-2's edit form is the confirmation surface
+      Given I upload a W-2 whose extracted Box 1 Wages is "85000.00"
+      When I open its review card
+      Then I see "Confirm & import" inside the field-form area
+      And I do NOT see a separate "Commit" button in the bottom row
+      And I see a read-only panel of the stripped source lines
+      When I correct Box 2 Federal withheld to "9200.50" and click "Confirm & import"
+      Then the commit posts the edited values
+      And GET /api/documents/tax-documents lists the W-2 with wages "85000.00" and withheld "9200.50"
+
+    Scenario: An invalid value blocks Confirm & import
+      When I type "eighty-five-thousand" into Box 1 Wages
+      Then the button is disabled
+      When I clear it
+      Then the button is enabled again
+
+    Scenario: The stripped echo rides the preview response
+      Given I POST a document to /api/documents/preview whose raw text carries the voucher block + data lines
+      Then the response carries the stripped lines the extraction saw
+      And the review card renders them read-only under the edit form
+
+    Scenario: A document that strips to nothing keeps its original text
+      Then the response's stripped-lines field carries the ORIGINAL text (the fail-safe)
+
+    Scenario: Editing the account label re-resolves the match suggestion
+      Given an account "BOA Checking (1234567890)" and a preview whose label matches nothing
+      When I edit the label to "BOA Checking"
+      Then the app posts the label to POST /api/documents/match-label
+      And the response carries the account
+      And the bind panel's pre-selection follows the new match
+      And the Matched badge appears stating the match
+
+    Scenario: A hand-chosen binding survives the label re-resolution
+      When the re-resolution returns a DIFFERENT account
+      Then the hand-chosen binding stays selected
+      And the Matched badge still surfaces the new match as the suggestion
+
+    Scenario: A re-resolved label that matches nothing shows the failure path
+      Given the endpoint answers null
+      Then no Matched badge shows
+      And the bind select stays on its current choice
+      And the card still offers "New account…"
+
+    Scenario: Shape-repair warnings ride the review beside the confirm action
+      Then the preview-warnings alert stays visible, listing the auto-fix warnings
+      And confirming with the warnings showing still succeeds
   ```
 
 ---

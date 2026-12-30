@@ -23,6 +23,8 @@ from api.schemas import (
     DocumentPreview,
     DocumentPreviewRequest,
     ImportProcessResponse,
+    MatchLabelRequest,
+    MatchLabelResponse,
     MortgageActivityResponse,
     MortgagePaymentResponse,
     MortgagePlannerResponse,
@@ -54,6 +56,25 @@ def preview_document(
         )
     except ValueError as exc:
         raise bad_request(exc) from exc
+
+
+@router.post("/match-label", response_model=MatchLabelResponse)
+def match_label(
+    payload: MatchLabelRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> MatchLabelResponse:
+    """§12.7zzz22 (slice 22): the edited-label re-resolution (NO LLM).
+
+    The review UI posts an edited bank-statement account label here and
+    receives the existing-account match the deterministic chain resolves
+    (or null when nothing matches) — the same chain the preview's batch
+    match runs, so an edited label re-resolves exactly like an extracted
+    one would without paying for a re-extraction.
+    """
+    return MatchLabelResponse(
+        account=process_doc_service.match_label(db, payload.label)
+    )
 
 
 @router.post("/duplicate-check", response_model=DocumentDuplicateInfo)

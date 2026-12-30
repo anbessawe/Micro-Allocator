@@ -320,7 +320,7 @@ def _fields_payload(
 
 def _extract_fields(
     kind: str, text: str
-) -> Tuple[BaseModel, List[str]]:
+) -> Tuple[BaseModel, List[str], str]:
     """Run the LLM extraction for one kind and coerce/reconcile the output.
 
     §12.7zxg: the extraction's context is the boilerplate-STRIPPED text
@@ -328,6 +328,11 @@ def _extract_fields(
     chrome is dropped so the LLM sees data lines only (the preview + the
     fingerprint keep the raw text). The strip is fail-safe: a page that
     strips to nothing keeps its original text.
+
+    Returns ``(model, warnings, stripped_text)`` — §12.7zzz22 (slice 22):
+    the third element is exactly the context the extraction saw (one page
+    per blank-line block), which the preview ships as the read-only echo
+    under the edit form.
     """
     from ai import extract as ai_extract  # lazy: keeps this module LLM-free on import
 
@@ -357,11 +362,11 @@ def _extract_fields(
     if kind == "w2":
         assert isinstance(model, W2Fields)
         coerced = _coerce_w2(model)
-        return coerced, shape_repairs + w2_warnings(coerced)
+        return coerced, shape_repairs + w2_warnings(coerced), stripped_text
     if kind == "tax_1099":
         assert isinstance(model, Tax1099Fields)
         coerced = _coerce_tax1099(model)
-        return coerced, shape_repairs + tax1099_warnings(coerced)
+        return coerced, shape_repairs + tax1099_warnings(coerced), stripped_text
     if kind == "mortgage":
         assert isinstance(model, LoanFields)
         coerced = _coerce_mortgage(model)
@@ -372,10 +377,10 @@ def _extract_fields(
                 f"Statement date '{model.statement_date.strip()}' could not be "
                 "parsed; it was cleared.",
             )
-        return coerced, warnings
+        return coerced, warnings, stripped_text
     assert isinstance(model, BankStatementFields)
     coerced = _coerce_bank(model)
-    return coerced, shape_repairs + bank_warnings(coerced)
+    return coerced, shape_repairs + bank_warnings(coerced), stripped_text
 
 
 def _validate_edited_fields(
@@ -488,7 +493,9 @@ def _build_preview(
             f"'{existing.filename}'."
         )
 
-    fields_model, field_warnings = _extract_fields(resolved_kind, joined)
+    fields_model, field_warnings, stripped_text = _extract_fields(
+        resolved_kind, joined
+    )
     warnings.extend(field_warnings)
 
     # §12.2: a blank extracted bank account gets the deterministic
@@ -538,6 +545,7 @@ def _build_preview(
         account_labels=account_labels,
         account_matches=account_matches,
         suggested_kinds=suggested_kinds,
+        stripped_text=stripped_text,
     )
     return preview, fingerprint
 
@@ -557,6 +565,20 @@ def _match_account_labels(
     account in the review UI). Never raises.
     """
     return pipeline_identity.match_labels(db, labels)
+
+
+def match_label(db: Session, label: str) -> Optional[AccountResponse]:
+    """§12.7zzz22 (slice 22): re-resolve ONE (possibly edited) account
+    label to its existing-account match — the no-LLM answer behind
+    ``POST /api/documents/match-label``.
+
+    Delegates to the same single-label chain the preview's batch match
+    runs (:func:`api.pipeline.identity.match_account`), so an edited label
+    in review re-resolves exactly like an extracted one would — the
+    deterministic chain has ONE home. ``None`` when nothing matches (the
+    user creates/chooses the account; the commit never fails on it).
+    """
+    return pipeline_identity.match_account(db, label)
 
 
 #: §12.7zf: product-name phrases whose presence in the statement's
@@ -768,7 +790,9 @@ def commit_document(
             payload.kind, payload.fields
         )
     else:
-        fields_model, field_warnings = _extract_fields(payload.kind, joined)
+        fields_model, field_warnings, _stripped_text = _extract_fields(
+            payload.kind, joined
+        )
         # The re-extract path upgrades a digitless bank account to the
         # statement's account-number line, exactly like the preview does —
         # an edited-fields commit keeps the client's account verbatim.
