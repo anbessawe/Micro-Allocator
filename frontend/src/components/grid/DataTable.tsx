@@ -371,6 +371,16 @@ function SortableHeader<T extends RowData>({
   const sorted = internal?.getIsSorted() ?? false;
   const canSort = internal?.getCanSort() ?? false;
   const handler = internal?.getToggleSortingHandler();
+  // The column's width band — the filter Input matches it so a header with
+  // a filter NEVER inflates its column past the band the cells declare
+  // (the wrapping the user reported 2026-12-30: a full-width Input forced
+  // the body cells to wrap).
+  const widthClass =
+    column.width === "sm"
+      ? "max-w-28"
+      : column.width === "lg"
+        ? "min-w-48"
+        : undefined;
   return (
     <th
       scope="col"
@@ -397,7 +407,9 @@ function SortableHeader<T extends RowData>({
       ) : (
         column.header
       )}
-      {filterInput !== null && <div className="mt-1">{filterInput}</div>}
+      {filterInput !== null && (
+        <div className={cn("mt-1", widthClass)}>{filterInput}</div>
+      )}
     </th>
   );
 }
@@ -849,6 +861,14 @@ export function DataTable<T extends RowData>({
   const bulkColumns = columns.filter(
     (column) => column.edit !== undefined && column.edit.kind === "select",
   );
+  /**
+   * 2026-12-30: any active narrowing — the global search OR one of the
+   * per-column filters — turns the search line's "Clear" button on; the
+   * button resets BOTH (the user's ask: one affordance that clears the
+   * filtering). The bulk-apply bar's own "Clear" (selection reset) only
+   * appears once a row is selected, so the two never collide.
+   */
+  const filtering = globalFilter !== "" || columnFilters.length > 0;
 
   return (
     <div className={cn("w-full space-y-1.5", className)}>
@@ -874,6 +894,20 @@ export function DataTable<T extends RowData>({
                 className="h-7"
               />
             </div>
+            {filtering && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7"
+                onClick={() => {
+                  setGlobalFilter("");
+                  setColumnFilters([]);
+                }}
+              >
+                Clear
+              </Button>
+            )}
             {editable && selectedRows.length > 0 && (
               <>
                 <span className="text-xs text-muted-foreground">
@@ -983,7 +1017,7 @@ export function DataTable<T extends RowData>({
                                     : [...rest, { id: column.id, value: next }];
                                 });
                               }}
-                              className="h-7"
+                              className="h-7 w-24"
                             />
                             {values.length > 0 && (
                               <datalist id={`dtl-${column.id}`}>
