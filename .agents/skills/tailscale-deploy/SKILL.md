@@ -1,6 +1,6 @@
 ---
 name: tailscale-deploy
-description: Step-by-step recipe for GitHub Actions pytest CI gating, tailscale/github-action SSH deploy to meeks@100.70.66.15, host.docker.internal:11434 Ollama routing, persistent PostgreSQL data, and Tailscale-only FastAPI binding.
+description: Step-by-step recipe for GitHub Actions CI gating (ruff + frontend build), tailscale/github-action SSH deploy to meeks@100.70.66.15, host.docker.internal:11434 Ollama routing, persistent PostgreSQL data, and Tailscale-only FastAPI binding.
 ---
 
 # Tailscale Deploy Skill
@@ -9,8 +9,8 @@ This skill provides a step-by-step recipe for deploying the micro-allocator appl
 
 ## GitHub Actions CI Pipeline
 
-1. Run `pytest` tests on every push to main branch
-2. Only allow deployment if all tests pass
+1. Run the ruff gate + the frontend build on every push to main branch (§12.7zzz21 — the pytest step died with the scorched-earth sweep; the BDD scenario loop + the prod smoke replaced it)
+2. Only allow deployment if the gates pass
 3. Set up environment variables for deployment
 
 ## SSH Deployment Process

@@ -1,4 +1,16 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "instructions": [".opencode/rules/*.md"]
+  "instructions": [".opencode/rules/*.md"],
+  "default_agent": "spec-builder",
+  "agents": {
+    "spec-builder": {
+      "mode": "primary",
+      "description": "Scenario-first builder — the BA specs, the builder implements, the verifier walks the scenarios",
+      "prompt": "You run the BDD scenario loop (.opencode/skills/bdd/SKILL.md): the BA subagent writes features/<slice>.feature (scenarios first, it asks clarifying questions), you show them, build the minimal code, verify (ruff + tsc + build + the scenario walk + prod smoke — .opencode/skills/bdd/references/verify.md), retire the scenarios into note.md, and commit once with code + docs together. Ask before committing unless the loop is pre-approved.",
+      "permissions": [
+        { "action": "subagent", "resource": "ba", "effect": "allow" },
+        { "action": "subagent", "resource": "verifier", "effect": "allow" }
+      ]
+    }
+  }
 }

@@ -582,41 +582,6 @@ class IncomeAllocationResponse(BaseModel):
     amount: Decimal
 
 
-class ChildSupportImpact(BaseModel):
-    total_child_support_paid: Decimal
-    child_support_percentage_of_income: Decimal
-    number_of_child_support_payments: int
-
-
-class TrackerSummaryResponse(BaseModel):
-    period_start: datetime
-    period_end: datetime
-    total_income: Decimal
-    total_expenses: Decimal
-    net_income: Decimal
-    savings_rate: Decimal
-    health_score: int
-    income_by_category: Dict[str, Decimal]
-    expenses_by_category: Dict[str, Decimal]
-    income_percentages: Dict[str, Decimal]
-    expense_percentages: Dict[str, Decimal]
-    child_support: ChildSupportImpact
-
-
-class MonthlyReportResponse(BaseModel):
-    report_period: str
-    total_income: Decimal
-    total_expenses: Decimal
-    net_income: Decimal
-    savings_rate: Decimal
-    health_score: int
-    income_by_category: Dict[str, Decimal]
-    expenses_by_category: Dict[str, Decimal]
-    income_percentages: Dict[str, Decimal]
-    expense_percentages: Dict[str, Decimal]
-    child_support_analysis: ChildSupportImpact
-
-
 # ---------------------------------------------------------------------------
 # CSV bank imports and merchant rules
 # ---------------------------------------------------------------------------

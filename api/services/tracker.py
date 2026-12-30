@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import calendar
 import csv
 import io
-from collections import defaultdict
 from datetime import date, datetime, time, UTC
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
@@ -503,42 +501,6 @@ def _category_names(db: Session) -> set[str]:
     )
 
 
-def validate_allocations(
-    db: Session,
-    transaction: Transaction,
-    entries: List[Tuple[str, Decimal]],
-) -> List[Tuple[str, Decimal]]:
-    """Validate allocation slices against the vocabulary + the transaction.
-
-    Used by both :func:`create_transaction` and the
-    ``PUT /transactions/{id}/allocations`` surface (S4 wiring). Raises
-    ``ValueError`` for an unknown/duplicate name, a slice exceeding the
-    transaction amount, or slices on a non-income (or transfer) row.
-    """
-    # §12.7zxp: the policy's ``accepts_allocations`` IS the income-only
-    # rule (transfer/refund/unknown categories all answer False).
-    policy = policy_module.policy_lookup(db, transaction.category)
-    if entries and not (policy is not None and policy.accepts_allocations):
-        raise ValueError("Allocations are only valid on income transactions")
-    amount = parse_decimal(transaction.amount, field="transactions.amount")
-    vocabulary = {value.lower() for value in incomes_service.list_allocations(db)}
-    seen: set = set()
-    validated: List[Tuple[str, Decimal]] = []
-    for allocation, entry_amount in entries:
-        key = allocation.lower()
-        if key not in vocabulary:
-            raise ValueError(f"Unknown allocation: {allocation}")
-        if key in seen:
-            raise ValueError(f"Duplicate allocation: {allocation}")
-        seen.add(key)
-        if entry_amount > amount:
-            raise ValueError(
-                f"Allocation {allocation!r} exceeds the transaction amount"
-            )
-        validated.append((allocation, entry_amount))
-    return validated
-
-
 def validate_payload_allocations(
     db: Session,
     category: str,
@@ -547,8 +509,9 @@ def validate_payload_allocations(
 ) -> List[Tuple[str, Decimal]]:
     """Validate slices before the transaction row exists (create path).
 
-    Mirrors :func:`validate_allocations` for a not-yet-persisted
-    transaction (the create path validates before the row exists).
+    §12.7zzz21: the persisted-row twin (``validate_allocations``) died with
+    the S4 replace endpoint — the full-row PUT carries every edit, and
+    allocations ride the create path only.
     """
     # §12.7zxp: the policy's ``accepts_allocations`` IS the income-only
     # rule (transfer/refund/unknown categories all answer False).
@@ -571,17 +534,6 @@ def validate_payload_allocations(
             )
         validated.append((allocation, entry_amount))
     return validated
-
-
-def replace_transaction_allocations(
-    db: Session,
-    transaction: Transaction,
-    entries: List[Tuple[str, Decimal]],
-) -> None:
-    """Validate + persist one transaction's allocation slices (S4 wiring)."""
-    validated = validate_allocations(db, transaction, entries)
-    incomes_service.replace_allocations(db, transaction, validated)
-    db.commit()
 
 
 def _child_support_impact(
@@ -608,95 +560,6 @@ def _child_support_impact(
             total_child_support, total_income
         ),
         "number_of_child_support_payments": len(flagged),
-    }
-
-
-def _health_score(total_income: Decimal, total_expenses: Decimal) -> int:
-    if total_income <= ZERO:
-        return 0
-    spending_ratio = (total_expenses / total_income) * Decimal("100")
-    score = Decimal("100") - spending_ratio
-    if score < ZERO:
-        return 0
-    if score > Decimal("100"):
-        return 100
-    return int(score.to_integral_value(rounding=ROUND_HALF_UP))
-
-
-def get_tracker_summary(
-    db: Session, start: datetime, end: datetime
-) -> Dict[str, Any]:
-    transactions = list_transactions(db, start, end)
-    # S2: transfer legs are inter-account moves (D2), never income or
-    # expenses — they leave both buckets regardless of sign.
-    transfers = _transfer_categories(db)
-    income_by_category: Dict[str, Decimal] = defaultdict(lambda: ZERO)
-    expenses_by_category: Dict[str, Decimal] = defaultdict(lambda: ZERO)
-    total_income = ZERO
-    total_expenses = ZERO
-
-    for transaction in transactions:
-        if transaction.category in transfers:
-            continue
-        amount = parse_decimal(transaction.amount, field="transactions.amount")
-        if amount > ZERO:
-            total_income += amount
-            income_by_category[transaction.category] += amount
-        elif amount < ZERO:
-            expense = -amount
-            total_expenses += expense
-            expenses_by_category[transaction.category] += expense
-
-    total_income = money(total_income)
-    total_expenses = money(total_expenses)
-    net_income = money(total_income - total_expenses)
-    savings_rate = _percent(net_income, total_income)
-    income_percentages = {
-        category: _percent(amount, total_income)
-        for category, amount in income_by_category.items()
-    }
-    expense_percentages = {
-        category: _percent(amount, total_expenses)
-        for category, amount in expenses_by_category.items()
-    }
-
-    return {
-        "period_start": start,
-        "period_end": end,
-        "total_income": total_income,
-        "total_expenses": total_expenses,
-        "net_income": net_income,
-        "savings_rate": savings_rate,
-        "health_score": _health_score(total_income, total_expenses),
-        "income_by_category": dict(income_by_category),
-        "expenses_by_category": dict(expenses_by_category),
-        "income_percentages": income_percentages,
-        "expense_percentages": expense_percentages,
-        "child_support": _child_support_impact(transactions),
-    }
-
-
-def monthly_report(db: Session, year: int, month: int) -> Dict[str, Any]:
-    if not isinstance(year, int) or year < 1900 or year > 2200:
-        raise ValueError("Year must be between 1900 and 2200")
-    if not isinstance(month, int) or month < 1 or month > 12:
-        raise ValueError("Month must be between 1 and 12")
-    last_day = calendar.monthrange(year, month)[1]
-    start = datetime(year, month, 1, 0, 0, 0)
-    end = datetime(year, month, last_day, 23, 59, 59, 999999)
-    summary = get_tracker_summary(db, start, end)
-    return {
-        "report_period": f"{year:04d}-{month:02d}",
-        "total_income": summary["total_income"],
-        "total_expenses": summary["total_expenses"],
-        "net_income": summary["net_income"],
-        "savings_rate": summary["savings_rate"],
-        "health_score": summary["health_score"],
-        "income_by_category": summary["income_by_category"],
-        "expenses_by_category": summary["expenses_by_category"],
-        "income_percentages": summary["income_percentages"],
-        "expense_percentages": summary["expense_percentages"],
-        "child_support_analysis": summary["child_support"],
     }
 
 

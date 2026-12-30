@@ -471,10 +471,9 @@ def prepare_document_text(
         suffix = filename[dot:].lower()
     if content_type in ALLOWED_PDF_CONTENT_TYPES or suffix == ".pdf":
         # §12.7zzz12: resolve the two PDF hooks through the process_doc
-        # facade — the tests monkeypatch ``process_doc_service.<hook>``,
-        # and pre-split THIS module was the facade (name resolution went
-        # through the patched module). Falls back to this module's own
-        # globals when the facade is not loaded.
+        # facade — pre-split THIS module was the facade (name resolution
+        # went through whatever module the caller patched). Falls back to
+        # this module's own globals when the facade is not loaded.
         import sys
 
         _facade = sys.modules.get("api.services.process_doc")

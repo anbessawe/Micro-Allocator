@@ -2,7 +2,8 @@
 Database engine, session factory and Decimal-safe SQLAlchemy column types.
 
 Money and share quantities are bound as Python ``Decimal`` values and stored as
-PostgreSQL ``NUMERIC`` columns. For SQLite (used only in tests/local fallback)
+PostgreSQL ``NUMERIC`` columns. For SQLite (the local fallback — the suite
+that used to exercise it died §12.7zzz21; the BDD walk runs the real path).
 they are stored as TEXT so SQLite never coerces money to binary float.
 """
 
@@ -129,8 +130,8 @@ def init_db(target_engine: Optional[Engine] = None) -> None:
     """Apply schema changes and seed default state/categories idempotently.
 
     PostgreSQL databases are migrated through Alembic (see ``api.migrations``)
-    so existing tables evolve safely; SQLite test/local databases keep using
-    ``create_all`` and the migration revision itself is exercised by tests.
+    so existing tables evolve safely; SQLite local databases keep using
+    ``create_all`` (the migration head's parity is the deploy's startup check).
     """
     # Import models lazily to avoid circular imports during module loading.
     from api import models  # noqa: F401

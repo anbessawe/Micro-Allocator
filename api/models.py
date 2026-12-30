@@ -34,8 +34,8 @@ class KVState(Base):
     #: §12.7zzz8: the merge's parity column — the retired ``app_settings``
     #: table's ``updated_at``. Only the section-settings readers stamp it
     #: today; the scalars' writers leave it at the insert default. The
-    #: server_default lets RAW SQL inserts (the migration tests') satisfy
-    #: the NOT NULL without going through the ORM default.
+    #: server_default lets RAW SQL inserts (the migration runner's own
+    #: DDL) satisfy the NOT NULL without going through the ORM default.
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

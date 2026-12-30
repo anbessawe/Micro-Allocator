@@ -16,7 +16,8 @@ Two homes in ONE file:
   splits its checking/savings legs into one batch per account), so the
   pairing pass owns them — the same stage as the algorithm.
 
-The driver's conventions (pinned by ``tests/test_api_accounts.py``):
+The driver's conventions (the contract the commit path + the statement
+bridges share):
 legs group by ``(date, abs(amount))``; the outflow/from leg is the
 NEGATIVE one (money leaves), matching ``commit_import``'s sign
 convention; same-sign groups keep the historical id-order determinism;

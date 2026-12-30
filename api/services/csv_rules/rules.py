@@ -59,7 +59,7 @@ class RuleConflictError(ValueError):
 # §12.7zzz5: the label-normalization family (``normalize_category_label`` /
 # ``squash_label`` / ``category_alias_key`` + ``CATEGORY_STOPWORDS``) moved
 # to :mod:`api.vocabulary` — the pure home. This module re-exports them so
-# the category chain's call sites and the tests' imports stay valid.
+# the category chain's call sites stay valid.
 normalize_category_label = vocabulary.normalize_category_label
 squash_label = vocabulary.squash_label
 category_alias_key = vocabulary.category_alias_key

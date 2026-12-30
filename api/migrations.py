@@ -2,9 +2,9 @@
 
 ``init_db`` calls :func:`run_migrations` on PostgreSQL so schema changes ship
 as reviewed Alembic revisions instead of ``create_all`` (which never alters
-existing tables). SQLite test/local databases keep using ``create_all`` for
-speed; ``tests/test_migrations.py`` runs these migrations against SQLite to
-prove the revision matches the ORM models.
+existing tables). SQLite local databases keep using ``create_all`` for
+speed; the deploy's startup check (alembic fails loudly on drift) is the
+revision's parity proof.
 """
 
 from __future__ import annotations

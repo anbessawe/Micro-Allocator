@@ -5,7 +5,7 @@ chain, the merchant-rule CRUD + re-run engine and the AI
 propose/accept gate) moved to :mod:`api.services.csv_rules` — this
 module keeps the CSV parse/mapping helpers, the preview/plan/commit
 pipeline and the batch history, and RE-EXPORTS the rule family's
-public surface at the bottom (the router/documents bridge/tests keep
+public surface at the bottom (the router + the documents bridge keep
 ``process_csv_service.<name>`` working unchanged).
 """
 
@@ -320,7 +320,7 @@ def _supplied_value(supplied: Optional[ImportMapping], field: str) -> Optional[s
 # §12.7zzz5: the label-normalization family (``normalize_category_label`` /
 # ``squash_label`` / ``category_alias_key`` + ``CATEGORY_STOPWORDS``) moved
 # to :mod:`api.vocabulary` — the pure home. This module re-exports them so
-# the category chain's call sites and the tests' imports stay valid.
+# the category chain's call sites stay valid.
 normalize_category_label = vocabulary.normalize_category_label
 squash_label = vocabulary.squash_label
 category_alias_key = vocabulary.category_alias_key
@@ -1558,9 +1558,9 @@ def purge_orphan_transfers(db: Session) -> int:
 
 
 # ---------------------------------------------------------------------------
-# §12.7zzz19: the rule family's re-export surface — the router, the
-# documents bridge and the tests keep ``process_csv_service.<name>`` working
-# unchanged; the implementations live in ``api.services.csv_rules``.
+# §12.7zzz19: the rule family's re-export surface — the router + the
+# documents bridge keep ``process_csv_service.<name>`` working unchanged;
+# the implementations live in ``api.services.csv_rules``.
 # ---------------------------------------------------------------------------
 from api.services.csv_rules.gate import (  # noqa: E402
     _ACCEPT_CATCHALLS,

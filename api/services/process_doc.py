@@ -124,7 +124,8 @@ from api.services.documents.tax import (
 
 # --- the module-level constants + the router ------------------------------
 # The constants live in the family modules that own them; the facade
-# re-exports the ones the external surface reads (tests pin them).
+# re-exports the ones the external surface reads (the router + the
+# documents family pin them through here).
 from api.services.documents.parsing import (
     ACCOUNT_LABEL_MAX_CHARS,
     ALLOWED_PDF_CONTENT_TYPES,
@@ -135,7 +136,7 @@ from api.services.documents.parsing import (
     MAX_TEXT_CHARS,
     MAX_UPLOAD_BYTES,
     strip_boilerplate,
-    subprocess,  # noqa: F401 — the tests monkeypatch ``process_doc_service.subprocess``
+    subprocess,  # noqa: F401 — the seam ``parsing`` resolves its PDF hooks through (sys.modules)
 )
 from api.services.documents.reconcile import (
     _duplicate_echo_warnings,
@@ -146,7 +147,7 @@ from api.services.documents.tax import (
 from api.services.documents.mortgage import (
     _PAYMENT_HISTORY_MONEY_FIELDS,
 )
-from api.models import DocumentImport  # noqa: F401 — tests patch the attr
+from api.models import DocumentImport  # noqa: F401 — the seam the commit path patches
 
 __all__ = [
     "ACCOUNT_LABEL_MAX_CHARS",

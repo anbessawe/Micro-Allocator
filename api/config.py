@@ -61,5 +61,5 @@ class Settings(BaseSettings):
 
 
 def get_settings() -> Settings:
-    """Return a fresh Settings instance (keeps tests/env overrides predictable)."""
+    """Return a fresh Settings instance (env overrides stay predictable)."""
     return Settings()

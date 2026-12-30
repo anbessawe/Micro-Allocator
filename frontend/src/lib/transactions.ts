@@ -52,7 +52,7 @@ import type { Account, Transaction, TransferRow } from "@/types";
  * - **"—"** — every other row (not a transfer row at all).
  *
  * ``transferNames`` is the ``is_transfer`` category-name set. Pure —
- * exported for the unit tests.
+ * exported as the column's single source.
  */
 export function deriveLegLabel(
   tx: Pick<Transaction, "category" | "transfer_pair_id">,
@@ -87,7 +87,7 @@ export function deriveLegLabel(
  * ``transferNames`` is the ``is_transfer`` category-name set; ``transfer``
  * the ledger row the pair link points at (undefined when the transfers
  * ledger failed); ``accountById`` the accounts lookup for the display
- * names. Pure — exported for the unit tests.
+ * names. Pure — exported as the column's single source.
  */
 export function deriveBoundLabel(
   tx: Pick<Transaction, "category" | "transfer_pair_id" | "account_id" | "direction">,
@@ -136,7 +136,7 @@ export function deriveBoundLabel(
  * - **"Payment"** — every other row.
  *
  * ``accountKind`` is the bound account's kind (undefined when unbound).
- * Pure — exported for the unit tests.
+ * Pure — exported as the column's single source.
  */
 export function deriveTransferTypeLabel(
   tx: Pick<Transaction, "category" | "transfer_pair_id"> & { amount?: string },
@@ -165,7 +165,7 @@ export function deriveTransferTypeLabel(
  * reports use, so a row's direction never disagrees with the tab it
  * files under. A zero/unparseable amount reads "—".
  *
- * Pure — exported for the unit tests.
+ * Pure — exported as the column's single source.
  */
 export function deriveDirectionLabel(
   tx: Pick<Transaction, "amount">,
@@ -188,7 +188,7 @@ export function deriveDirectionLabel(
  * account is missing from the list.
  *
  * ``account`` is the row's bound account (undefined when unbound). Pure —
- * exported for the unit tests.
+ * exported as the column's single source.
  */
 export function deriveAccountTypeLabel(account: Account | undefined): string {
   if (account === undefined) return "Unbound";
@@ -209,7 +209,7 @@ export function deriveAccountTypeLabel(account: Account | undefined): string {
  * ``institutionId`` is the row's stamped FK (null when unstamped);
  * ``institutionById`` the id → canonical-name lookup; ``accountInstitution``
  * the bound account's cached institution name (undefined when unbound).
- * Pure — exported for the unit tests.
+ * Pure — exported as the column's single source.
  */
 export function deriveInstitutionLabel(
   institutionId: number | null | undefined,
@@ -240,7 +240,7 @@ export function deriveInstitutionLabel(
  * vocabulary — the worlds, not the accounts): the user binds a row to
  * an account and the column tells them which account they bound.
  *
- * Pure — exported for the unit tests.
+ * Pure — exported as the column's single source.
  */
 export function deriveAccountNameLabel(
   account: Account | undefined,
@@ -253,8 +253,8 @@ export function deriveAccountNameLabel(
  * The Account-number column's display rule — the account number the
  * import IDENTIFIED for the row (the bound account's ``account_number``
  * — the statement's account/card number the D11 parser read). "" when
- * the row is unbound (the grid renders "—"). Pure — exported for the
- * unit tests.
+ * the row is unbound (the grid renders "—"). Pure — exported as the
+ * column's single source.
  */
 export function deriveAccountNumberLabel(account: Account | undefined): string {
   return account !== undefined ? account.account_number : "";

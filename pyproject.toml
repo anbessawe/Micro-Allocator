@@ -30,11 +30,11 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "pytest",
-    "hypothesis",
     # The lint gate (§12.7zw-cleanup): ruff subsumes the black/flake8/isort
     # trio that were declared-but-never-run before it — one tool, one config
-    # (`[tool.ruff]` below), one CI step.
+    # (`[tool.ruff]` below), one CI step. §12.7zzz21: the test apparatus
+    # (pytest + hypothesis) died with the scorched-earth sweep — the BDD
+    # scenario loop (ruff + tsc + build + prod smoke) replaced it.
     "ruff",
 ]
 
@@ -81,9 +81,6 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-# The test files import AFTER the env-var setup block (the conftest pattern:
-# DATABASE_URL/ALPACA_PAPER must be set before `api.config` loads).
-"tests/*" = ["B011", "E402"]  # B011: assert-free tests are the point
 # SIM102 (collapsible-if): the nested guards read as separate logical checks
 # (a name-match gate, THEN a pattern gate); collapsing them would hide the
 # two-step decision the comments document. The same reasoning covers the

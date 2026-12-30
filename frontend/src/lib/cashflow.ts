@@ -3,7 +3,8 @@ import type { CashFlowCalendarResponse } from "@/types";
 
 /**
  * Pure display helpers for the Overall cash-flow calendar card. Every
- * function is deterministic so vitest can assert on it without a DOM.
+ * function is deterministic — no DOM, no clock reads beyond the window
+ * the caller passes.
  */
 
 /**

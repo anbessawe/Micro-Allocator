@@ -25,7 +25,7 @@ A deterministic personal-finance and micro-investing workspace:
 micro-allocator is a deterministic personal-finance and micro-investing
 workspace delivered as a React + FastAPI + PostgreSQL web application. The
 deterministic `core/` engine and CLI runner remain available for automated
-ledger operations and tests.
+ledger operations.
 
 **Imports** (§12.2) is the single upload entry point: select a folder (or
 drop files/folders) and every importable statement inside it is queued,
@@ -38,7 +38,7 @@ are.
 ## Goals
 
 1. **Make the numbers explainable.** Every summary figure has a clear formula
-   and underlying records viewable in AG Grid tables.
+   and underlying records viewable in the app's grids.
 2. **Keep money exact.** All money, share, price, and tax calculations use
    `decimal.Decimal` with `ROUND_HALF_UP`. JavaScript never performs money math
    with floats; display helpers use BigInt cents.
@@ -152,7 +152,7 @@ Notes:
 - **§8.2 document extraction** (the hub's document pipeline) feeds the same
   preview→commit flow as the CSV importer (LLM rows →
   bridge CSV → dedupe by import hash) and previews its extracted transactions
-  in an AG Grid (date/description/amount) with a **Status** column: the
+  in the app's grid (date/description/amount) with a **Status** column: the
   preview response carries a `rows_status` list (per-row `duplicate` flag +
   `errors`) aligned 1:1 with `fields.rows`, computed by the same imports
   bridge the commit uses (degrades to empty status when the bridge output
@@ -474,16 +474,17 @@ verdict alert and a Capture now button.
 ## Stack
 
 - **Backend:** FastAPI + SQLAlchemy 2 + Pydantic v2, PostgreSQL via
-  `postgresql+psycopg://`. SQLite is supported only for tests/local fallback and
+  `postgresql+psycopg://`. SQLite is supported only for local fallback and
   stores decimals as TEXT.
 - **Database:** money columns are `NUMERIC(18, 2)`, share columns
   `NUMERIC(28, 9)` on PostgreSQL; Decimal values are bound as Python `Decimal`.
 - **Frontend:** React 19 + Vite + TypeScript, Tailwind CSS v4, shadcn/ui-style
-  components (Radix primitives), AG Grid Community for all grids, sonner toasts.
+  components (Radix primitives), the headless TanStack v9 DataTable as the ONE
+  grid template (`components/grid/DataTable.tsx`), sonner toasts.
 - **Auth:** signed HttpOnly session cookie via `SessionMiddleware`, PBKDF2
   password hashes from `ops/security.py`, and in-process login rate limiting.
 - **Core engine:** deterministic `core/`, `ai/`, `engines/`, `ops/`, and
-  `runner.py` used by the scheduled trading runner and Python tests.
+  `runner.py` used by the scheduled trading runner.
 
 ## Configuration
 
@@ -550,7 +551,7 @@ service) operates on the **same PostgreSQL ledger the web app displays** and
 honors the persisted `kv_state.trading_mode` (paper/live/off): `off` leaves
 the engine idle, `live` forces a live Alpaca client, and `paper` simulates
 with virtual capital. The SQLite paper/live files remain available for the
-plain `python runner.py` cycle and the engine tests.
+plain `python runner.py` cycle.
 
 ## Setup and run
 
@@ -571,9 +572,10 @@ Health check: `GET /api/health`
 PostgreSQL schemas are managed by Alembic (`alembic/`). `init_db()` runs
 `alembic upgrade head` on startup, serialized by a PostgreSQL advisory lock, and
 stamps databases created before Alembic at the baseline revision
-(`0001_baseline`) before upgrading to head (currently `0012_income_sources`).
-SQLite test/local databases keep using `create_all`, and
-`tests/test_migrations.py` proves the revision matches the ORM models.
+(`0001_baseline`) before upgrading to head (currently
+`0025_money_column_type`). SQLite local databases keep using `create_all`; the
+deploy's startup check (alembic fails loudly on drift) is the revision's
+parity proof.
 
 After changing `api/models.py`, generate and commit a revision:
 
@@ -603,12 +605,15 @@ python runner.py --use-app-db         # normal cycle on the API's PostgreSQL
                                       # ledger, honoring kv_state.trading_mode
 ```
 
-## Tests
+## Verification (the BDD loop — §12.7zzz21)
 
 ```sh
-python -m pytest tests/ -q
-cd frontend && npm test && npm run build
+python -m ruff check core ai api engines ops runner.py
+cd frontend && npx tsc --noEmit && npm run build
 ```
+
+Then the slice's `features/<slice>.feature` scenarios are walked against the
+running app (see `.opencode/skills/bdd/SKILL.md`), deployed, and prod-smoked.
 
 ## Key API routes
 

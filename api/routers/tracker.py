@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -10,21 +10,16 @@ from sqlalchemy.orm import Session
 
 from api.auth import require_user
 from api.database import get_db
-from api.models import Transaction
 from api.routers._errors import bad_request
 from api.schemas import (
     CategoryCreate,
     CategoryDeleteRequest,
     CategoryResponse,
-    IncomeAllocationEntry,
-    IncomeAllocationResponse,
-    MonthlyReportResponse,
     RecurringEntryCreate,
     RecurringEntryResponse,
     RecurringEntryUpdate,
     RecurringSuggestion,
     RecurringSuggestionsResponse,
-    TrackerSummaryResponse,
     TransactionCreate,
     TransactionResponse,
     TransactionUpdate,
@@ -222,64 +217,6 @@ def delete_transaction(
             detail="Transaction not found",
         )
     return {"deleted": True}
-
-
-@router.put("/transactions/{transaction_id}/allocations")
-def replace_transaction_allocations(
-    transaction_id: int,
-    payload: List[IncomeAllocationEntry],
-    db: Session = Depends(get_db),
-    _user: str = Depends(require_user),
-) -> List[IncomeAllocationResponse]:
-    """Replace one transaction's gross-to-net allocation slices (S4).
-
-    Validates each name against the ``kv_state`` vocabulary and rejects
-    slices that exceed the transaction amount. 404 when the transaction
-    is missing.
-    """
-    transaction = db.get(Transaction, transaction_id)
-    if transaction is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Transaction not found",
-        )
-    try:
-        entries = tracker_service.validate_allocations(
-            db, transaction, [(item.allocation, item.amount) for item in payload]
-        )
-    except ValueError as exc:
-        raise bad_request(exc) from exc
-    tracker_service.replace_transaction_allocations(db, transaction, entries)
-    return [
-        IncomeAllocationResponse(allocation=allocation, amount=amount)
-        for allocation, amount in entries
-    ]
-
-
-@router.get("/summary", response_model=TrackerSummaryResponse)
-def get_summary(
-    days: int = Query(default=30, ge=1, le=3650),
-    db: Session = Depends(get_db),
-    _user: str = Depends(require_user),
-) -> TrackerSummaryResponse:
-    end = datetime.now()
-    start = end - timedelta(days=days)
-    summary = tracker_service.get_tracker_summary(db, start, end)
-    return TrackerSummaryResponse.model_validate(summary)
-
-
-@router.get("/reports/monthly", response_model=MonthlyReportResponse)
-def get_monthly_report(
-    year: int = Query(ge=1900, le=2200),
-    month: int = Query(ge=1, le=12),
-    db: Session = Depends(get_db),
-    _user: str = Depends(require_user),
-) -> MonthlyReportResponse:
-    try:
-        report = tracker_service.monthly_report(db, year, month)
-    except ValueError as exc:
-        raise bad_request(exc) from exc
-    return MonthlyReportResponse.model_validate(report)
 
 
 @router.get("/export/transactions.csv")
