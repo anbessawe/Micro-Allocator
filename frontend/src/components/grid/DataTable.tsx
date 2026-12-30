@@ -601,11 +601,23 @@ function DataTableRow<T extends RowData>({
               />
             ) : (
               <div className="flex items-center gap-1">
-                <div className="min-w-0 flex-1">
+                {/* §12.7zoo-next (the 2026-12-30 follow-up): the cell's
+                    DATA clamps to ONE line — the header fix (db6c511)
+                    stopped the COLUMNS wrapping but every row's text still
+                    broke into 2–3 lines ("AUTOPAY CAPITAL ONE"). The
+                    wrapper truncates (ellipsis) with the full value on
+                    hover for the plain-text cells; the custom renderers
+                    (the Account select, Set-goes-to, the badges) manage
+                    their own layout inside the same clamp. ``overflow-hidden``
+                    makes the clamp REAL — without it table-auto lets a
+                    long cell (the w-36 select) inflate the column instead
+                    of clamping, and the row still wraps. */}
+                <div className="min-w-0 flex-1 overflow-hidden truncate">
                   {column.cell !== undefined ? (
                     column.cell(original)
                   ) : (
                     <span
+                      title={value || undefined}
                       className={
                         value === "" ? "text-muted-foreground" : undefined
                       }
