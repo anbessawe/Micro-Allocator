@@ -1,23 +1,21 @@
-"""Step 6 — ONE row classifier + the staged-row shape (§12.7zzz spine).
+"""Step 6 — the classification stage's shared derivations (§12.7zzz spine).
 
 The deterministic classification every import path shares: the category
 chain's OUTPUT (the caller resolves it through its own loader —
-``process_csv._suggest_category``) plus the three derivations the
-pipeline owns outright:
+``process_csv._suggest_category``) plus the derivations the pipeline owns
+outright:
 
 - :func:`bucket_for` — the bucket tag (delegates to
   :func:`api.services.derive.bucket_for` — ``sign_bucket`` over the bound
   account's kind + the row's sign; the category's own bucket the
   unbound fallback);
-- :func:`source_for` — the income-source derivation (delegates to
-  :func:`api.services.derive.source_for` — the family-label match);
 - :func:`world_for` — the row's WORLD (the tab membership): the
   structural-first precedence table, ONE home for the backend side of the
   same order ``frontend/src/lib/transactions.ts``'s ``deriveDestination``
   renders (loan bucket → pair link → mortgage kind → the card-family
   split → the transfer gate → the legacy names → the sign split).
 
-:func:`staged_flags` builds the per-cell FLAG map the staged table renders
+:func:`staged_flags` builds the per-cell FLAG map the review grids render
 — each flag answers "what is missing, and what fixes it":
 
 - ``account`` — the row carries no binding ("pick or create an account");
@@ -30,95 +28,42 @@ pipeline owns outright:
 The flags derive FROM the same values that fill the cells (one function
 decides "filled" and "flagged"), so a flag can never contradict a value.
 
-:func:`classify_row` runs the whole classification over one staged row
-and returns the :class:`StagedRow` — the pipeline's unit of work.
+The pipeline's unit of work is NOT a shape that lives here: the ONE row
+shape is :class:`api.services.process_csv._PlannedRow` — the plan row the
+preview, the process dry-run and the commit all read (slice 23 killed the
+duplicate staged-row shape; every derivation is computed exactly once).
+See that class's docstring for the stage contract (raw → resolved →
+derived → inserted, mirroring the master ``transactions`` table).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import date
 from decimal import Decimal
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, Optional, Protocol
 
-from api.models import Account, IncomeSource
+from api.models import Account
 from api.services import derive
 
 
-@dataclass
-class StagedRow:
-    """One row of the staged table — raw cells + resolved derivations.
+class FlaggedRow(Protocol):
+    """The row shape :func:`staged_flags` reads — a structural view.
 
-    The pipeline's unit of work: the extraction stages fill the raw cells
-    (``line``/``date``/``description``/``amount``); :func:`classify_row`
-    fills the derivations (``category``, ``bucket``, ``leg``,
-    ``source_id``); :func:`staged_flags` derives the per-cell flag map the
-    staged table renders. The process stage consumes the classified rows;
-    the commit inserts them — every derivation computed EXACTLY ONCE.
+    Slice 23: the flag gate reads the PREVIEW draft (``_PreviewDraft``)
+    directly; the plan row (``_PlannedRow``) satisfies the same contract
+    through its own fields. One gate, any row shape that carries the five
+    cells it flags — no dedicated dataclass needed.
     """
 
-    #: The row's line number (the preview's own line index).
-    line: int
-    #: The description as extracted (verbatim).
-    description: str
-    #: ISO date ("" when the extraction could not parse one).
-    date_text: str = ""
-    #: Signed decimal string ("" when unparseable).
-    amount: str = ""
-    #: The resolved category name (None when the chain resolved nothing).
-    category: Optional[str] = None
-    #: Where the category came from (the chain's own vocabulary).
-    category_source: str = "fallback"
-    #: The bank's own category label when the CSV mapped one (else None).
-    bank_category: Optional[str] = None
     #: The accounts row the row binds to (None = unbound).
-    account_id: Optional[int] = None
+    account_id: Optional[int]
+    #: The resolved category name (None when the chain resolved nothing).
+    category: Optional[str]
     #: The bucket tag the commit would stamp (None = untagged).
-    bucket: Optional[str] = None
-    #: The transfer leg the pairing would stamp (None = no leg).
-    leg: Optional[str] = None
-    #: Whether ``leg`` came from the user's explicit override.
-    leg_seeded: bool = False
+    bucket: Optional[str]
     #: The partner line of this row's transfer pair (None = unpaired).
-    leg_partner_line: Optional[int] = None
+    leg_partner_line: Optional[int]
     #: The income source the row binds to (None = Unassigned).
-    source_id: Optional[int] = None
-    #: The financial-institution entity id the commit stamps (None =
-    #: unstamped — manual/unidentified rows until bound).
-    financial_institution_id: Optional[int] = None
-    #: The row's hash for the multiset dedupe (None = unhashable row).
-    row_hash: Optional[str] = None
-    #: The per-cell flag map (the staged table's fix prompts).
-    flags: Dict[str, str] = field(default_factory=dict)
-    #: The row's validation errors (parse failures — the row never
-    #: inserts until the user fixes them).
-    errors: List[str] = field(default_factory=list)
-    #: The row is a duplicate of an already-recorded transaction.
-    duplicate: bool = False
-
-    # --- the derive.LegRow protocol view ---------------------------------
-    # ``derive.stamp_pairs`` reads ``category``/``date``/``leg``/
-    # ``leg_seeded`` off the row directly; ``date`` parses the ISO string
-    # (an unparseable date can never pair — it carries an error anyway).
-    # The raw cell lives on ``date_text`` (the dataclass field); the
-    # property is the protocol's ``date`` view.
-
-    @property
-    def date(self) -> Optional[date]:
-        """The pairing's grouping key (the row's parsed date)."""
-        from api.services.process_csv import _parse_date
-
-        return _parse_date(self.date_text)
-
-
-def parse_staged_amount(row: StagedRow) -> Optional[Decimal]:
-    """The row's parsed amount (None when unparseable or zero)."""
-    from api.database import parse_decimal
-
-    try:
-        return parse_decimal(row.amount, field="amount")
-    except (ValueError, TypeError):
-        return None
+    source_id: Optional[int]
 
 
 def bucket_for(
@@ -136,27 +81,6 @@ def bucket_for(
     if amount is None:
         return None
     return derive.bucket_for(account, amount, category_bucket)
-
-
-def source_for(
-    row: StagedRow,
-    amount: Optional[Decimal],
-    transfer_names: frozenset,
-    sources: Sequence[IncomeSource],
-) -> Optional[int]:
-    """The income source derivation for one staged row.
-
-    Delegates to :func:`api.services.derive.source_for` — the
-    family-label match (a positive row whose description names an existing
-    source family claims it; the ``Refund`` category claims the seeded
-    refund source regardless of sign). ``None`` when nothing sources the
-    row.
-    """
-    if amount is None:
-        return None
-    return derive.source_for(
-        row.description, row.category, amount, transfer_names, sources
-    )
 
 
 def world_for(
@@ -235,12 +159,12 @@ FLAG_TEXTS: Dict[str, str] = {
 
 
 def staged_flags(
-    row: StagedRow,
+    row: FlaggedRow,
     *,
     transfer_names: frozenset,
     paired: bool = False,
 ) -> Dict[str, str]:
-    """The per-cell flag map for one classified staged row.
+    """The per-cell flag map for one classified row.
 
     Each flag answers "what is missing, and what fixes it" — derived FROM
     the same values that fill the cells, so a flag can never contradict a
@@ -272,26 +196,3 @@ def staged_flags(
     if row.source_id is None:
         flags[FLAG_SOURCE] = FLAG_TEXTS[FLAG_SOURCE]
     return flags
-
-
-def classify_row(
-    row: StagedRow,
-    *,
-    account: Optional[Account],
-    category_bucket: Optional[str],
-    transfer_names: frozenset,
-    sources: Sequence[IncomeSource],
-    paired: bool = False,
-) -> StagedRow:
-    """Run the full classification over one staged row.
-
-    Fills ``bucket`` / ``source_id`` / the flag map; the ``leg`` stays
-    ``None`` until the pairing stage stamps it (step 7). Returns the SAME
-    row (mutated in place — the pipeline's rows are the unit of work, not
-    copies).
-    """
-    amount = parse_staged_amount(row)
-    row.bucket = bucket_for(account, amount, category_bucket)
-    row.source_id = source_for(row, amount, transfer_names, sources)
-    row.flags = staged_flags(row, transfer_names=transfer_names, paired=paired)
-    return row

@@ -493,6 +493,10 @@ class _PreviewDraft:
     #: source); null = Unassigned. For a DUPLICATE row this echoes the
     #: original committed row's source (the duplicate-echo gap).
     source_id: Optional[int] = None
+    #: Slice 23 (the consolidation): the preview's matched account id —
+    #: the flag gate's ``account`` cell reads it; null = unbound. Set in
+    #: the derive pass (the preview's own resolution runs before it).
+    account_id: Optional[int] = None
 
 
 def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewResponse:
@@ -592,6 +596,13 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
     for draft in drafts:
         if draft.errors or draft.row_hash is None:
             continue
+        # Slice 23 (the consolidation): the preview's matched account id
+        # rides the draft — the flag gate's ``account`` cell reads it
+        # (null = unbound). The preview's resolution runs once per import,
+        # so every valid row sees the same bind state.
+        draft.account_id = (
+            preview_account.id if preview_account is not None else None
+        )
         amount = parse_decimal(draft.amount, field="amount")
         draft.bucket = derive.bucket_for(
             preview_account,
@@ -671,23 +682,13 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
             draft.leg_partner_line is not None
             or (draft.duplicate and draft.leg in ("outflow", "inflow"))
         )
+        # Slice 23 (the consolidation): the flag gate reads the preview
+        # draft DIRECTLY — the ``FlaggedRow`` protocol view (the same
+        # structural contract the plan row satisfies). The dedicated
+        # staged-row shape died with the consolidation; one row shape per
+        # stage, every derivation computed exactly once.
         flags = pipeline_classify.staged_flags(
-            pipeline_classify.StagedRow(
-                line=draft.line,
-                description=draft.description,
-                date_text=draft.date,
-                amount=draft.amount,
-                category=draft.category,
-                category_source=draft.category_source,
-                bank_category=draft.bank_category,
-                account_id=(
-                    preview_account.id if preview_account is not None else None
-                ),
-                bucket=draft.bucket,
-                leg=draft.leg,
-                leg_partner_line=draft.leg_partner_line,
-                source_id=draft.source_id,
-            ),
+            draft,
             transfer_names=transfers,
             paired=paired,
         )
@@ -819,12 +820,41 @@ def _transaction_bucket(
 
 @dataclass
 class _PlannedRow:
-    """One row the commit would insert — every derivation pre-computed.
+    """One row the commit would insert — the pipeline's ONE row shape.
 
-    The shared plan unit between :func:`commit_import` and :func:`process_import`:
-    the same validation, dedupe, bucket derivation and transfer pairing run
-    once, and both paths read the SAME result — the processed review grid
-    shows exactly what the commit will do (the user's 2026-12-24 ask).
+    The shared plan unit between :func:`commit_import` and
+    :func:`process_import`: the same validation, dedupe, bucket derivation
+    and transfer pairing run once, and both paths read the SAME result —
+    the processed review grid shows exactly what the commit will do (the
+    user's 2026-12-24 ask).
+
+    **The stage contract (slice 23 — the consolidation).** This dataclass
+    is the IN-MEMORY MIRROR of the master ``transactions`` table for the
+    pipeline's stages: its column set mirrors ``api.models.Transaction``'s
+    (date/description/amount/category/subcategory/source/notes on
+    ``.row``, plus the stamped bindings — account, source, institution,
+    bucket, leg, direction, import hash/batch). Each stage owns a slice
+    of the row, and every derivation is computed EXACTLY ONCE:
+
+    - **raw** (the extraction stages): the imported cells — date,
+      description, amount, category, subcategory, notes, source label.
+      The CSV parse (``process_csv``) or the document chain
+      (``api.services.documents``) fills them; nothing here re-derives.
+    - **resolved** (step 5, :mod:`api.pipeline.identity`): the account
+      bind — ``account_id``/``account`` (the row-level re-link wins over
+      the request-level bind) and the financial-institution stamp.
+    - **derived** (steps 6–7, :mod:`api.pipeline.classify` +
+      :mod:`api.services.derive`): ``bucket``, ``leg`` (+ ``leg_seeded``
+      / ``leg_partner_line``), ``source_id`` — the same functions the
+      commit stamps and the preview/process grids render.
+    - **inserted** (step 8): ``commit_import`` copies the plan's values
+      onto ``Transaction`` rows — no second derivation, no re-computation.
+
+    The preview path (``preview_import``) reads the same derivations
+    through its own draft (``_PreviewDraft``) + the shared
+    :func:`api.pipeline.classify.staged_flags` gate (the ``FlaggedRow``
+    protocol view) — one flag gate, one derivation chain, three
+    consumers that can never disagree.
     """
 
     #: The originating commit row (the process path builds one per input).
