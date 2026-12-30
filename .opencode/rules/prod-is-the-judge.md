@@ -19,11 +19,13 @@ loop per slice is:
 
 A prod bug the scenarios should have caught earns ONE new scenario file for
 the next slice — the only way a test re-enters the system. No permanent
-suite; scenarios retire into note.md after each walk.
+suite; scenarios retire into the slice's commit record after each walk (the
+commit message IS the record — there is no note.md anymore).
 
 ## The Slice-Commit Ritual
 
-One commit per slice (code + note.md + CODEBASE.md together). note.md keeps
-ONE short record per slice with the scenarios folded in; CODEBASE.md stays a
-map (no baseline paragraphs — there are no baselines to track). Ask before
-committing unless the slice loop is pre-approved.
+One commit per slice: the code AND its record together — the commit message
+carries the slice's record with the scenarios folded in (no note.md, no
+CODEBASE.md; AGENTS.md is the operating manual and changes only when a rule
+or the deploy changes). Ask before committing unless the slice loop is
+pre-approved.

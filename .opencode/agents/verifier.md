@@ -18,5 +18,6 @@ and the slice's diff, then:
 3. A FAIL names the scenario, the expected outcome, and the observed one.
    Do not fix anything — report.
 
-The scenarios are retired into note.md after the walk; a prod bug the
-scenarios missed earns one new scenario for the next slice.
+The scenarios are retired into the slice's commit record after the walk
+(there is no note.md anymore — the commit message carries the record); a
+prod bug the scenarios missed earns one new scenario for the next slice.
