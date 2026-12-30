@@ -3384,6 +3384,33 @@ class AccountBindResult(BaseModel):
     account_id: int
 
 
+class TransactionDestinationRequest(BaseModel):
+    """Set an unpaired transfer row's destination (the grid's per-row
+    "set where it goes" control — the 2026-12-30 transfer-destination
+    model).
+
+    ``to_account_id`` is the account the transfer goes to ON RECORD: the
+    endpoint forms a one-leg Transfer (the row's account → the selected
+    one), stamps the row's pair link + ``outflow`` direction, and the
+    row's Bound / "Goes to" columns then read the selected account (the
+    counterpart side). ``None`` unbinds: the pair link clears and the
+    transfer row dies when no other leg references it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The destination account on record; null unbinds the row.
+    to_account_id: Optional[int] = None
+
+
+class TransactionDestinationResult(BaseModel):
+    """The bound row after a destination change (the grid refreshes on it)."""
+
+    transaction: TransactionResponse
+    #: The Transfer row the row now belongs to (null when unbound).
+    transfer_id: Optional[int] = None
+
+
 class TransferUpdate(BaseModel):
     """Partial edit of one transfer row (the Banking-settings surface).
 

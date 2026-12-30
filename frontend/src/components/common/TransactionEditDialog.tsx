@@ -19,11 +19,12 @@ import { batchDisplayName } from "@/lib/imports";
 import { formatDateTime, isIsoDateString, safeErrorMessage, toIsoDateTime } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import {
-  deriveAccountNameLabel,
+  counterpartAccount,
   deriveAccountNumberLabel,
   deriveAccountTypeLabel,
   deriveBoundLabel,
   deriveDirectionLabel,
+  deriveGoesToLabel,
   deriveInstitutionLabel,
   deriveLegLabel,
   deriveTransferTypeLabel,
@@ -134,6 +135,14 @@ function deriveRowDetails(
     row.account_id != null ? accountById.get(row.account_id) : undefined;
   const batch =
     row.import_batch_id != null ? batchById.get(row.import_batch_id) : undefined;
+  const transfer =
+    row.transfer_pair_id != null
+      ? transferById.get(row.transfer_pair_id)
+      : undefined;
+  // §12.7zoo-next (the 2026-12-30 model): the counterpart's kind decides
+  // a paired row's transfer PURPOSE — the same rule the grid's column
+  // reads through the shared derivation.
+  const counterpart = counterpartAccount(row, transfer, accountById);
   return {
     id: String(row.id),
     accountType: deriveAccountTypeLabel(account),
@@ -144,14 +153,14 @@ function deriveRowDetails(
       account?.institution,
     ),
     leg: deriveLegLabel(row, transferNames),
-    bound: deriveBoundLabel(
+    bound: deriveBoundLabel(row, transferNames, transfer, accountById),
+    transferType: deriveTransferTypeLabel(
       row,
       transferNames,
-      row.transfer_pair_id != null ? transferById.get(row.transfer_pair_id) : undefined,
-      accountById,
+      account?.kind,
+      counterpart?.kind,
     ),
-    transferType: deriveTransferTypeLabel(row, transferNames, account?.kind),
-    direction: deriveDirectionLabel(row),
+    direction: deriveDirectionLabel(row, account?.kind),
     importedFrom:
       row.import_batch_id == null
         ? ""
@@ -159,10 +168,10 @@ function deriveRowDetails(
           ? batchDisplayName(batch)
           : `batch ${row.import_batch_id}`,
     audit: row.created_at == null ? "—" : formatAudit(row),
-    // §12.7zzy: the "Goes to" detail is the bound-ACCOUNT NAME — the
-    // same rule as the grid's Goes-to column ("the goes to shows us the
-    // account name for example capital one").
-    destination: deriveAccountNameLabel(account),
+    // §12.7zoo-next (the 2026-12-30 model): the "Goes to" detail is the
+    // row's DESTINATION — the same rule as the grid's Goes-to column
+    // (the counterpart for a transfer row, the filed account otherwise).
+    destination: deriveGoesToLabel(row, transferNames, transfer, accountById),
   };
 }
 

@@ -28,11 +28,12 @@ import {
 } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import {
-  deriveAccountNameLabel,
+  counterpartAccount,
   deriveAccountNumberLabel,
   deriveAccountTypeLabel,
   deriveBoundLabel,
   deriveDirectionLabel,
+  deriveGoesToLabel,
   deriveInstitutionLabel,
   deriveLegLabel,
   deriveTransferTypeLabel,
@@ -69,6 +70,15 @@ import type {
  *   shows us the account name for example capital one"): the column
  *   answers WHICH account the row landed in; the tabs keep the world
  *   vocabulary (Incomes/Payments/…).
+ * - §12.7zoo-next (the 2026-12-30 transfer-destination model): the
+ *   **Goes to** column is DESTINATION-aware (``deriveGoesToLabel`` — a
+ *   transfer row shows the counterpart/selected account, never the
+ *   origin); **Direction** is account-type-aware (a card's sign meaning
+ *   inverts); **Transfer type** surfaces the transfer's purpose
+ *   (Loans/Mortgages/Refund) instead of a generic "Transfer"; and every
+ *   unpaired transfer row gets a per-row **"set where it goes"** control
+ *   (``PUT /api/tracker/transactions/{id}/destination``) that binds the
+ *   destination account on record.
  * - Two source axes (§12.7zxm, user-confirmed): the **Source** column
  *   is the import label ("CSV Import"/"Statement Import"); the new
  *   **Income source** column is the ``source_id`` binding (its name,
@@ -159,7 +169,7 @@ const PAYMENTS_SUBVIEWS: { value: ViewTab; label: string }[] = [
  * (the display name — the same label the Account / "Goes to" columns
  * render) or by the bound account's KIND (the Account-type column's
  * label). The group key + label derive from the already-computed
- * ``account_name_label`` / ``account_type_label`` — no new derivations, so
+ * ``account_label`` / ``account_type_label`` — no new derivations, so
  * the groups can never disagree with the columns. The choice persists in
  * ``localStorage`` (a reload keeps the user's view).
  */
@@ -202,12 +212,13 @@ interface GridRow extends Transaction {
    *  "Goes to" column moved to ``account_name_label`` (the bound
    *  account's name), the destination stays the tabs'/chips' vocabulary. */
   destination: string;
-  /** §12.7zzy: the "Goes to" COLUMN's display label — the row's
-   *  BOUND-ACCOUNT NAME (``deriveAccountNameLabel``: the account the
-   *  user binds the row to — "Unbound" when it carries none). The tabs
-   *  keep filtering on ``destination`` — the column shows WHICH account
-   *  the row landed in, the tabs show the WORLD. */
-  account_name_label: string;
+  /** §12.7zoo-next: the "Goes to" COLUMN's display label — the row's
+   *  DESTINATION (``deriveGoesToLabel``): a transfer row's counterpart /
+   *  selected account (the NewRez-on-record rule), a plain row's filed
+   *  account, "Unbound" when the row carries none. The tabs keep
+   *  filtering on ``destination`` — the column shows where the money
+   *  ENDS, the tabs show the WORLD. */
+  goes_to_label: string;
   /** Whether the row's category is a transfer category (is_transfer). */
   is_transfer_category: boolean;
   /** §12.7zxs: the import batch's filename ("" when unbound/no batch) —
@@ -227,14 +238,16 @@ interface GridRow extends Transaction {
    *  row. */
   bound_label: string;
   /** §12.7zxy: the Transfer-type column's display label — §12.7zzy's
-   *  account-kind mapping: "Transfer" (a paired leg), "Refund" (an
-   *  unpaired card inflow / the ``Refund`` category), "Loans" (bound
-   *  to a credit card), "Mortgages" (bound to a mortgage), "Transfer"
-   *  (an unbound transfer-category row) or "Payment" (every other row). */
+   *  account-kind mapping under the 2026-12-30 purpose rule: "Refund"
+   *  (an unpaired card inflow / the ``Refund`` category), "Loans" (bound
+   *  to a credit card / a card-bound transfer), "Mortgages" (bound to a
+   *  mortgage), "Transfer" (a plain internal move), "Payment" (every
+   *  other row). */
   transfer_type_label: string;
-  /** §12.7zou: the Direction column's display label — "Inflow" (a
-   *  positive amount) or "Outflow" (a negative one); the same sign
-   *  split the Incomes/Payments reports use. */
+  /** §12.7zou: the Direction column's display label — "Inflow" /
+   *  "Outflow", ACCOUNT-TYPE-AWARE (2026-12-30): a credit card's sign
+   *  meaning inverts (a negative row is an Inflow — a payment INTO the
+   *  card); every other kind reads the sign naturally. */
   direction_label: string;
   /** §12.7zvu: the Account-type column's display label — the bound
    *  account's kind in human words ("Checking" / "Savings" /
@@ -249,6 +262,70 @@ interface GridRow extends Transaction {
    *  number the import IDENTIFIED for the row (the bound account's
    *  number), "—" when unbound. */
   account_number_label: string;
+}
+
+/**
+ * §12.7zoo-next (the 2026-12-30 model): the per-row "set where it goes"
+ * control — every UNPAIRED transfer row carries it (a Paired row or a
+ * plain row reads "—"; its destination is already decided). The control
+ * posts the selected account to
+ * ``PUT /api/tracker/transactions/{id}/destination``, which forms the
+ * row's one-leg Transfer and stamps the pair link; the row's Bound and
+ * "Goes to" cells then show the account ON RECORD (the grid reloads both
+ * lists). A failed post surfaces through a toast, never a silent drop.
+ */
+function SetDestinationControl({
+  row,
+  accountOptions,
+  onSettled,
+}: {
+  row: GridRow;
+  accountOptions: { value: string; label: string }[];
+  onSettled: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const unpairedTransfer =
+    row.transfer_pair_id == null && row.is_transfer_category;
+  if (!unpairedTransfer) {
+    return <span className="text-muted-foreground">—</span>;
+  }
+  return (
+    <Select
+      value=""
+      disabled={busy}
+      onValueChange={async (value) => {
+        if (value === "") return;
+        setBusy(true);
+        try {
+          await api.put(`/api/tracker/transactions/${row.id}/destination`, {
+            to_account_id: Number(value),
+          });
+          toast.success(`Goes to set — ${accountOptions.find((o) => o.value === value)?.label ?? ""}`);
+          onSettled();
+        } catch (err) {
+          toast.error(safeErrorMessage(err));
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <SelectTrigger
+        className="h-7 w-36"
+        aria-label={`Set where row ${row.id} goes`}
+      >
+        <SelectValue placeholder={busy ? "Saving…" : "— select —"} />
+      </SelectTrigger>
+      <SelectContent>
+        {accountOptions
+          .filter((option) => option.value !== "")
+          .map((option) => (
+            <SelectItem key={option.value} value={option.value}>
+              {option.label}
+            </SelectItem>
+          ))}
+      </SelectContent>
+    </Select>
+  );
 }
 
 export function AllTransactionsTab() {
@@ -343,20 +420,28 @@ export function AllTransactionsTab() {
       const account = tx.account_id != null ? accountById.get(tx.account_id) : undefined;
       const batch =
         tx.import_batch_id != null ? batchById.get(tx.import_batch_id) : undefined;
+      const transfer =
+        tx.transfer_pair_id != null ? transferById.get(tx.transfer_pair_id) : undefined;
+      // §12.7zoo-next (the 2026-12-30 model): the transfer counterpart's
+      // account — the row's OWN account is the origin, so the transfer's
+      // PURPOSE (the Transfer-type column) is decided by the counterpart's
+      // KIND (an AUTOPAY CAPITAL ONE row lives on checking but its
+      // counterpart is the card → "Loans").
+      const counterpart = counterpartAccount(tx, transfer, accountById);
       return {
         ...tx,
         account_label: account !== undefined ? accountDisplayName(account) : "Unbound",
         // §12.7zzz14: the destination comes from the SERVER — the row's
         // ``destination`` field (classify.world_for's structural-first
         // precedence, computed once per list response). The view tabs
-        // filter on it; the "Goes to" column reads ``account_name_label``
-        // (the bound account's name — §12.7zzy, two labels one row).
+        // filter on it; the "Goes to" column reads ``goes_to_label``.
         destination: tx.destination ?? "Payments",
-        // §12.7zzy: the "Goes to" COLUMN is the bound-ACCOUNT name (the
-        // user's ask: "the goes to shows us the account name for example
-        // capital one") — the destination above stays the tabs'/chips'
+        // §12.7zoo-next (the 2026-12-30 model): the "Goes to" COLUMN is
+        // the row's DESTINATION (``deriveGoesToLabel``) — a transfer
+        // row's counterpart/selected account, a plain row's filed
+        // account. The destination above stays the tabs'/chips'
         // vocabulary (the worlds), never two sources of one truth.
-        account_name_label: deriveAccountNameLabel(account),
+        goes_to_label: deriveGoesToLabel(tx, transferNames, transfer, accountById),
         is_transfer_category: transferNames.has(tx.category),
         batch_label:
           tx.import_batch_id == null
@@ -365,14 +450,14 @@ export function AllTransactionsTab() {
               ? batchDisplayName(batch)
               : `batch ${tx.import_batch_id}`,
         leg_label: deriveLegLabel(tx, transferNames),
-        bound_label: deriveBoundLabel(
+        bound_label: deriveBoundLabel(tx, transferNames, transfer, accountById),
+        transfer_type_label: deriveTransferTypeLabel(
           tx,
           transferNames,
-          tx.transfer_pair_id != null ? transferById.get(tx.transfer_pair_id) : undefined,
-          accountById,
+          account?.kind,
+          counterpart?.kind,
         ),
-        transfer_type_label: deriveTransferTypeLabel(tx, transferNames, account?.kind),
-        direction_label: deriveDirectionLabel(tx),
+        direction_label: deriveDirectionLabel(tx, account?.kind),
         account_type_label: deriveAccountTypeLabel(account),
         // §12.7zvv: the Financial-institution column — the row's stamped
         // FK resolves through the institution list; an unlisted id falls
@@ -422,8 +507,8 @@ export function AllTransactionsTab() {
     return {
       column: { id: "account", header: "Account" },
       keyOf: (row: GridRow) => ({
-        key: row.account_name_label,
-        label: row.account_name_label,
+        key: row.account_label,
+        label: row.account_label,
       }),
     };
   }, [groupMode]);
@@ -810,17 +895,33 @@ export function AllTransactionsTab() {
       width: "sm",
     },
     {
-      // §12.7zzy: the "Goes to" column — the BOUND-ACCOUNT NAME (the
-      // user's ask: "the goes to shows us the account name for example
-      // capital one"): the account the row landed in, the same rule as
-      // the Account column (``deriveAccountNameLabel``); "Unbound" when
-      // the row carries no account. The VIEW TABS still filter on the
-      // derived destination (the worlds) — the column answers "which
-      // account", the tabs answer "which world".
+      // §12.7zoo-next (the 2026-12-30 model): the "Goes to" column — the
+      // row's DESTINATION (``deriveGoesToLabel``): a transfer row's
+      // counterpart / selected account (the NewRez-on-record rule — the
+      // user's "set where it goes" control binds it), a plain row's filed
+      // account; "Unbound" when the row carries no account. The VIEW TABS
+      // still filter on the derived destination (the worlds) — the column
+      // answers "where the money ends", the tabs answer "which world".
       id: "destination",
       header: "Goes to",
-      accessor: (row) => row.account_name_label,
+      accessor: (row) => row.goes_to_label,
       width: "sm",
+    },
+    {
+      id: "set-destination",
+      header: "Set goes to",
+      width: "sm",
+      filterable: false,
+      cell: (row) => (
+        <SetDestinationControl
+          row={row}
+          accountOptions={accountOptions()}
+          onSettled={() => {
+            transactions.reload();
+            transfers.reload();
+          }}
+        />
+      ),
     },
     {
       id: "edit",

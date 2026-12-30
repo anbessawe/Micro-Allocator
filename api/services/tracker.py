@@ -19,12 +19,14 @@ from api.models import (
     MerchantRule,
     RecurringEntry,
     Transaction,
+    Transfer,
 )
 from api.schemas import (
     CategoryCreate,
     RecurringEntryCreate,
     RecurringEntryUpdate,
     TransactionCreate,
+    TransactionDestinationRequest,
     TransactionUpdate,
 )
 
@@ -399,6 +401,108 @@ def list_transactions(
         stmt = stmt.where(Transaction.category == category)
     stmt = stmt.order_by(Transaction.date.desc(), Transaction.id.desc())
     return list(db.scalars(stmt).all())
+
+
+def set_transaction_destination(
+    db: Session, transaction_id: int, payload: TransactionDestinationRequest
+) -> Optional[Transaction]:
+    """Set one transfer row's destination (the grid's per-row control).
+
+    The 2026-12-30 transfer-destination model: an UNPAIRED transfer row
+    carries no counterpart leg (the external move — the card payment
+    whose inflow lives on another statement), so the user names where it
+    goes ON RECORD. This forms a one-leg Transfer (the row's account →
+    the selected account), stamps the row's pair link + ``outflow``
+    direction (pair_legs/auto-reconcile's convention: the money-LEAVING
+    side), and the row's Bound / "Goes to" columns then read the selected
+    account (the counterpart side).
+
+    ``to_account_id`` null UNBINDS: the pair link clears and the Transfer
+    row dies when no other leg references it (the legs' own account
+    bindings survive). Re-pointing an already-paired row replaces the old
+    Transfer with the new destination (the old row dies legless).
+
+    400 shapes: an unknown transaction (``None`` → the router's 404), an
+    unknown/missing destination account, a row whose OWN account is
+    unbound (nothing to transfer FROM), and a non-transfer row (no pair
+    semantics). Commits the session; returns the bound row.
+    """
+    transaction = db.get(Transaction, transaction_id)
+    if transaction is None:
+        return None
+    if payload.to_account_id is not None:
+        destination = db.get(Account, payload.to_account_id)
+        if destination is None:
+            raise ValueError(f"Unknown account: {payload.to_account_id}")
+    else:
+        destination = None
+    if transaction.account_id is None:
+        raise ValueError("The row's account is unbound — bind it first")
+    transfer_names = policy_module.transfer_names(db)
+    if (
+        transaction.category not in transfer_names
+        and transaction.direction is None
+        and transaction.transfer_pair_id is None
+    ):
+        raise ValueError("The row is not a transfer row")
+
+    # Unbind path: clear the pair link and retire the legless Transfer.
+    if destination is None:
+        old_transfer_id = transaction.transfer_pair_id
+        transaction.transfer_pair_id = None
+        transaction.direction = None
+        if old_transfer_id is not None:
+            old_transfer = db.get(Transfer, old_transfer_id)
+            if old_transfer is not None:
+                remaining = db.scalars(
+                    select(Transaction).where(
+                        Transaction.transfer_pair_id == old_transfer_id,
+                        Transaction.id != transaction.id,
+                    )
+                ).all()
+                if not remaining:
+                    db.delete(old_transfer)
+        transaction.updated_at = datetime.now(UTC)
+        db.commit()
+        db.refresh(transaction)
+        return transaction
+
+    # A re-point replaces the old Transfer (the row leaves it legless).
+    old_transfer_id = transaction.transfer_pair_id
+    if old_transfer_id is not None:
+        old_transfer = db.get(Transfer, old_transfer_id)
+        if old_transfer is not None:
+            transaction.transfer_pair_id = None
+            transaction.direction = None
+            remaining = db.scalars(
+                select(Transaction).where(
+                    Transaction.transfer_pair_id == old_transfer_id,
+                    Transaction.id != transaction.id,
+                )
+            ).all()
+            if not remaining:
+                db.delete(old_transfer)
+
+    transfer = Transfer(
+        from_account_id=transaction.account_id,
+        to_account_id=destination.id,
+        amount=abs(
+            money(
+                parse_decimal(transaction.amount, field="transactions.amount"),
+                field="transactions.amount",
+            )
+        ),
+        transfer_date=_normalize_dt(transaction.date),
+        note=transaction.description,
+    )
+    db.add(transfer)
+    db.flush()
+    transaction.transfer_pair_id = transfer.id
+    transaction.direction = "outflow"
+    transaction.updated_at = datetime.now(UTC)
+    db.commit()
+    db.refresh(transaction)
+    return transaction
 
 
 def destination_map(

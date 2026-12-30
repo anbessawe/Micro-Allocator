@@ -21,6 +21,8 @@ from api.schemas import (
     RecurringSuggestion,
     RecurringSuggestionsResponse,
     TransactionCreate,
+    TransactionDestinationRequest,
+    TransactionDestinationResult,
     TransactionResponse,
     TransactionUpdate,
 )
@@ -203,6 +205,44 @@ def update_transaction(
             detail="Transaction not found",
         )
     return TransactionResponse.model_validate(transaction)
+
+
+@router.put(
+    "/transactions/{transaction_id}/destination",
+    response_model=TransactionDestinationResult,
+)
+def set_transaction_destination(
+    transaction_id: int,
+    payload: TransactionDestinationRequest,
+    db: Session = Depends(get_db),
+    _user: str = Depends(require_user),
+) -> TransactionDestinationResult:
+    """Set one transfer row's destination (the grid's per-row control).
+
+    §12.7zoo-next (the 2026-12-30 model): forms (or replaces) the row's
+    one-leg Transfer and stamps the pair link + ``outflow`` direction;
+    ``to_account_id`` null unbinds. 404 for an unknown row; 400 on an
+    unknown destination account, an unbound row account, or a
+    non-transfer row.
+    """
+    try:
+        transaction = tracker_service.set_transaction_destination(
+            db, transaction_id, payload
+        )
+    except ValueError as exc:
+        raise bad_request(exc) from exc
+    if transaction is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Transaction not found",
+        )
+    worlds = tracker_service.destination_map(db, [transaction])
+    response = TransactionResponse.model_validate(transaction)
+    response.destination = worlds.get(transaction.id)
+    return TransactionDestinationResult(
+        transaction=response,
+        transfer_id=transaction.transfer_pair_id,
+    )
 
 
 @router.delete("/transactions/{transaction_id}")
