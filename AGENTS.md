@@ -14,16 +14,16 @@
 - **`formatPercent` has two behaviors** (`frontend/src/lib/format.ts`): numbers → `toFixed(1)`; decimal strings → integer string-shift truncation at 2 decimals (not rounding). The Tax tab uses its own `rateToPercentLabel`. Call sites updated knowingly.
 - **`InvestmentsSettings.splits` must include all four buckets** (`core`, `radar`, `shield`, `income`) summing to 1 — a GET→PUT round trip 422s when `income` is dropped.
 - **Cadence occurrence math lives in `sections._occurrence_offsets`** — returns `(label_index, months_from_start)` pairs; `months_from_start` is what `duration_months` cuts off against. Legacy named scenarios saved before cadence default to `monthly` on apply.
-- **OCR is Ghostscript + Tesseract, degrade-safe.** `ocr_pdf_pages` fails safe to `([], [])`; `MAX_PDF_PAGES = 25` → 400. The BDD walk runs the real path against the running app (no monkeypatches).
+- **OCR is Ghostscript + Tesseract, degrade-safe.** `ocr_pdf_pages` fails safe to `([], [])`; `MAX_PDF_PAGES = 25` → 400. The SDD walk runs the real path against the running app (no monkeypatches).
 - **`LLM_HOST` guard is warn-only.** Unset counts as local; `100.` (Tailscale CGNAT) is on the local list, so prod's omlx endpoint passes silently. omlx requires a non-empty `Bearer` key.
 - **IA:** Report tabs read-only; Settings owns entry/edit; Forecast tabs are playgrounds. Grids use `frontend/src/components/grid/DataTable.tsx`.
 
 ## Process
 
-- **BDD scenario loop (§12.7zzz21):** every feature/bugfix/refactor slice runs the BDD loop — the BA subagent (`.opencode/agents/ba.md`) writes `features/<slice>.feature` (Gherkin, checkable via HTTP request or deployed page only), the builder implements, the verifier (`.opencode/agents/verifier.md`) walks the scenarios against the running app. Scenarios retire into the slice's commit record after the walk; a pin re-enters only when a prod bug escapes. See `.opencode/skills/bdd/SKILL.md` + `.opencode/rules/prod-is-the-judge.md`.
-- **Verification loop:** `ruff check core ai api engines ops runner.py`, `npx tsc --noEmit && npm run build` (frontend), then the deployed prod smoke — no pytest, no vitest (both died §12.7zzz21). Commands: `.opencode/skills/bdd/references/verify.md`.
+- **SDD loop (spec-driven, from 2026-12-31):** every feature/bugfix/refactor slice runs the SDD loop — the BA subagent (`.opencode/agents/ba.md`) writes `features/<slice>.feature` (the SPEC: Gherkin, checkable via HTTP request or deployed page only), the lead writes `features/<slice>.plan.md` (the HOW: target files, contracts, key decisions, risks + the task checklist, ticked as the build progresses). Big slices (2+ files, a migration, a contract change, a called-out risk) get the plan-checker (`.opencode/agents/planner.md`) to review the plan BEFORE the build; small slices self-check. The builder implements, the verifier (`.opencode/agents/verifier.md`) walks the scenarios against the running app. Spec + plan retire into the slice's commit record after the walk; a pin re-enters only when a prod bug escapes. See `.opencode/skills/sdd/SKILL.md` + `.opencode/rules/prod-is-the-judge.md`. (The SDD skill + agents also live globally at `~/.config/opencode/skills/sdd` + `~/.config/opencode/agents/` — the repo's copies carry THIS app's constraints: money decimals, the air-gap, the AI fail-safe.)
+- **Verification loop:** `ruff check core ai api engines ops runner.py`, `npx tsc --noEmit && npm run build` (frontend), then the deployed prod smoke — no pytest, no vitest (both died §12.7zzz21). Commands: `.opencode/skills/sdd/references/verify.md`.
 - **Questions move to the BA:** the lead stops stopping to ask clarifying questions — the BA asks them before the scenarios exist (2–4 max, each with a recommended default). The lead relays them.
-- **Subagent roster:** ba (specs the slice) + verifier (walks the scenarios) + the built-ins (explore/general). No qwen4 delegation — the lead implements directly (user, 2026-12-21).
+- **Subagent roster:** ba (specs the slice) + planner (reviews big slices' plans) + verifier (walks the scenarios) + the built-ins (explore/general). No qwen4 delegation — the lead implements directly (user, 2026-12-21).
 - **Reading discipline (user, 2026-12-23):** files under ~600 lines get ONE full `read`; big files get grep-first, offset-sliced reads. An edit can inject a stray `\x00` that makes `read` refuse the file as "binary" — scan for NUL bytes and strip them.
 - **Progress check, 10-count cap (user, 2026-12-21):** after each tool call ask "did this give new information, or move toward the goal?" At 10 consecutive no-progress calls, STOP and change approach.
 - **One commit per slice (user, 2026-12-23):** finish build + verify FIRST, then ONE commit containing the code AND its record together. Push + deploy after that single commit.
@@ -46,4 +46,4 @@
 
 ## Slice-log pointer
 
-Every slice's record (what/why/verification + its retired scenarios) lives in its commit message + the `features/` retirement. The narrative era (note.md §12.7z*) is closed — `git log --oneline` is the slice index.
+Every slice's record (what/why/verification + its retired scenarios + the plan's outcome) lives in its commit message + the `features/` retirement. The narrative era (note.md §12.7z*) is closed — `git log --oneline` is the slice index.

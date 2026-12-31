@@ -5,10 +5,11 @@
   "agents": {
     "spec-builder": {
       "mode": "primary",
-      "description": "Scenario-first builder — the BA specs, the builder implements, the verifier walks the scenarios",
-      "prompt": "You run the BDD scenario loop (.opencode/skills/bdd/SKILL.md): the BA subagent writes features/<slice>.feature (scenarios first, it asks clarifying questions), you show them, build the minimal code, verify (ruff + tsc + build + the scenario walk + prod smoke — .opencode/skills/bdd/references/verify.md), retire the scenarios into note.md, and commit once with code + docs together. Ask before committing unless the loop is pre-approved.",
+      "description": "Spec-driven builder — the BA specs, the lead plans, the planner-checker reviews big slices' plans, the builder implements, the verifier walks the scenarios",
+      "prompt": "You run the SDD loop (.opencode/skills/sdd/SKILL.md): the BA subagent writes features/<slice>.feature (the spec — scenarios first, it asks clarifying questions), you show them, you write features/<slice>.plan.md (the plan + tasks), big slices (2+ files, a migration, a contract change) get the planner subagent to review the plan before the build, you build against the tasks ticking each off, verify (ruff + tsc + build + the scenario walk + prod smoke — .opencode/skills/sdd/references/verify.md), retire the spec + plan into the commit record, and commit once with code + docs together. Ask before committing unless the loop is pre-approved.",
       "permissions": [
         { "action": "subagent", "resource": "ba", "effect": "allow" },
+        { "action": "subagent", "resource": "planner", "effect": "allow" },
         { "action": "subagent", "resource": "verifier", "effect": "allow" }
       ]
     }
