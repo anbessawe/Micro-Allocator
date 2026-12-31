@@ -214,10 +214,10 @@ export function TransferEditDialog({
                 disabled={busy}
               >
                 <SelectTrigger id="edit-transfer-from" aria-label="From account">
-                  <SelectValue placeholder="Unbound" />
+                  <SelectValue placeholder="Unassigned" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="none">Unbound</SelectItem>
+                  <SelectItem value="none">Unassigned</SelectItem>
                   {accounts.map((account) => (
                     <SelectItem key={account.id} value={String(account.id)}>
                       {accountDisplayName(account)}
@@ -249,10 +249,10 @@ export function TransferEditDialog({
                 disabled={busy}
               >
                 <SelectTrigger id="edit-transfer-to" aria-label="To account">
-                  <SelectValue placeholder="Unbound" />
+                  <SelectValue placeholder="Unassigned" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="none">Unbound</SelectItem>
+                  <SelectItem value="none">Unassigned</SelectItem>
                   {accounts.map((account) => (
                     <SelectItem key={account.id} value={String(account.id)}>
                       {accountDisplayName(account)}

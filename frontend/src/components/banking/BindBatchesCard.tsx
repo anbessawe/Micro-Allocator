@@ -82,7 +82,7 @@ interface BindRow extends Transaction {
  * stays null until the user picks (or the bulk-apply runs); a row
  * already bound shows its OWN account (the binding wins over the
  * suggestion); an unresolvable label starts the dropdown at
- * "— unbound —". The whole-batch bind survives as the grid's
+ * "— unassigned —". The whole-batch bind survives as the grid's
  * select-all + "Apply account…" bulk-apply. Batches with 0 unbound
  * rows (fully bound or reverted) are hidden; an empty list renders the
  * "nothing to bind" state.
@@ -221,7 +221,7 @@ export function BindBatchesCard() {
       const row: BindRow = {
         ...tx,
         account_label:
-          account !== undefined ? accountDisplayName(account) : "— unbound —",
+          account !== undefined ? accountDisplayName(account) : "— unassigned —",
         account_type_label: deriveAccountTypeLabel(account),
         direction_label: deriveDirectionLabel(tx, account?.kind),
         transfer_type_label: deriveTransferTypeLabel(
@@ -252,12 +252,12 @@ export function BindBatchesCard() {
   ]);
 
   /** The Account column's options — every account by display name,
-   *  plus the clearing "— unbound —" (the grid's edit-select contract:
+   *  plus the clearing "— unassigned —" (the grid's edit-select contract:
    *  the accessor is the RAW id, the option values are the raw id
    *  strings). */
   function accountOptions(): { value: string; label: string }[] {
     return [
-      { value: UNBOUND_ACCOUNT_VALUE, label: "— unbound —" },
+      { value: UNBOUND_ACCOUNT_VALUE, label: "— unassigned —" },
       ...accountList.map((account) => ({
         value: String(account.id),
         label: accountDisplayName(account),
@@ -287,7 +287,7 @@ export function BindBatchesCard() {
 
   /** The row's Account cell's display label — the binding's name when
    *  bound, the suggestion's name when the chain resolved the batch's
-   *  label, "— unbound —" otherwise. */
+   *  label, "— unassigned —" otherwise. */
   function accountCellLabel(row: BindRow): string {
     if (row.account_id !== null && row.account_id !== undefined) {
       return row.account_label;
@@ -299,7 +299,7 @@ export function BindBatchesCard() {
       batch !== undefined ? suggestions.data?.get(batch.account) : undefined;
     return suggestion !== undefined && suggestion !== null
       ? accountDisplayName(suggestion)
-      : "— unbound —";
+      : "— unassigned —";
   }
 
   /** One row's binding: the full-row PUT the All-transactions grid

@@ -51,7 +51,7 @@ import type {
  * 400 detail surfaces inside the dialog.
  *
  * §12.7zm: the dialog also carries the account binding — an Account Select
- * with an "Unbound" item; the backend validates the id and ``null``
+ * with an "Unassigned" item; the backend validates the id and ``null``
  * unbinds. The accounts list loads INSIDE the dialog (both grid callers
  * stay prop-free); the binding never blocks a save — a failed fetch just
  * leaves the row's existing binding untouched.
@@ -105,7 +105,7 @@ interface DetailLookups {
  * Derive the Row-details labels for one row — the same pure functions the
  * all-transactions grid's columns call, wired over the dialog's own
  * lookups. Missing data degrades through each derivation's own fallback
- * (a failed fetch leaves the block alive: "Unbound"/"—"/"Unpaired").
+ * (a failed fetch leaves the block alive: "Unassigned"/"—"/"Unpaired").
  */
 function deriveRowDetails(
   row: EditableTransactionRow,
@@ -219,7 +219,7 @@ export function TransactionEditDialog({
    *  financial-institution tier (the Financial-institution column), the
    *  import batches (the Imported-from column) and the transfers ledger
    *  (the Bound column). Each fetch degrades on failure: the derivation's
-   *  own fallback values ("—"/"Unbound"/"Unpaired") render instead. */
+   *  own fallback values ("—"/"Unassigned"/"Unpaired") render instead. */
   const institutions = useAsyncData<FinancialInstitutionsResponse>(
     () => api.get<FinancialInstitutionsResponse>("/api/accounts/institutions"),
     [],
@@ -519,10 +519,10 @@ export function TransactionEditDialog({
                 disabled={busy}
               >
                 <SelectTrigger id="edit-tx-account-id" aria-label="Account">
-                  <SelectValue placeholder="Unbound" />
+                  <SelectValue placeholder="Unassigned" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="none">Unbound</SelectItem>
+                  <SelectItem value="none">Unassigned</SelectItem>
                   {(accounts.data?.accounts ?? []).map((account) => (
                     <SelectItem key={account.id} value={String(account.id)}>
                       {accountDisplayName(account)}
@@ -566,7 +566,7 @@ export function TransactionEditDialog({
           set). The labels come from the SHARED derivation module, so the
           block never disagrees with the grid; loading lookups render
           "…", a failed fetch degrades to the derivation's fallback
-          value ("—"/"Unbound"/"Unpaired") — never an error state. */}
+          value ("—"/"Unassigned"/"Unpaired") — never an error state. */}
         <div className="mt-4 border-t pt-3">
           <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             Row details
@@ -577,7 +577,7 @@ export function TransactionEditDialog({
               label="Account type"
               value={detail.accountType}
               loading={accounts.loading && accounts.data === null}
-              fallback="Unbound"
+              fallback="Unassigned"
             />
             <DetailTerm
               label="Account #"

@@ -200,7 +200,7 @@ const BUCKET_OPTIONS: { value: string; label: string }[] = [
 
 /** The row the grid renders: the transaction + its derived view fields. */
 interface GridRow extends Transaction {
-  /** The display name of the bound account ("Unbound" when null). */
+  /** The display name of the bound account ("Unassigned" when null). */
   account_label: string;
   /** §12.7zzz14: the destination — the VIEW-TAB membership the row
    *  filters on, computed SERVER-SIDE (the row's ``destination`` field,
@@ -211,7 +211,7 @@ interface GridRow extends Transaction {
   /** §12.7zoo-next: the "Goes to" COLUMN's display label — the row's
    *  DESTINATION (``deriveGoesToLabel``): a transfer row's counterpart /
    *  selected account (the NewRez-on-record rule), a plain row's filed
-   *  account, "Unbound" when the row carries none. The tabs keep
+   *  account, "Unassigned" when the row carries none. The tabs keep
    *  filtering on ``destination`` — the column shows where the money
    *  ENDS, the tabs show the WORLD. */
   goes_to_label: string;
@@ -239,7 +239,7 @@ interface GridRow extends Transaction {
   direction_label: string;
   /** §12.7zvu: the Account-type column's display label — the bound
    *  account's kind in human words ("Checking" / "Savings" /
-   *  "Credit card" / "Mortgage" …), "Unbound" when the row carries no
+   *  "Credit card" / "Mortgage" …), "Unassigned" when the row carries no
    *  account binding. */
   account_type_label: string;
   /** §12.7zvv: the Financial-institution column's display label — the
@@ -418,7 +418,7 @@ export function AllTransactionsTab() {
       const counterpart = counterpartAccount(tx, transfer, accountById);
       return {
         ...tx,
-        account_label: account !== undefined ? accountDisplayName(account) : "Unbound",
+        account_label: account !== undefined ? accountDisplayName(account) : "Unassigned",
         // §12.7zzz14: the destination comes from the SERVER — the row's
         // ``destination`` field (classify.world_for's structural-first
         // precedence, computed once per list response). The view tabs
@@ -572,10 +572,10 @@ export function AllTransactionsTab() {
   }
 
   /** §12.7zxo: the account options for the editable Account cell —
-   *  every account by display name (+ the clearing "— unbound —"). */
+   *  every account by display name (+ the clearing "— unassigned —"). */
   function accountOptions(): { value: string; label: string }[] {
     return [
-      { value: "", label: "— unbound —" },
+      { value: "", label: "— unassigned —" },
       ...(accounts.data?.accounts ?? []).map((account) => ({
         value: String(account.id),
         label: accountDisplayName(account),
@@ -681,7 +681,7 @@ export function AllTransactionsTab() {
     },
     {
       // §12.7zxo: the binding-correction column — the Account cell is an
-      // in-place dropdown over every account ("— unbound —" clears the
+      // in-place dropdown over every account ("— unassigned —" clears the
       // binding); the choice writes account_id through the full-row PUT.
       // The accessor is the RAW id (the controlled Select's value must
       // match an option value — the income_source pattern); the cell
@@ -699,7 +699,7 @@ export function AllTransactionsTab() {
       // mortgage / investment / employer / other) shown in its own
       // column. A pure derivation over the SAME account the "Goes to"
       // column reads (the accounts list the grid already fetches), so
-      // the two can never disagree; "Unbound" when the row carries no
+      // the two can never disagree; "Unassigned" when the row carries no
       // binding.
       id: "account_type",
       header: "Account type",
@@ -868,7 +868,7 @@ export function AllTransactionsTab() {
       // row's DESTINATION (``deriveGoesToLabel``): a transfer row's
       // counterpart / selected account (the NewRez-on-record rule — the
       // user's "set where it goes" control binds it), a plain row's filed
-      // account; "Unbound" when the row carries no account. The VIEW TABS
+      // account; "Unassigned" when the row carries no account. The VIEW TABS
       // still filter on the derived destination (the worlds) — the column
       // answers "where the money ends", the tabs answer "which world".
       id: "destination",

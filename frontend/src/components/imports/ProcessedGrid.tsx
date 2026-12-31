@@ -191,7 +191,7 @@ export function ProcessedGrid({
       width: "sm",
       cell: (row) =>
         row.account === null ? (
-          <span className="text-muted-foreground">unbound</span>
+          <span className="text-muted-foreground">unassigned</span>
         ) : (
           accountDisplayName(row.account)
         ),

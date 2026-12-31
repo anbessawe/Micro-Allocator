@@ -191,14 +191,14 @@ export function deriveDirectionLabel(
  * "Savings" / "Credit card" / "Mortgage" / "Investment" / "Employer /
  * payroll" / "Other" (the ``accountKindLabel`` vocabulary — an unknown
  * kind falls back to its capitalized raw value, same contract as the
- * accounts grids), or **"Unbound"** when ``account_id`` is null or the
+ * accounts grids), or **"Unassigned"** when ``account_id`` is null or the
  * account is missing from the list.
  *
  * ``account`` is the row's bound account (undefined when unbound). Pure —
  * exported as the column's single source.
  */
 export function deriveAccountTypeLabel(account: Account | undefined): string {
-  if (account === undefined) return "Unbound";
+  if (account === undefined) return "Unassigned";
   return accountKindLabel(account.kind);
 }
 
@@ -242,8 +242,8 @@ export function deriveInstitutionLabel(
  * counterpart IS the selected account on record), an inflow leg's is the
  * ``from_account``. For every other row the destination is the account
  * the row is filed under (the bound account's display name). An unbound
- * row reads **"Unbound"**; a counterpart missing from the accounts list
- * reads "— unbound —".
+ * row reads **"Unassigned"**; a counterpart missing from the accounts list
+ * reads "— unassigned —".
  *
  * This REPLACES §12.7zzy's origin-based rule (the bound account's name —
  * which made "Goes to" a duplicate of the Account column and showed the
@@ -265,12 +265,12 @@ export function deriveGoesToLabel(
   const transferRow = transferNames.has(tx.category);
   if (paired || transferRow) {
     const counterpart = counterpartAccount(tx, transfer, accountById);
-    if (counterpart === undefined) return "— unbound —";
+    if (counterpart === undefined) return "— unassigned —";
     return accountDisplayName(counterpart);
   }
   const account =
     tx.account_id != null ? accountById.get(tx.account_id) : undefined;
-  if (account === undefined) return "Unbound";
+  if (account === undefined) return "Unassigned";
   return accountDisplayName(account);
 }
 
