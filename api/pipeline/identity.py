@@ -208,6 +208,52 @@ def match_account(
     return AccountResponse.model_validate(match) if match is not None else None
 
 
+def account_identity_key(db: Session, account_label: str) -> str:
+    """The STABLE hash key an import label names (§12.7zzz23 — the dedupe fix).
+
+    The import dedupe hash keys its account component on the label's text,
+    but the omlx extraction is NON-DETERMINISTIC: the same statement PDF
+    re-imports under a different statement-level label per run (e.g.
+    ``MICHAEL DAMTE HAILE - 3340 2895 5110`` vs ``... Adv Plus Banking -
+    3340 2895 5110``). Keying the hash on the resolved account's STABLE
+    identity instead makes a label flip that resolves to the SAME account
+    hash identically — the re-import dedupes instead of re-importing the
+    file's rows wholesale.
+
+    Deterministic and fail-safe:
+
+    1. A label carrying a 4+ digit number matches an existing account by
+       that number (the D11 chain's strongest signal) → the key is
+       ``acct:<id>`` — the account ROW's id, the most stable identity there
+       is. Two labels of one account hash the same.
+    2. Otherwise the label is the key's account component verbatim
+       (whitespace-collapsed) — the escape hatch: an unresolvable label
+       keys itself exactly as before, so nothing changes for a label the
+       chain cannot place.
+
+    The key is a hash INPUT only (its shape never leaves the hash); the
+    account-id branch keeps the digitless-label collision out (two
+    differently-worded digitless labels of one account would otherwise
+    share a key).
+    """
+    from api.services import accounts as accounts_service
+
+    label = account_label.strip()
+    if not label:
+        return ""
+    digits = accounts_service.normalize_account_number(label)
+    if len(digits) >= 4:
+        for account in accounts_service.list_accounts(db):
+            if (
+                accounts_service.normalize_account_number(
+                    account.account_number
+                )
+                == digits
+            ):
+                return f"acct:{account.id}"
+    return collapse_label(label)
+
+
 def match_labels(
     db: Session, labels: Sequence[str]
 ) -> List[Optional[AccountResponse]]:

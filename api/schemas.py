@@ -616,7 +616,9 @@ class ImportPreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     csv_text: str = Field(min_length=1, max_length=MAX_IMPORT_CSV_CHARS)
-    account: str = Field(default="", max_length=80)
+    #: The import's account label — up to ``Account.label``'s 120 (a combined
+    #: multi-account statement's label can legitimately run long).
+    account: str = Field(default="", max_length=120)
     mapping: Optional[ImportMapping] = None
 
     @field_validator("account")
@@ -735,7 +737,9 @@ class ImportCommitRow(BaseModel):
 class ImportCommitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    account: str = Field(default="", max_length=80)
+    #: Up to ``Account.label``'s 120 (a combined multi-account statement's
+    #: label can legitimately run long).
+    account: str = Field(default="", max_length=120)
     #: S1 binding: the accounts row the committed rows belong to; null
     #: leaves the rows unbound (backfilled later from Banking settings).
     #: §12.7zp: a row-level ``account_id`` (the Edit Selected dialog's
@@ -860,7 +864,9 @@ class ImportProcessRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    account: str = Field(default="", max_length=80)
+    #: Up to ``Account.label``'s 120 (a combined multi-account statement's
+    #: label can legitimately run long).
+    account: str = Field(default="", max_length=120)
     #: The request-level bind (the preview's account match); per-row
     #: ``account_id`` overrides win where set.
     account_id: Optional[int] = None
@@ -1131,8 +1137,10 @@ class AiCategorySuggestionRequest(BaseModel):
     rows: List[StatementSuggestionRow] = Field(
         default_factory=list, max_length=MAX_IMPORT_ROWS
     )
-    #: The account label the rows belong to (fingerprint context only).
-    account: str = Field(default="", max_length=80)
+    #: The account label the rows belong to (fingerprint context only) —
+    #: up to ``Account.label``'s 120 (a combined multi-account statement's
+    #: label can legitimately run long).
+    account: str = Field(default="", max_length=120)
     #: Optional explicit column mapping (same shape as the preview's).
     mapping: Optional[ImportMapping] = None
 

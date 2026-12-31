@@ -340,13 +340,22 @@ def _category_bucket_map(db: Session) -> Dict[str, str]:
 
 
 def import_hash(
-    account: str, day: date, amount: Decimal, description: str
+    account_key: str, day: date, amount: Decimal, description: str
 ) -> str:
-    """Deterministic content hash used to detect previously imported rows."""
+    """Deterministic content hash used to detect previously imported rows.
+
+    §12.7zzz23 (the dedupe fix): the account component is the import's
+    STABLE account identity — :func:`api.pipeline.identity.account_identity_key`
+    resolves the statement/CSV label to ``acct:<id>`` when it names an
+    existing account, else the whitespace-collapsed label (the escape
+    hatch). A label TEXT flip that resolves to the same account therefore
+    hashes identically and the re-import dedupes; the hash itself is the
+    same content hash (date + quantized amount + collapsed description).
+    """
     normalized_description = _HASH_WHITESPACE.sub(" ", description.strip())
     payload = "|".join(
         [
-            account.strip().lower(),
+            account_key.strip().lower(),
             day.isoformat(),
             format(amount.quantize(CENT, rounding=ROUND_HALF_UP), "f"),
             normalized_description,
@@ -507,6 +516,11 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
     warnings: List[str] = []
     drafts: List[_PreviewDraft] = []
     hashes: List[str] = []
+    # §12.7zzz23 (the dedupe fix): the account identity key resolved ONCE
+    # per import — the label's stable identity (``acct:<id>`` when it names
+    # an existing account, else the collapsed label). The per-row hash keys
+    # on it, so a label TEXT flip that resolves to the same account dedupes.
+    account_key = pipeline_identity.account_identity_key(db, payload.account)
     # Load merchant rules once so the per-row suggestion does not re-query
     # them for every CSV row.
     rules = list(db.scalars(select(MerchantRule)).all())
@@ -553,7 +567,7 @@ def preview_import(db: Session, payload: ImportPreviewRequest) -> ImportPreviewR
                 transfer_names=transfers,
                 sign_agnostic_names=sign_agnostic_names,
             )
-            row_hash = import_hash(payload.account, day, amount, description)
+            row_hash = import_hash(account_key, day, amount, description)
             hashes.append(row_hash)
             if category is None:
                 errors.append("No category could be suggested")
@@ -970,6 +984,17 @@ def _plan_import(
         # the account the import label names (the escape hatch: an
         # unparsable label leaves the rows unbound, never fails the commit).
         bound_account = _resolve_commit_account(db, payload.account)
+    # §12.7zzz23 (the dedupe fix): the account identity key the row hashes
+    # key on — the BOUND account's stable identity when the commit bound
+    # one (the mandatory path resolves the label to an account first), else
+    # the label's own stable identity (``acct:<id>`` when it names an
+    # existing account, else the collapsed label). A label TEXT flip that
+    # resolves to the same account hashes identically → the re-import
+    # dedupes; an unresolvable label keys itself (the escape hatch).
+    if bound_account is not None:
+        account_key = f"acct:{bound_account.id}"
+    else:
+        account_key = pipeline_identity.account_identity_key(db, payload.account)
     # §12.7zvv: the financial-institution entity the commit stamps on every
     # row — the bound account's institution, else the import's account-label
     # institution (resolved/created ONCE per commit through the alias
@@ -1006,7 +1031,7 @@ def _plan_import(
                 errors.append(
                     f"Line {row.line}: payment categories require a negative amount"
                 )
-        row_hash = import_hash(payload.account, row.date, amount, row.description)
+        row_hash = import_hash(account_key, row.date, amount, row.description)
         validated.append((row, amount, row_hash))
         errors_by_line[row.line] = errors
     # The plan's own rows only carry the per-row re-link account; the

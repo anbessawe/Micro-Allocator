@@ -58,7 +58,7 @@ import urllib.request
 BASE = "http://localhost:8000"
 USERNAME = os.environ.get("MA_USER", "Michaelhaile83@gmail.com")
 PASSWORD = os.environ.get("MA_PASSWORD", "h6aX6EPcGMZyDnk")
-MAX_SCAN_FILES = 40
+MAX_SCAN_FILES = 50
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_CSV_CHARS = 2_000_000
 

@@ -23,7 +23,7 @@ import type {
 } from "@/types";
 
 /** Maximum files queued per folder scan; the rest count as truncated. */
-export const MAX_SCAN_FILES = 40;
+export const MAX_SCAN_FILES = 50;
 
 /** Largest accepted CSV size in characters (about 2 MB of text). */
 export const MAX_CSV_CHARS = 2_000_000;

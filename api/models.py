@@ -434,7 +434,9 @@ class ImportBatch(Base):
         String(24), nullable=False, default="csv"
     )
     filename: Mapped[str] = mapped_column(String(200), nullable=False, default="")
-    account: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    #: The import's account label — up to ``Account.label``'s 120 (a combined
+    #: multi-account statement's label can legitimately run long).
+    account: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     #: Transaction source label (``"CSV Import"`` / ``"Statement Import"`` / custom).
     source_label: Mapped[str] = mapped_column(String(40), nullable=False, default="CSV Import")
     transaction_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
