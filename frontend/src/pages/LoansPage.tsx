@@ -14,7 +14,7 @@ const TAB_DESCRIPTIONS: Record<string, string> = {
   forecast:
     "Deterministic per-loan payoff planning: month-by-month amortization of a committed statement with an optional extra-principal what-if. Nothing is saved.",
   settings:
-    "The mortgage statement summary (payment split, balance, schedule seeding) and the loan reconciliation over bound outflows. Statement uploads live in the Imports section.",
+    "The mortgage statement summary (payment split, balance, schedule seeding) and the loan reconciliation over assigned-account outflows. Statement uploads live in the Imports section.",
 };
 
 export function LoansPage() {

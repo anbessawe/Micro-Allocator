@@ -483,7 +483,11 @@ export function BindBatchesCard() {
           direction, transfer type, institution, account #). The app
           suggests the account its statement label resolves to —
           confirm or override it; select rows and apply one account to
-          bind the whole batch.
+          bind the whole batch. This is the BIND step of the flow:
+          import a statement → bind the imported rows to their account
+          here → assign a payment schedule to its account in Payments
+          settings → reconcile the schedule against the account's
+          transactions in the Loans section.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">

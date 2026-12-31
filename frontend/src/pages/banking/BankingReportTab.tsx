@@ -143,8 +143,8 @@ function ReconcileCards() {
         </CardTitle>
         <CardDescription>
           Deposit, transfer and loan reconciliation over the last 24 months —
-          expected schedule amounts vs the bound transactions, deterministically
-          (no LLM).
+          expected schedule amounts vs the transactions ASSIGNED to each
+          account, deterministically (no LLM).
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
@@ -197,7 +197,7 @@ function ReconcileCards() {
               ) : (
                 <EmptyState
                   title="No deposit rows yet"
-                  description="Bind an income schedule to an account (Incomes settings) and import deposits to see the variance."
+                  description="Assign an income schedule to an account (Incomes settings) and import deposits to see the variance."
                 />
               )}
             </div>
@@ -230,7 +230,7 @@ function ReconcileCards() {
             </div>
 
             <div className="space-y-2">
-              <h3 className="text-sm font-semibold">Loans vs bound outflows</h3>
+              <h3 className="text-sm font-semibold">Loans vs assigned-account outflows</h3>
               {data.loans.length > 0 ? (
                 <DataTable<LoanReconciliationRow>
                   data={data.loans}
@@ -243,8 +243,8 @@ function ReconcileCards() {
                 />
               ) : (
                 <EmptyState
-                  title="No bound payment schedules yet"
-                  description="Bind a payment schedule to an account (Payments settings) to reconcile its months."
+                  title="No payment schedules assigned yet"
+                  description="Assign a payment schedule to an account (Payments settings) to reconcile its months."
                 />
               )}
             </div>
@@ -313,7 +313,7 @@ function ActivityCard({ account }: { account: Account }) {
           {account.account_number !== ""
             ? ` · ${account.account_number}`
             : ""}{" "}
-          — monthly money in/out from bound transactions.
+          — monthly money in/out from assigned transactions.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -359,7 +359,7 @@ function ActivityCard({ account }: { account: Account }) {
               />
             ) : (
               <EmptyState
-                title="No bound transactions yet"
+                title="No transactions assigned yet"
                 description="Bind transactions to this account in Banking settings (or import with the account selected) to build its series."
               />
             )}
@@ -558,14 +558,14 @@ export function BankingReportTab() {
               hint="Banking accounts, cards and loans"
             />
             <StatCard
-              label="Bound transactions"
+              label="Assigned transactions"
               value={String(
                 accounts.reduce(
                   (total, account) => total + account.transaction_count,
                   0,
                 ),
               )}
-              hint="Transactions linked to an account"
+              hint="Transactions assigned to an account"
             />
           </div>
 

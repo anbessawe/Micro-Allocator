@@ -31,7 +31,6 @@ import {
   counterpartAccount,
   deriveAccountNumberLabel,
   deriveAccountTypeLabel,
-  deriveBoundLabel,
   deriveDirectionLabel,
   deriveGoesToLabel,
   deriveInstitutionLabel,
@@ -100,23 +99,20 @@ import type {
  *
  * §12.7zou — the TWO account meanings, the user's 2026-12-27 ask: the
  * **Account** column holds the account the statement was PULLED INTO
- * (always a bank account — the ``account_id`` binding); the **Bound**
- * column (§12.7zvu: renamed from "Where to" — the same rule) holds where
- * an OUTFLOW was recorded (the paired transfer's other side — a
- * different account, a loan or a mortgage), derived from the same
- * ``transfers`` ledger the Banking report reads
- * (``/api/accounts/transfers``): the leg's direction picks the side
- * (``outflow`` → ``to_account``, ``inflow`` → ``from_account``), and a
- * transfer-category row WITHOUT a pair link degrades to "Unpaired".
+ * (always a bank account — the ``account_id`` binding); the **Goes to**
+ * column (§12.7zzy) holds where the money ENDS (a transfer's counterpart
+ * side — a different account, a loan or a mortgage; a plain row's filed
+ * account), derived from the same ``transfers`` ledger the Banking report
+ * reads (``/api/accounts/transfers``): the leg's direction picks the side
+ * (``outflow`` → ``to_account``, ``inflow`` → ``from_account``).
  *
- * §12.7zvu — the account-type column + the Bound rename, the user's
- * 2026-12-27 asks: the **Account type** column (``deriveAccountTypeLabel``
- * — the bound account's KIND in human words: "Checking" / "Savings" /
- * "Credit card" / "Mortgage" …) REPLACES the old "Bound" column (the
- * account name + kind-group — redundant with the Account column now that
- * the kind has its own column); "Bound" itself is RENAMED ONTO the
- * counterpart column (the old "Where to") — the leg's destination
- * account for a transfer row.
+ * §12.7zvu — the account-type column, the user's 2026-12-27 ask: the
+ * **Account type** column (``deriveAccountTypeLabel`` — the bound
+ * account's KIND in human words: "Checking" / "Savings" / "Credit card" /
+ * "Mortgage" …). The old "Bound" column (§12.7zvu's counterpart column)
+ * was DROPPED in the 2026-12-31 vocabulary slice — its derivation
+ * (``deriveGoesToLabel``) already feeds the "Goes to" column, so a
+ * renamed "Bound" would duplicate the header.
  *
  * §12.7zvv — the financial-institution tier, the user's 2026-12-27 asks:
  * the **Account #** column (the account number the import identified),
@@ -229,14 +225,6 @@ interface GridRow extends Transaction {
    *  transfer half), "Unpaired" (a transfer row without a pair link),
    *  "—" (not a transfer row). */
   leg_label: string;
-  /** §12.7zvu: the Bound column's display label (renamed from §12.7zou's
-   *  "Where to" — the SAME rule) — where a PAIRED transfer leg's money
-   *  ended up: the transfer's counterpart side (a different account, a
-   *  loan or a mortgage) — the leg's ``direction`` stamp picks the side
-   *  (outflow → ``to_account``, inflow → ``from_account``), "Unpaired"
-   *  for a transfer row without a pair link, "—" for every non-transfer
-   *  row. */
-  bound_label: string;
   /** §12.7zxy: the Transfer-type column's display label — §12.7zzy's
    *  account-kind mapping under the 2026-12-30 purpose rule: "Refund"
    *  (an unpaired card inflow / the ``Refund`` category), "Loans" (bound
@@ -270,9 +258,9 @@ interface GridRow extends Transaction {
  * plain row reads "—"; its destination is already decided). The control
  * posts the selected account to
  * ``PUT /api/tracker/transactions/{id}/destination``, which forms the
- * row's one-leg Transfer and stamps the pair link; the row's Bound and
- * "Goes to" cells then show the account ON RECORD (the grid reloads both
- * lists). A failed post surfaces through a toast, never a silent drop.
+ * row's one-leg Transfer and stamps the pair link; the row's "Goes to"
+ * cell then shows the account ON RECORD (the grid reloads both lists).
+ * A failed post surfaces through a toast, never a silent drop.
  */
 function SetDestinationControl({
   row,
@@ -365,7 +353,7 @@ export function AllTransactionsTab() {
     () => api.get<ImportBatch[]>("/api/imports/batches"),
     [],
   );
-  // §12.7zou: the transfers ledger — the Bound column joins a paired
+  // §12.7zou: the transfers ledger — the "Goes to" column joins a paired
   // leg's ``transfer_pair_id`` to the Transfer row and picks the
   // counterpart side (the ``direction`` stamp decides which side the
   // leg is: outflow → ``to_account``, inflow → ``from_account``). A
@@ -411,7 +399,7 @@ export function AllTransactionsTab() {
     const batchById = new Map(
       (batches.data ?? []).map((batch) => [batch.id, batch]),
     );
-    // §12.7zou: the transfer lookup for the Bound column — one row
+    // §12.7zou: the transfer lookup for the "Goes to" column — one row
     // per inter-account move, keyed by the ledger Transfer id.
     const transferById = new Map(
       (transfers.data?.transfers ?? []).map((transfer) => [transfer.id, transfer]),
@@ -450,7 +438,6 @@ export function AllTransactionsTab() {
               ? batchDisplayName(batch)
               : `batch ${tx.import_batch_id}`,
         leg_label: deriveLegLabel(tx, transferNames),
-        bound_label: deriveBoundLabel(tx, transferNames, transfer, accountById),
         transfer_type_label: deriveTransferTypeLabel(
           tx,
           transferNames,
@@ -710,9 +697,10 @@ export function AllTransactionsTab() {
       // §12.7zvu: the account-type column — the user's 2026-12-27 ask:
       // the bound account's KIND (checking / savings / credit card /
       // mortgage / investment / employer / other) shown in its own
-      // column. A pure derivation over the SAME account the Bound column
-      // reads (the accounts list the grid already fetches), so the two
-      // can never disagree; "Unbound" when the row carries no binding.
+      // column. A pure derivation over the SAME account the "Goes to"
+      // column reads (the accounts list the grid already fetches), so
+      // the two can never disagree; "Unbound" when the row carries no
+      // binding.
       id: "account_type",
       header: "Account type",
       accessor: (row) => row.account_type_label,
@@ -813,25 +801,6 @@ export function AllTransactionsTab() {
       id: "leg",
       header: "Leg",
       accessor: (row) => row.leg_label,
-      width: "sm",
-    },
-    {
-      // §12.7zvu: the Bound column (renamed from §12.7zou's "Where to" —
-      // the same rule): the LEG BOUND — where a paired transfer's money
-      // ended up, the paired transfer's counterpart side (a different
-      // account, a loan or a mortgage). Derived from the transfers
-      // ledger: the leg's ``direction`` stamp picks the side (outflow →
-      // ``to_account``, inflow → ``from_account``). "Unpaired" for a
-      // transfer row without a pair link; "—" for every other row.
-      id: "bound",
-      header: "Bound",
-      accessor: (row) => row.bound_label,
-      cell: (row) =>
-        row.bound_label === "—" ? (
-          <span className="text-muted-foreground">—</span>
-        ) : (
-          row.bound_label
-        ),
       width: "sm",
     },
     {

@@ -11,7 +11,7 @@ const TABS = ["report", "transactions", "forecast", "settings"];
 
 const TAB_DESCRIPTIONS: Record<string, string> = {
   report:
-    "Read-only banking overview: every account grouped by type, monthly money in/out per account, and the unbound-transaction backfill surface. The loan cards live in the Loans section.",
+    "Read-only banking overview: every account grouped by type, monthly money in/out per account, and the transaction-assignment backfill surface. The loan cards live in the Loans section.",
   transactions:
     "Every ledger transaction as one row with where it ends up (the \"Goes to\" column) — switch views (All / Incomes / Payments / Loans / Mortgages / Transfers), re-file rows in place, or select many rows and apply a value to all of them at once.",
   forecast:

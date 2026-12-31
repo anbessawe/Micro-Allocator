@@ -47,7 +47,7 @@ export function BankingForecastTab() {
         <TrendingUp className="size-4" />
         <AlertTitle>How this forecast works</AlertTitle>
         <AlertDescription>
-          Historical curves are the cumulative net of each account's bound
+          Historical curves are the cumulative net of each account's assigned
           transactions. The projection extends the trailing-12-month average
           monthly net forward from the latest balance — a naive cash-flow
           extrapolation, not a budget model. Bind accounts and transactions in
@@ -64,7 +64,7 @@ export function BankingForecastTab() {
 
       {forecast.data && forecast.data.curves.length === 0 && (
         <EmptyState
-          title="No bound transactions yet"
+          title="No transactions assigned yet"
           description="Bind transactions to accounts in the Banking settings tab, or commit statement imports with accounts, and the balance curves will appear here."
         />
       )}
@@ -132,7 +132,7 @@ function BalanceCurvesCard({
           <CardDescription>
             Historical cumulative net (solid) and the trailing-average
             projection beyond the history window. One curve per account with
-            bound transactions.
+            assigned transactions.
           </CardDescription>
         </div>
         <div className="flex items-center gap-2">

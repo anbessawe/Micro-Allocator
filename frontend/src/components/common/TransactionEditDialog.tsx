@@ -22,7 +22,6 @@ import {
   counterpartAccount,
   deriveAccountNumberLabel,
   deriveAccountTypeLabel,
-  deriveBoundLabel,
   deriveDirectionLabel,
   deriveGoesToLabel,
   deriveInstitutionLabel,
@@ -83,7 +82,6 @@ interface RowDetails {
   accountNumber: string;
   institution: string;
   leg: string;
-  bound: string;
   transferType: string;
   direction: string;
   importedFrom: string;
@@ -153,7 +151,6 @@ function deriveRowDetails(
       account?.institution,
     ),
     leg: deriveLegLabel(row, transferNames),
-    bound: deriveBoundLabel(row, transferNames, transfer, accountById),
     transferType: deriveTransferTypeLabel(
       row,
       transferNames,
@@ -598,12 +595,6 @@ export function TransactionEditDialog({
               value={detail.leg}
               loading={batches.loading && batches.data === null}
               fallback="—"
-            />
-            <DetailTerm
-              label="Bound"
-              value={detail.bound}
-              loading={transfers.loading && transfers.data === null}
-              fallback="Unpaired"
             />
             <DetailTerm
               label="Transfer type"

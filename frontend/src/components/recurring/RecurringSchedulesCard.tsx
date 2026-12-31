@@ -588,7 +588,7 @@ export function RecurringSchedulesCard({
                 <Field
                   label="Account"
                   htmlFor={`rec-${kind}-${entry.id}-account`}
-                  hint="Reconciles this schedule against the account's bound transactions"
+                  hint="Picking an account ASSIGNS it — the schedule reconciles against that account's transactions"
                   className="md:col-span-2 xl:col-span-2"
                 >
                   <Select
@@ -599,10 +599,10 @@ export function RecurringSchedulesCard({
                     disabled={busy}
                   >
                     <SelectTrigger id={`rec-${kind}-${entry.id}-account`}>
-                      <SelectValue placeholder="Unbound (pair later)" />
+                      <SelectValue placeholder="No account (assign later)" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="unbound">Unbound (pair later)</SelectItem>
+                      <SelectItem value="unbound">No account (assign later)</SelectItem>
                       {(accounts.data?.accounts ?? []).map((account) => (
                         <SelectItem key={account.id} value={String(account.id)}>
                           {accountDisplayName(account)}
@@ -772,7 +772,7 @@ export function RecurringSchedulesCard({
             <Field
               label="Account"
               htmlFor={`rec-${kind}-new-account`}
-              hint="Reconciles this schedule against the account's bound transactions"
+              hint="Picking an account ASSIGNS it — the schedule reconciles against that account's transactions"
               className="md:col-span-2 xl:col-span-2"
             >
               <Select
@@ -783,10 +783,10 @@ export function RecurringSchedulesCard({
                 disabled={createBusy}
               >
                 <SelectTrigger id={`rec-${kind}-new-account`}>
-                  <SelectValue placeholder="Unbound (pair later)" />
+                  <SelectValue placeholder="No account (assign later)" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="unbound">Unbound (pair later)</SelectItem>
+                  <SelectItem value="unbound">No account (assign later)</SelectItem>
                   {(accounts.data?.accounts ?? []).map((account) => (
                     <SelectItem key={account.id} value={String(account.id)}>
                       {accountDisplayName(account)}

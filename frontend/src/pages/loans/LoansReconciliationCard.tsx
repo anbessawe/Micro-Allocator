@@ -41,9 +41,14 @@ interface LoansReconciliationCardProps {
 }
 
 /**
- * The Loans section's reconciliation card (§12.7zo): each bound loan payment
- * schedule vs its bound outflows over the last 24 months — expected schedule
- * amounts, matched/mismatched/unscheduled counts, deterministic (no LLM).
+ * The Loans section's reconciliation card (§12.7zo): each payment
+ * schedule ASSIGNED to an account, reconciled against that account's
+ * transactions over the last 24 months — the schedule's expected
+ * amounts, matched/mismatched/unscheduled counts, deterministic (no
+ * LLM). The vocabulary contract: "assigned" is the schedule's account
+ * STATE (the account it reconciles against); "bind" is the ACTION on
+ * imported rows (Banking settings); "Goes to" is a transaction's
+ * destination.
  *
  * §12.7zxh: the Auto reconcile button pairs the leftover equal-amount
  * transfer legs the import left unpaired (the checking card payment whose
@@ -90,10 +95,13 @@ export function LoansReconciliationCard({
             Loan reconciliation
           </CardTitle>
           <CardDescription>
-            Each bound loan payment schedule vs its bound outflows over the
-            last 24 months — expected schedule amounts vs the bound
-            transactions, deterministically (no LLM). Auto reconcile pairs
-            the leftover equal-amount transfer legs across accounts (a card
+            Each payment schedule ASSIGNED to an account, reconciled
+            against that account's transactions over the last 24 months —
+            the schedule's expected amounts vs the account's actual
+            outflows, deterministically (no LLM). Matched months landed
+            as expected; mismatched months differ; unscheduled months had
+            an outflow no schedule predicted. Auto reconcile pairs the
+            leftover equal-amount transfer legs across accounts (a card
             payment's outflow with the card statement's inflow).
           </CardDescription>
         </div>
@@ -133,8 +141,8 @@ export function LoansReconciliationCard({
         )}
         {data && data.loans.length === 0 && (
           <EmptyState
-            title="No bound payment schedules yet"
-            description="Bind a payment schedule to an account (Payments settings) to reconcile its months."
+            title="No payment schedules assigned yet"
+            description="Assign a payment schedule to an account in Payments settings to reconcile its months."
           />
         )}
         {data && data.loans.length > 0 && (

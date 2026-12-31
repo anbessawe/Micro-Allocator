@@ -62,57 +62,6 @@ export function deriveLegLabel(
 }
 
 /**
- * The Bound column's display rule — the LEG BOUND: where the transfer
- * leg's money ended. The §12.7zvu rename ("Where to" → "Bound" — the
- * same rule): the **Account** column holds the account the statement
- * was pulled INTO (always a bank account), and this column holds where
- * an OUTFLOW was recorded — the paired transfer's other side. The rule:
- *
- * - **"—"** — a row with no pair link AND not a transfer-category row;
- * - **"Unpaired"** — a transfer-category row WITHOUT a pair link (the
- *    card-payment family the pairing never linked — the §12.7zxo
- *    signal; the destination is unknown until a Transfer forms);
- * - **"Unpaired"** — a PAIRED row whose ledger row is missing (the
- *    transfers fetch failed / the Transfer was deleted — the pair link
- *    points nowhere; degraded, never a crash);
- * - the counterpart account's display name — a PAIRED transfer row: the
- *    leg's ``direction`` stamp picks the side (``outflow`` → the
- *    transfer's ``to_account`` — where the money went; ``inflow`` →
- *    ``from_account`` — where it came from; a neutral/unknown direction
- *    falls back to whichever side is NOT the row's own bound account, so
- *    a same-account pair degrades sensibly). A side that is unbound or
- *    missing from the accounts list reads "— unbound —".
- *
- * ``transferNames`` is the ``is_transfer`` category-name set; ``transfer``
- * the ledger row the pair link points at (undefined when the transfers
- * ledger failed); ``accountById`` the accounts lookup for the display
- * names. Pure — exported as the column's single source.
- */
-export function deriveBoundLabel(
-  tx: Pick<Transaction, "category" | "transfer_pair_id" | "account_id" | "direction">,
-  transferNames: ReadonlySet<string>,
-  transfer: TransferRow | undefined,
-  accountById: ReadonlyMap<number, Account>,
-): string {
-  const paired = tx.transfer_pair_id != null;
-  if (!paired && !transferNames.has(tx.category)) return "—";
-  if (transfer === undefined) return "Unpaired";
-  const counterpartId =
-    tx.direction === "outflow"
-      ? transfer.to_account_id
-      : tx.direction === "inflow"
-        ? transfer.from_account_id
-        : transfer.from_account_id === tx.account_id
-          ? transfer.to_account_id
-          : transfer.from_account_id;
-  if (counterpartId == null) return "— unbound —";
-  const counterpart = accountById.get(counterpartId);
-  return counterpart !== undefined
-    ? accountDisplayName(counterpart)
-    : "— unbound —";
-}
-
-/**
  * The Transfer-type column's display rule — §12.7zzy's account-kind
  * mapping (the user's 2026-12-27 ask) under the 2026-12-30
  * transfer-destination model: the type says which WORLD a row lives in /
