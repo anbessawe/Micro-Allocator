@@ -25,8 +25,15 @@ HOST_ENV_VAR = "LLM_HOST"
 #: Env var for the bearer token sent to the endpoint, when required.
 API_KEY_ENV_VAR = "LLM_API_KEY"
 
-#: Context window requested from the OpenAI-compatible endpoint.
-NUM_CTX = 8192
+#: Context window requested from the OpenAI-compatible endpoint. The MTP
+#: model's reasoning loop can burn 30k+ tokens on a dense statement (the
+#: 2026-11-11 Navy Federal preview: 32768 reasoning tokens filled the
+#: old 8192 window and the answer came back empty — finish_reason
+#: "length"); 32768 leaves room for the reasoning AND the JSON answer.
+#: The omlx server serves max_model_len 262144, so the cap is
+#: client-side; the larger window also lengthens generation (~220s at
+#: 32768), so the caller's timeout must cover it (llm_timeout).
+NUM_CTX = 32768
 #: Character budget for document context (~4 chars/token), leaving room for
 #: the system prompt and JSON schema inside NUM_CTX. Longer context is
 #: truncated deterministically before sending (the endpoint would otherwise

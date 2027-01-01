@@ -40,7 +40,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "min_order": Decimal("10.00"),
     "watchlist": [],
     "llm_model": "Qwen4-35B-A3B-Uncensored-oQ4e-mtp",
-    "llm_timeout": 60.0,
+    "llm_timeout": 300.0,
     # Strategy toggles (default to the conservative original behavior).
     "bear_core_dip": False,
     "core_rotation": False,

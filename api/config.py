@@ -33,7 +33,10 @@ class Settings(BaseSettings):
     llm_host: str = ""
     llm_api_key: str = ""
     llm_model: str = "Qwen4-35B-A3B-Uncensored-oQ4e-mtp"
-    llm_timeout: float = 60.0
+    #: The 32768-context extraction call runs ~220s on the MTP model's
+    #: reasoning loop (the 2026-11-11 Navy Federal preview) — 60s cut it
+    #: off mid-generation and the answer came back empty.
+    llm_timeout: float = 300.0
 
     app_username: str = ""
     app_password_hash: str = ""
